@@ -1,0 +1,49 @@
+name: hulibot
+
+services:
+  hulibot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        HULIBOT_VERSION: "0.0.1"
+        # 国内网络可改镜像；海外可换成 https://registry.npmjs.org
+        NPM_REGISTRY: "https://registry.npmmirror.com"
+        # 需要手动指定 LinuxQQ 安装包时打开下面这行
+        # QQ_DEB_URL: "https://.../linuxqq_3.2.35-54395_amd64.deb"
+        # 需要 GitHub 加速时打开（只影响 QQ 安装包下载）
+        # GITHUB_PROXY: "https://ghproxy.net/"
+
+    image: hulibot:0.0.1
+    container_name: hulibot
+
+    restart: unless-stopped
+    tty: true
+    stdin_open: true
+    shm_size: "256mb"
+
+    ports:
+      - "6099:6099"   # WebUI（扫码登录 / 配置）
+      - "3000:3000"   # OneBot HTTP / 正向 WS（按需）
+      - "3001:3001"   # OneBot 反向 WS（按需）
+      - "3002:3002"   # 备用端口
+
+    environment:
+      TZ: "Asia/Shanghai"
+      HULIBOT_WORKDIR: "/data"
+      # WebUI 密码，强烈建议设置（不设置则首次启动随机生成，见日志）
+      # HULIBOT_WEBUI_SECRET_KEY: "换成你自己的强密码"
+      # 只允许本机访问 WebUI 时可改成 127.0.0.1
+      # HULIBOT_WEBUI_HOST: "0.0.0.0"
+
+    volumes:
+      # 配置、日志、插件
+      - ./data:/data
+      # QQ 登录态（不挂载则重启容器需要重新扫码）
+      - ./qq-config:/root/.config/QQ
+
+    # 服务器内存较小时可限制
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 2G

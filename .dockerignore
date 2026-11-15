@@ -1,0 +1,16 @@
+# 构建上下文裁剪：不要把依赖和产物塞进 Docker
+node_modules
+**/node_modules
+packages/*/dist
+dist
+out
+.git
+.github
+.vscode
+.idea
+tools
+*.log
+*.tar.gz
+*.zip
+data
+qq-config

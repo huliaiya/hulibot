@@ -1,0 +1,92 @@
+{
+  "compilerOptions": {
+    "target": "ES2021",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2021"
+    ],
+    "esModuleInterop": true,
+    "outDir": "dist",
+    "noEmit": false,
+    "sourceMap": true,
+    "strict": true,
+    "noImplicitAny": false,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "alwaysStrict": true,
+    "noImplicitThis": true,
+    "noImplicitReturns": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "forceConsistentCasingInFileNames": true,
+    "useUnknownInCatchVariables": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "useDefineForClassFields": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "paths": {
+      "hulibot-core": [
+        "./packages/hulibot-core/index.ts"
+      ],
+      "hulibot-core/*": [
+        "./packages/hulibot-core/*"
+      ],
+      "hulibot-onebot": [
+        "./packages/hulibot-onebot/index.ts"
+      ],
+      "hulibot-onebot/*": [
+        "./packages/hulibot-onebot/*"
+      ],
+      "hulibot-common": [
+        "./packages/hulibot-common/src/index.ts"
+      ],
+      "hulibot-common/src/*": [
+        "./packages/hulibot-common/src/*"
+      ],
+      "hulibot-image-size": [
+        "./packages/hulibot-image-size/src/index.ts"
+      ],
+      "hulibot-image-size/src/*": [
+        "./packages/hulibot-image-size/src/*"
+      ],
+      "hulibot-database": [
+        "./packages/hulibot-database/src/index.ts"
+      ],
+      "hulibot-database/src/*": [
+        "./packages/hulibot-database/src/*"
+      ],
+      "hulibot-protocol": [
+        "./packages/hulibot-protocol/index.ts"
+      ],
+      "hulibot-protocol/*": [
+        "./packages/hulibot-protocol/*"
+      ],
+      "hulibot-qrcode": [
+        "./packages/hulibot-qrcode/index.ts"
+      ],
+      "hulibot-qrcode/*": [
+        "./packages/hulibot-qrcode/*"
+      ],
+      "hulibot-webui-backend": [
+        "./packages/hulibot-webui-backend/index.ts"
+      ],
+      "hulibot-webui-backend/*": [
+        "./packages/hulibot-webui-backend/*"
+      ],
+      "hulibot-pty": [
+        "./packages/hulibot-pty/node-pty.d.ts"
+      ],
+      "@/*": [
+        "./packages/*"
+      ]
+    },
+    "skipLibCheck": true,
+    "skipDefaultLibCheck": true
+  }
+}

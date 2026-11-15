@@ -1,0 +1,59 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "..",
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "skipLibCheck": true,
+    "stripInternal": true,
+    "noEmitOnError": false,
+    "paths": {
+      "hulibot-core": [
+        "../../packages/hulibot-core/index.ts"
+      ],
+      "hulibot-core/*": [
+        "../../packages/hulibot-core/*"
+      ],
+      "hulibot-webui-backend/*": [
+        "../../packages/hulibot-webui-backend/*"
+      ],
+      "hulibot-onebot": [
+        "../../packages/hulibot-onebot/index.ts"
+      ],
+      "hulibot-common/src/*": [
+        "../../packages/hulibot-common/src/*"
+      ],
+      "hulibot-image-size/src/*": [
+        "../../packages/hulibot-image-size/src/*"
+      ],
+      "@/hulibot-core/*": [
+        "../../packages/hulibot-core/*"
+      ],
+      "@/hulibot-onebot/*": [
+        "../../packages/hulibot-onebot/*"
+      ],
+      "@/hulibot-common/*": [
+        "../../packages/hulibot-common/*"
+      ],
+      "@/hulibot-webui-backend/*": [
+        "../../packages/hulibot-webui-backend/*"
+      ],
+      "@/*": [
+        "../../packages/*"
+      ]
+    }
+  },
+  "include": [
+    "./index.ts",
+    "../hulibot-pty/node-pty.d.ts",
+    "../hulibot-pty/native.d.ts",
+    "../hulibot-core/**/*.ts",
+    "../hulibot-onebot/**/*.ts",
+    "../hulibot-common/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
+}

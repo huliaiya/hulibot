@@ -1,0 +1,16 @@
+{
+    "name": "hulibot-universal",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "dependencies": {
+        "hulibot-shell": "workspace:*",
+        "hulibot-framework": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.1"
+    },
+    "engines": {
+        "node": ">=18.0.0"
+    }
+}
