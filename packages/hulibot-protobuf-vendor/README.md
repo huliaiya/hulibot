@@ -1,6 +1,6 @@
 # 说明
 
-本目录内置自 `napcat.protobuf@1.1.4`，仅重命名包名为 `hulibot.protobuf`，用于避免安装时访问上游 registry。
+本目录内置自上游 protobuf 运行时 `1.1.4`，仅重命名包名为 `hulibot.protobuf`，用于避免安装时访问上游 registry。
 
 # hulibot-protobuf-runtime
 此库是`@protobuf-ts/runtime`再封装方案

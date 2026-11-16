@@ -1,4 +1,4 @@
-export declare const napCatVersion: string;
+export declare const hulibotVersion: string;
 export interface SemVerInfo {
     valid: boolean;
     normalized: string;
@@ -30,4 +30,4 @@ export declare function compareSemVer(v1: string, v2: string): -1 | 0 | 1;
 /**
  * 获取解析后的当前版本信息
  */
-export declare const napCatVersionInfo: SemVerInfo;
+export declare const hulibotVersionInfo: SemVerInfo;

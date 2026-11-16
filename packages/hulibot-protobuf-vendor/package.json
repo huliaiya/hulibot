@@ -21,5 +21,5 @@
     "@protobuf-ts/runtime": "^2.9.4"
   },
   "private": true,
-  "description": "Vendored from napcat.protobuf@1.1.4 for hulibot"
+  "description": "Vendored protobuf runtime 1.1.4 for hulibot"
 }
