@@ -1,0 +1,11 @@
+[Unit]
+Description=Run hulibot host updater every 10 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=10s
+AccuracySec=1s
+Unit=hulibot-updater.service
+
+[Install]
+WantedBy=timers.target

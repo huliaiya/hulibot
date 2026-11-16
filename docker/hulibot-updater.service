@@ -1,0 +1,10 @@
+[Unit]
+Description=hulibot host updater
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/hulibot-updater
+ExecStart=/usr/local/bin/hulibot-updater
+Nice=10

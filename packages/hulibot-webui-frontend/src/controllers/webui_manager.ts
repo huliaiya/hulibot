@@ -160,6 +160,30 @@ export default class WebUIManager {
     return data;
   }
 
+  public static async getDeployMode () {
+    const { data } =
+      await serverRequest.get<ServerResponse<{ mode: string; }>>('/base/DeployMode');
+    return data.data;
+  }
+
+  public static async requestDockerUpdate (mode: 'pull' | 'no-pull' = 'pull') {
+    const { data } = await serverRequest.post<ServerResponse<{
+      mode: 'pull' | 'no-pull';
+      requestedAt: string;
+    }>>('/UpdateHulibot/request', { mode });
+    return data.data;
+  }
+
+  public static async getDockerUpdateStatus () {
+    const { data } = await serverRequest.get<ServerResponse<{
+      state: 'idle' | 'running' | 'success' | 'failed';
+      message?: string;
+      mode?: 'pull' | 'no-pull';
+      updatedAt?: string;
+    }>>('/UpdateHulibot/status');
+    return data.data;
+  }
+
   public static async getQQVersion () {
     const { data } =
       await serverRequest.get<ServerResponse<string>>('/base/QQVersion');

@@ -113,6 +113,12 @@ PUSH=1 TAG=registry.example.com/you/hulibot:0.0.1 bash docker/build.sh
 
 它会 `git pull`、重新构建镜像并重启容器，`./data` 和 `./qq-config` 不会动。
 
+`update.sh` 会顺带安装一个 systemd timer（`hulibot-updater.timer`）。安装后也可以直接在 WebUI 的
+「系统信息 → hulibot 版本」里点击版本号，选择更新方式后一键触发宿主机更新。更新任务通过
+`./data/update-request` 和 `./data/update-status.json` 传递，不需要把 Docker socket 暴露给容器。
+
+首次手动执行一次 `sudo ./update.sh` 即可完成更新助手的安装。
+
 ```bash
 # 不改代码，只用当前源码重新构建
 ./update.sh --no-pull

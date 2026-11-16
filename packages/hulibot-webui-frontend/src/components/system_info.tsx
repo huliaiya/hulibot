@@ -16,7 +16,7 @@ import { FaCircleInfo, FaQq } from 'react-icons/fa6';
 import { IoLogoChrome, IoLogoOctocat, IoSearch } from 'react-icons/io5';
 import { IoMdFlash, IoMdCheckmark, IoMdSettings } from 'react-icons/io';
 import { RiMacFill } from 'react-icons/ri';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 
 import key from '@/const/key';
 import { WEBUI_VERSION } from '@/const/version';
@@ -799,6 +799,185 @@ const VersionSelectDialogContent: React.FC<VersionSelectDialogProps> = ({
   );
 };
 
+const DockerUpdateDialogContent: React.FC<{
+  currentVersion: string;
+  onClose: () => void;
+}> = ({ currentVersion, onClose }) => {
+  const [mode, setMode] = useState<'pull' | 'no-pull'>('pull');
+  const [state, setState] = useState<'idle' | 'running' | 'success' | 'failed'>('idle');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const status = await WebUIManager.getDockerUpdateStatus();
+      if (status.state === 'running') {
+        setState('running');
+        setMessage(status.message || '正在更新...');
+      } else if (status.state === 'success') {
+        setState('success');
+        setMessage(status.message || '更新完成');
+      } else if (status.state === 'failed') {
+        setState('failed');
+        setError(status.message || '更新失败');
+      }
+    } catch {
+      // 容器重启时请求会短暂失败，保持当前状态并继续轮询
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    if (state !== 'running') return;
+    const timer = window.setInterval(() => {
+      void refreshStatus();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [state, refreshStatus]);
+
+  const startUpdate = async () => {
+    setState('running');
+    setError('');
+    setMessage('更新任务已提交，等待宿主机开始构建...');
+    try {
+      await WebUIManager.requestDockerUpdate(mode);
+    } catch (err) {
+      setState('failed');
+      setError(err instanceof Error ? err.message : '提交更新任务失败');
+    }
+  };
+
+  if (state === 'success') {
+    return (
+      <div className='flex flex-col items-center justify-center gap-3 py-6'>
+        <div className='w-12 h-12 rounded-full bg-success-100 dark:bg-success-900/40 flex items-center justify-center'>
+          <svg className='w-6 h-6 text-success-600 dark:text-success-400' fill='none' viewBox='0 0 24 24' stroke='currentColor'>
+            <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M5 13l4 4L19 7' />
+          </svg>
+        </div>
+        <p className='text-sm font-medium text-success-600 dark:text-success-400'>更新完成</p>
+        <p className='text-xs text-default-500 text-center'>{message || '容器可能已经重启，请刷新页面查看新版本。'}</p>
+        <button
+          className='mt-2 px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors'
+          onClick={() => window.location.reload()}
+        >
+          刷新页面
+        </button>
+      </div>
+    );
+  }
+
+  if (state === 'failed') {
+    return (
+      <div className='flex flex-col items-center justify-center gap-3 py-6'>
+        <div className='w-12 h-12 rounded-full bg-danger-100 dark:bg-danger-900/40 flex items-center justify-center'>
+          <svg className='w-6 h-6 text-danger-600 dark:text-danger-400' fill='none' viewBox='0 0 24 24' stroke='currentColor'>
+            <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M6 18L18 6M6 6l12 12' />
+          </svg>
+        </div>
+        <p className='text-sm font-medium text-danger-600 dark:text-danger-400'>更新失败</p>
+        <p className='text-xs text-default-500 text-center break-all'>{error || '请稍后重试或手动执行 ./update.sh'}</p>
+        <div className='flex gap-3 mt-2'>
+          <button
+            className='px-4 py-2 text-sm rounded-lg bg-default-100 hover:bg-default-200 transition-colors text-default-700'
+            onClick={onClose}
+          >
+            关闭
+          </button>
+          <button
+            className='px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors'
+            onClick={() => {
+              setState('idle');
+              setError('');
+            }}
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (state === 'running') {
+    return (
+      <div className='flex flex-col items-center justify-center gap-3 py-6'>
+        <Spinner size='lg' color='primary' />
+        <p className='text-sm font-medium text-primary-600 dark:text-primary-400'>正在更新 hulibot</p>
+        <p className='text-xs text-default-500 text-center'>{message || '正在构建镜像并重启容器，请稍候...'}</p>
+        <p className='text-[11px] text-default-400 text-center'>首次构建可能需要几分钟，请不要关闭服务器。</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className='space-y-5'>
+      <div className='px-5 py-4 rounded-xl bg-default-50 dark:bg-default-100/5 border border-default-100 dark:border-default-100/10'>
+        <div className='flex items-center justify-between gap-4'>
+          <div>
+            <p className='text-xs text-default-500 uppercase tracking-wider'>当前版本</p>
+            <p className='text-lg font-mono font-bold'>v{currentVersion || '未知'}</p>
+          </div>
+          <div className='text-right'>
+            <p className='text-xs text-default-500'>部署方式</p>
+            <p className='text-sm font-medium'>Docker</p>
+          </div>
+        </div>
+      </div>
+
+      <div className='space-y-2'>
+        <p className='text-sm font-medium'>更新方式</p>
+        <button
+          className={clsx(
+            'w-full text-left px-4 py-3 rounded-xl border transition-colors',
+            mode === 'pull'
+              ? 'border-primary-400 bg-primary-50 dark:bg-primary-900/20'
+              : 'border-default-200 dark:border-default-100/10 hover:bg-default-50 dark:hover:bg-default-100/5'
+          )}
+          onClick={() => setMode('pull')}
+        >
+          <span className='block text-sm font-medium'>拉取最新代码并重建（推荐）</span>
+          <span className='block text-xs text-default-500 mt-0.5'>执行 git pull --ff-only，然后重新构建镜像</span>
+        </button>
+        <button
+          className={clsx(
+            'w-full text-left px-4 py-3 rounded-xl border transition-colors',
+            mode === 'no-pull'
+              ? 'border-primary-400 bg-primary-50 dark:bg-primary-900/20'
+              : 'border-default-200 dark:border-default-100/10 hover:bg-default-50 dark:hover:bg-default-100/5'
+          )}
+          onClick={() => setMode('no-pull')}
+        >
+          <span className='block text-sm font-medium'>仅用当前源码重建</span>
+          <span className='block text-xs text-default-500 mt-0.5'>不拉取代码，适合已经手动更新过源码的情况</span>
+        </button>
+      </div>
+
+      <p className='text-xs text-default-500 leading-relaxed'>
+        更新会调用宿主机项目目录中的 <code className='font-mono'>./update.sh</code>，构建完成后容器会自动重启。
+        数据目录和 QQ 登录态会保留。
+      </p>
+
+      <div className='flex justify-end gap-3'>
+        <button
+          className='px-4 py-2 text-sm rounded-lg bg-default-100 hover:bg-default-200 transition-colors text-default-700'
+          onClick={onClose}
+        >
+          取消
+        </button>
+        <button
+          className='px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors'
+          onClick={startUpdate}
+        >
+          开始更新
+        </button>
+      </div>
+    </div>
+  );
+};
+
 interface HulibotVersionProps {
   hasBackground?: boolean;
 }
@@ -816,6 +995,11 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
   });
 
   const currentVersion = packageData?.version;
+  const { data: deployModeData } = useRequest(WebUIManager.getDeployMode, {
+    cacheKey: 'deploy-mode',
+    staleTime: Infinity,
+  });
+  const isDockerDeploy = deployModeData?.mode === 'docker';
 
   // 点击版本号时显示版本选择对话框
   const handleVersionClick = useCallback(() => {
@@ -839,7 +1023,7 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
                 <Spinner size='sm' />
               )
               : (
-                <Tooltip content='点击管理版本'>
+                <Tooltip content={isDockerDeploy ? '点击更新' : '点击管理版本'}>
                   <span
                     className='cursor-pointer hover:text-primary-500 transition-colors underline decoration-dashed underline-offset-2'
                     onClick={handleVersionClick}
@@ -849,19 +1033,28 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
                 </Tooltip>
               )
         }
-        endContent={<NewVersionTip currentVersion={currentVersion} />}
+        endContent={isDockerDeploy ? undefined : <NewVersionTip currentVersion={currentVersion} />}
       />
       {isVersionModalOpen && (
         <Modal
-          title='版本管理'
+          title={isDockerDeploy ? 'hulibot 更新' : '版本管理'}
           size='lg'
           hideFooter
           onClose={() => setIsVersionModalOpen(false)}
           content={
-            <VersionSelectDialogContent
-              currentVersion={currentVersion || ''}
-              onClose={() => setIsVersionModalOpen(false)}
-            />
+            isDockerDeploy
+              ? (
+                <DockerUpdateDialogContent
+                  currentVersion={currentVersion || ''}
+                  onClose={() => setIsVersionModalOpen(false)}
+                />
+              )
+              : (
+                <VersionSelectDialogContent
+                  currentVersion={currentVersion || ''}
+                  onClose={() => setIsVersionModalOpen(false)}
+                />
+              )
           }
         />
       )}

@@ -1016,7 +1016,7 @@ async function getArtifactsFromNightlyLink (
     // 直接拼接 nightly.link URL
     // 格式: https://nightly.link/{owner}/{repo}/actions/runs/{run_id}/{artifact_name}.zip
     const artifacts: ActionArtifact[] = [];
-    const artifactNames = ['Hulibot.Framework', 'Hulibot.Shell']; // 已知的 artifact 名称
+    const artifactNames = ['hulibot.Framework', 'hulibot.Shell']; // 已知的 artifact 名称
 
     // 如果 HTML 解析使用的 mirror 是 github.com（空），则 nightly.link 使用默认配置
     // 如果使用了镜像，可能需要特殊的 nightly.link 镜像，或者这里仅记录 HTML 来源镜像

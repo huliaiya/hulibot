@@ -11,6 +11,10 @@ export const GetHulibotVersion: RequestHandler = (_, res) => {
   const data = WebUiDataRuntime.GetHulibotVersion();
   sendSuccess(res, { version: data });
 };
+export const GetDeployMode: RequestHandler = (_req, res) => {
+  const mode = (process.env.HULIBOT_DEPLOY_MODE || 'native').toLowerCase();
+  sendSuccess(res, { mode });
+};
 
 export const getLatestTagHandler: RequestHandler = async (_, res) => {
   try {
@@ -91,11 +95,11 @@ export const getAllReleasesHandler: RequestHandler = async (req, res) => {
     // 获取 Action Artifacts（仅当需要时）
     if (needActions) {
       try {
-        const { artifacts, mirror: actionMirror } = await getLatestActionArtifacts('hulibot', 'hulibot', 'build.yml', 'main', 10, mirror);
+        const { artifacts, mirror: actionMirror } = await getLatestActionArtifacts('huliaiya', 'hulibot', 'build-ci.yml', 'main', 10, mirror);
 
         // 根据当前工作环境自动过滤对应的 artifact 类型
         const isFramework = WebUiDataRuntime.getWorkingEnv() === HulibotCoreWorkingEnv.Framework;
-        const targetArtifactName = isFramework ? 'Hulibot.Framework' : 'Hulibot.Shell';
+        const targetArtifactName = isFramework ? 'hulibot.Framework' : 'hulibot.Shell';
 
         // 如果没有指定镜像，且 action 实际上用了一个镜像（自动选择的），更新 usedMirror
         if (!mirror && actionMirror) {

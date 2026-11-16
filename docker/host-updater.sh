@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# hulibot 宿主机更新助手
+# 由 systemd timer 定时触发，检查 /data/update-request 并执行 update.sh。
+set -Eeuo pipefail
+
+ROOT="${HULIBOT_ROOT:-/opt/hulibot-src-0}"
+DATA_DIR="${HULIBOT_DATA_DIR:-$ROOT/data}"
+REQUEST_FILE="$DATA_DIR/update-request"
+STATUS_FILE="$DATA_DIR/update-status.json"
+LOG_FILE="$DATA_DIR/update.log"
+LOCK_FILE="$DATA_DIR/.update.lock"
+
+[ -f "$REQUEST_FILE" ] || exit 0
+
+mkdir -p "$DATA_DIR"
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
+
+MODE="$(head -n 1 "$REQUEST_FILE" | tr -d '[:space:]')"
+case "$MODE" in
+  pull|no-pull) ;;
+  *) MODE="pull" ;;
+esac
+rm -f "$REQUEST_FILE"
+
+write_status () {
+  local state="$1"
+  local message="$2"
+  printf '{"state":"%s","message":"%s","mode":"%s","updatedAt":"%s"}\n' \
+    "$state" "$message" "$MODE" "$(date -Iseconds)" > "$STATUS_FILE"
+}
+
+write_status running "正在构建并重启容器，请稍候"
+printf '[%s] 开始更新，模式: %s\n' "$(date '+%F %T')" "$MODE" >> "$LOG_FILE"
+
+if [ "$MODE" = "no-pull" ]; then
+  update_args=(--no-pull)
+else
+  update_args=()
+fi
+
+if ( cd "$ROOT" && ./update.sh "${update_args[@]}" ) >> "$LOG_FILE" 2>&1; then
+  write_status success "更新完成，请刷新页面"
+  printf '[%s] 更新完成\n' "$(date '+%F %T')" >> "$LOG_FILE"
+else
+  code=$?
+  tail_text="$(tail -n 20 "$LOG_FILE" | tr '\n' ' ' | tr -d '"')"
+  write_status failed "更新失败，退出码 ${code}：${tail_text}"
+  printf '[%s] 更新失败，退出码 %s\n' "$(date '+%F %T')" "$code" >> "$LOG_FILE"
+  exit "$code"
+fi

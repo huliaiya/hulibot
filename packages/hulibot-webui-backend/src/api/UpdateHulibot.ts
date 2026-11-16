@@ -140,7 +140,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     const { targetVersion, force, mirror } = req.body as UpdateRequestBody;
 
     // 确定要下载的文件名
-    const ReleaseName = WebUiDataRuntime.getWorkingEnv() === HulibotCoreWorkingEnv.Framework ? 'Hulibot.Framework.zip' : 'Hulibot.Shell.zip';
+    const ReleaseName = WebUiDataRuntime.getWorkingEnv() === HulibotCoreWorkingEnv.Framework ? 'hulibot.Framework.zip' : 'hulibot.Shell.zip';
 
     // 确定目标版本 tag
     // 如果指定了版本，使用指定版本；否则使用 'latest'
@@ -162,7 +162,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
       webUiLogger?.log(`[Hulibot Update] Downloading action artifact from run: ${runId}`);
 
       // 根据当前工作环境确定 artifact 名称
-      const artifactName = ReleaseName.replace('.zip', ''); // Hulibot.Framework 或 Hulibot.Shell
+      const artifactName = ReleaseName.replace('.zip', ''); // hulibot.Framework 或 hulibot.Shell
 
       // Action artifacts 通过 nightly.link 下载
       // 格式：https://nightly.link/{owner}/{repo}/actions/runs/{run_id}/{artifact_name}.zip
@@ -189,8 +189,8 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
       // 处理标准 release 版本
       // 使用 mirror 模块获取 release 信息（不依赖 API）
       // 通过 assetNames 参数直接构建下载 URL，避免调用 GitHub API
-      const release = await getGitHubRelease('hulibot', 'hulibot', targetTag, {
-        assetNames: [ReleaseName, 'Hulibot.Framework.zip', 'Hulibot.Shell.zip'],
+      const release = await getGitHubRelease('huliaiya', 'hulibot', targetTag, {
+        assetNames: [ReleaseName, 'hulibot.Framework.zip', 'hulibot.Shell.zip'],
         fetchChangelog: false, // 不需要 changelog，避免 API 调用
         mirror,
       });
@@ -261,7 +261,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     webUiLogger?.log('[Hulibot Update] Extracting to:', extractPath);
     await compressing.zip.uncompress(zipPath, extractPath);
 
-    // 获取解压后的实际内容目录（Hulibot.Shell.zip直接包含文件，无额外根目录）
+    // 获取解压后的实际内容目录（hulibot.Shell.zip直接包含文件，无额外根目录）
     const sourcePath = extractPath;
 
     // 执行更新操作
@@ -420,3 +420,66 @@ export async function applyPendingUpdates (webUiPathWrapper: HulibotPathWrapper,
     logger.logError('[Hulibot Update] Failed to apply pending updates:', error);
   }
 }
+
+// ==================== Docker 宿主机更新 ====================
+
+const HULIBOT_DEPLOY_MODE = (process.env.HULIBOT_DEPLOY_MODE || 'native').toLowerCase();
+const HULIBOT_DATA_DIR = process.env.HULIBOT_WORKDIR || '/data';
+const UPDATE_REQUEST_PATH = path.join(HULIBOT_DATA_DIR, 'update-request');
+const UPDATE_STATUS_PATH = path.join(HULIBOT_DATA_DIR, 'update-status.json');
+
+interface DockerUpdateStatus {
+  state: 'idle' | 'running' | 'success' | 'failed';
+  message?: string;
+  mode?: 'pull' | 'no-pull';
+  updatedAt?: string;
+}
+
+export const RequestDockerUpdateHandler: RequestHandler = (req, res) => {
+  try {
+    if (HULIBOT_DEPLOY_MODE !== 'docker') {
+      sendError(res, '当前不是 Docker 部署，无法使用宿主机更新');
+      return;
+    }
+
+    if (fs.existsSync(UPDATE_STATUS_PATH)) {
+      try {
+        const current = JSON.parse(fs.readFileSync(UPDATE_STATUS_PATH, 'utf8')) as DockerUpdateStatus;
+        if (current.state === 'running') {
+          sendError(res, '已有更新任务正在进行');
+          return;
+        }
+      } catch {
+        // 状态文件损坏时忽略，继续提交新任务
+      }
+    }
+
+    const requestedMode = req.body?.mode === 'no-pull' ? 'no-pull' : 'pull';
+    fs.mkdirSync(HULIBOT_DATA_DIR, { recursive: true });
+    fs.writeFileSync(UPDATE_REQUEST_PATH, requestedMode + '\n', 'utf8');
+    webUiLogger?.log('[Hulibot Update] Docker update requested: ' + requestedMode);
+    sendSuccess(res, {
+      mode: requestedMode,
+      requestedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    sendError(res, '提交更新任务失败: ' + (error as Error).message);
+  }
+};
+
+export const GetDockerUpdateStatusHandler: RequestHandler = (_req, res) => {
+  try {
+    if (!fs.existsSync(UPDATE_STATUS_PATH)) {
+      sendSuccess(res, {
+        state: 'idle',
+        message: '暂无更新任务',
+      } as DockerUpdateStatus);
+      return;
+    }
+
+    const status = JSON.parse(fs.readFileSync(UPDATE_STATUS_PATH, 'utf8')) as DockerUpdateStatus;
+    sendSuccess(res, status);
+  } catch (error) {
+    sendError(res, '读取更新状态失败: ' + (error as Error).message);
+  }
+};
