@@ -10,20 +10,14 @@ const startTime: number = Date.now();
 let logger: PluginLogger | null = null;
 
 interface BuiltinPluginConfig {
-  prefix: string;
+  command: string;
   enableReply: boolean;
-  description: string;
-  theme?: string;
-  features?: string[];
-  apiUrl?: string;
-  apiEndpoints?: string[];
   [key: string]: unknown;
 }
 
 let currentConfig: BuiltinPluginConfig = {
-  prefix: '#hulibot',
+  command: '#hu',
   enableReply: true,
-  description: '这是一个内置插件的配置示例',
 };
 
 export let plugin_config_ui: PluginConfigSchema = [];
@@ -32,22 +26,9 @@ const plugin_init: PluginModule['plugin_init'] = async (ctx) => {
   logger = ctx.logger;
   logger.info('hulibot 内置插件已初始化');
   plugin_config_ui = ctx.HulibotConfig.combine(
-    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>👋 Welcome to hulibot Builtin Plugin</h3><p>This is a demonstration of the plugin configuration interface with reactive fields.</p></div>'),
-    ctx.HulibotConfig.text('prefix', 'Command Prefix', '#hulibot', 'The prefix to trigger the version info command'),
-    ctx.HulibotConfig.boolean('enableReply', 'Enable Reply', true, 'Switch to enable or disable the reply functionality'),
-    // 代表监听 apiUrl 字段的变化
-    ctx.HulibotConfig.text('apiUrl', 'API URL', '', 'Enter an API URL to load available endpoints', true),
-    ctx.HulibotConfig.select('theme', 'Theme Selection', [
-      { label: 'Light Mode', value: 'light' },
-      { label: 'Dark Mode', value: 'dark' },
-      { label: 'Auto', value: 'auto' },
-    ], 'light', 'Select a theme for the response (Demo purpose only)'),
-    ctx.HulibotConfig.multiSelect('features', 'Enabled Features', [
-      { label: 'Version Info', value: 'version' },
-      { label: 'Status Report', value: 'status' },
-      { label: 'Debug Log', value: 'debug' },
-    ], ['version'], 'Select features to enable'),
-    ctx.HulibotConfig.text('description', 'Description', '这是一个内置插件的配置示例', 'A multi-line text area for notes')
+    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本和运行时长。</p></div>'),
+    ctx.HulibotConfig.text('command', '触发指令', '#hu', '发送该指令获取 hulibot 运行状态'),
+    ctx.HulibotConfig.boolean('enableReply', '启用回复', true, '关闭后不再响应指令')
   );
 
   // Try to load config
@@ -304,19 +285,38 @@ const plugin_onmessage: PluginModule['plugin_onmessage'] = async (_ctx, event) =
   if (currentConfig.enableReply === false) {
     return;
   }
-  const prefix = currentConfig.prefix || '#hulibot';
-  if (event.post_type !== EventType.MESSAGE || !event.raw_message.startsWith(prefix)) {
+  const command = (currentConfig.command || '#hu').trim();
+  if (event.post_type !== EventType.MESSAGE || !command || event.raw_message.trim() !== command) {
     return;
   }
 
   try {
     const versionInfo = await getVersionInfo(_ctx.actions, _ctx.adapterName, _ctx.pluginManager.config);
-    if (!versionInfo) return;
+    const coreVersion = versionInfo?.appVersion || process.env.HULIBOT_VERSION || '0.0.1';
+    const webVersion = process.env.HULIBOT_WEBUI_VERSION || '0.0.1';
 
-    const message = formatVersionMessage(versionInfo);
+    let qqVersion = '未知';
+    try {
+      const fullQQVersion = (_ctx.core as any).context?.basicInfoWrapper?.getFullQQVersion?.();
+      if (typeof fullQQVersion === 'string' && fullQQVersion) {
+        // 与 WebUI 基础信息同源，只去掉 -54395 这类构建号
+        qqVersion = fullQQVersion.split('-')[0] || '未知';
+      }
+    } catch {
+      qqVersion = '未知';
+    }
+
+    const message = [
+      'hulibot状态',
+      `版本: ${coreVersion}`,
+      `web:${webVersion}`,
+      `平台: ${process.platform}-${process.arch}`,
+      `QQ:${qqVersion}`,
+      `运行时长: ${formatUptime(process.uptime() * 1000)}`,
+    ].join('\n');
+
     await sendMessage(_ctx.actions, event, message, _ctx.adapterName, _ctx.pluginManager.config);
-
-    logger?.info('已回复版本信息');
+    logger?.info('已回复运行状态');
   } catch (error) {
     logger?.error('处理消息时发生错误:', error);
   }
@@ -353,11 +353,6 @@ function formatUptime (ms: number): string {
   } else {
     return `${seconds}秒`;
   }
-}
-
-function formatVersionMessage (info: { appName: string; appVersion: string; protocolVersion: string; }) {
-  const uptime = Date.now() - startTime;
-  return `hulibot 信息\n版本: ${info.appVersion}\n平台: ${process.platform}${process.arch === 'x64' ? ' (64-bit)' : ''}\n运行时间: ${formatUptime(uptime)}`;
 }
 
 async function sendMessage (actions: ActionMap, event: OB11Message, message: string, adapter: string, config: NetworkAdapterConfig) {

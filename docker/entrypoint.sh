@@ -8,6 +8,17 @@ mkdir -p "$HULIBOT_WORKDIR"/config \
          "$HULIBOT_WORKDIR"/cache \
          "$HULIBOT_WORKDIR"/plugins
 
+# 部署默认插件（代码每次启动刷新，配置保存在 /data/config/plugins.json）
+if [ -d /opt/hulibot/default-plugins ]; then
+  for src in /opt/hulibot/default-plugins/*; do
+    [ -d "$src" ] || continue
+    name="$(basename "$src")"
+    rm -rf "$HULIBOT_WORKDIR/plugins/$name"
+    cp -a "$src" "$HULIBOT_WORKDIR/plugins/$name"
+    echo "[hulibot] 已部署默认插件: $name"
+  done
+fi
+
 # Electron / X11 需要一个可写的 runtime 目录
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-root}"
 mkdir -p "$XDG_RUNTIME_DIR"

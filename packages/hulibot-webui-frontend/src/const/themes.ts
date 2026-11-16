@@ -1,6 +1,5 @@
-import heroui from './themes/heroui';
-import nc_pink from './themes/nc_pink';
+import huliui from './themes/huliui';
 
-const themes: ThemeInfo[] = [nc_pink, heroui];
+const themes: ThemeInfo[] = [huliui];
 
 export default themes;

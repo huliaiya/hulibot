@@ -243,6 +243,8 @@ build_shell () {
   ( cd "$SRC_DIR" && HULIBOT_VERSION="$VERSION" pnpm build:webui )
   log "编译 Shell ..."
   ( cd "$SRC_DIR" && HULIBOT_VERSION="$VERSION" pnpm build:shell )
+  log "编译内置插件 ..."
+  ( cd "$SRC_DIR" && HULIBOT_VERSION="$VERSION" pnpm build:plugin-builtin )
 }
 
 install_runtime_deps () {
@@ -291,6 +293,18 @@ patch_qq_entry () {
   jq '.main = "./app_launcher/hulibot/loader.cjs"' "$pkg" > "$tmp"
   mv "$tmp" "$pkg"
   log "已把 QQ 启动入口指向 hulibot"
+}
+
+install_builtin_plugin () {
+  local src="$SRC_DIR/packages/hulibot-plugin-builtin"
+  local dst="$INSTALL_DIR/plugins/hulibot-plugin-builtin"
+  [ -f "$src/dist/index.mjs" ] || { warn "内置插件未编译，跳过部署"; return 0; }
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  cp -a "$src/dist/index.mjs" "$dst/index.mjs"
+  cp -a "$src/package.json" "$dst/package.json"
+  [ -d "$src/webui" ] && cp -a "$src/webui" "$dst/webui"
+  log "已部署内置插件: hulibot-plugin-builtin"
 }
 
 migrate_webui_port () {
@@ -385,6 +399,7 @@ install_qq
 
 systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
 deploy_payload
+install_builtin_plugin
 migrate_webui_port
 patch_qq_entry
 

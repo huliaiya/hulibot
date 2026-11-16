@@ -15,6 +15,7 @@ import { IoDocument, IoRocketSharp } from 'react-icons/io5';
 
 
 import logo from '@/assets/images/logo.png';
+import { WEBUI_VERSION } from '@/const/version';
 import WebUIManager from '@/controllers/webui_manager';
 
 function VersionInfo () {
@@ -32,7 +33,7 @@ function VersionInfo () {
           )
           : (
             <div className='flex items-center gap-2'>
-              <Chip size='sm' color='default' variant='flat' className='text-default-500'>WebUI v0.0.6</Chip>
+              <Chip size='sm' color='default' variant='flat' className='text-default-500'>WebUI v{WEBUI_VERSION}</Chip>
               <Chip size='sm' color='primary' variant='flat'>Core {data?.version}</Chip>
             </div>
           )}

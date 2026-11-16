@@ -19,6 +19,7 @@ import { RiMacFill } from 'react-icons/ri';
 import { useState, useCallback } from 'react';
 
 import key from '@/const/key';
+import { WEBUI_VERSION } from '@/const/version';
 import WebUIManager from '@/controllers/webui_manager';
 import MirrorManager from '@/controllers/mirror_manager';
 import useDialog from '@/hooks/use-dialog';
@@ -923,7 +924,7 @@ const SystemInfo: React.FC<SystemInfoProps> = (props) => {
           <SystemInfoItem
             title='WebUI 版本'
             icon={<IoLogoChrome className='text-xl' />}
-            value='Next'
+            value={WEBUI_VERSION}
             hasBackground={hasBackground}
           />
           <SystemInfoItem

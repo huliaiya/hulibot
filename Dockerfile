@@ -41,7 +41,8 @@ COPY packages ./packages
 RUN pnpm install --frozen-lockfile
 
 RUN pnpm build:webui \
- && pnpm build:shell
+ && pnpm build:shell \
+ && pnpm build:plugin-builtin
 
 # ws / express 是 external 依赖，不会被打进 hulibot.mjs，需要单独落到产物里
 RUN mkdir -p /deps \
@@ -126,6 +127,11 @@ RUN cd /opt/QQ/resources/app/app_launcher/hulibot \
       /opt/QQ/resources/app/package.json > /tmp/qq-package.json \
  && mv /tmp/qq-package.json /opt/QQ/resources/app/package.json \
  && mkdir -p /data/config /data/logs /data/cache /data/plugins
+
+# 放入默认内置插件（首次启动时复制到 /data/plugins）
+COPY --from=builder /build/packages/hulibot-plugin-builtin/dist/index.mjs /opt/hulibot/default-plugins/hulibot-plugin-builtin/index.mjs
+COPY --from=builder /build/packages/hulibot-plugin-builtin/package.json /opt/hulibot/default-plugins/hulibot-plugin-builtin/package.json
+COPY --from=builder /build/packages/hulibot-plugin-builtin/webui /opt/hulibot/default-plugins/hulibot-plugin-builtin/webui
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
