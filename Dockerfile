@@ -72,7 +72,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # QQ 运行依赖 + 无头 X + 排障工具
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl jq xz-utils tini xvfb procps \
+      ca-certificates curl jq xz-utils tini xauth xvfb procps \
       libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
       libatspi2.0-0 libuuid1 libsecret-1-0 libasound2 libgbm1 \
       fontconfig fonts-dejavu-core \

@@ -366,10 +366,4 @@ export default class WebUIManager {
     return data.data;
   }
 
-  public static async GetHulibotFileHash () {
-    const { data } = await serverRequest.get<ServerResponse<{ hash: string; file: string; algorithm: string; }>>(
-      '/base/GetHulibotFileHash'
-    );
-    return data.data;
-  }
 }

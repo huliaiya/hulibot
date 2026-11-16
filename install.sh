@@ -135,10 +135,10 @@ install_deps () {
   if [ "$PKG" = "apt" ]; then
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl xz-utils jq xvfb procps tar \
+      ca-certificates curl xz-utils jq xauth xvfb procps tar \
       fontconfig fonts-dejavu-core
   else
-    dnf install -y ca-certificates curl xz jq xorg-x11-server-Xvfb procps-ng tar \
+    dnf install -y ca-certificates curl xz jq xorg-x11-server-Xvfb xorg-x11-xauth procps-ng tar \
       fontconfig dejavu-sans-fonts
   fi
 }

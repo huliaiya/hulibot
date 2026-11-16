@@ -38,7 +38,7 @@ export const siteConfig = {
       href: '/network',
     },
     {
-      label: '猫猫日志',
+      label: 'huli日志',
       icon: <LuFileText className='w-5 h-5' />,
       href: '/logs',
     },

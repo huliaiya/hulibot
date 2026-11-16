@@ -2,13 +2,10 @@ import { RequestHandler } from 'express';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 
 import { sendSuccess, sendError } from '@/hulibot-webui-backend/src/utils/response';
-import { WebUiConfig, webUiPathWrapper } from '@/hulibot-webui-backend/index';
+import { WebUiConfig } from '@/hulibot-webui-backend/index';
 import { getLatestTag, getAllTags, compareSemVer } from 'hulibot-common/src/helper';
 import { getLatestActionArtifacts, getMirrorConfig } from '@/hulibot-common/src/mirror';
 import { HulibotCoreWorkingEnv } from '@/hulibot-webui-backend/src/types';
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 
 export const GetHulibotVersion: RequestHandler = (_, res) => {
   const data = WebUiDataRuntime.GetHulibotVersion();
@@ -182,13 +179,3 @@ export const GetMirrorsHandler: RequestHandler = (_, res) => {
   sendSuccess(res, { mirrors: config.fileMirrors });
 };
 
-export const GetHulibotFileHashHandler: RequestHandler = (_, res) => {
-  try {
-    const filePath = path.join(webUiPathWrapper.binaryPath, 'hulibot.mjs');
-    const fileBuffer = fs.readFileSync(filePath);
-    const hash = crypto.createHash('sha512').update(fileBuffer).digest('hex');
-    sendSuccess(res, { hash, file: 'hulibot.mjs', algorithm: 'sha512' });
-  } catch (error) {
-    sendError(res, `无法计算 hulibot.mjs 的 hash：${(error as Error).message}`);
-  }
-};
