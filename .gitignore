@@ -24,3 +24,8 @@ packages/hulibot-develop/config/.env
 
 # Brand generation workspace
 .brandgen/
+
+# Runtime data / local deployment overrides
+/data/
+/qq-config/
+/docker-compose.override.yml
