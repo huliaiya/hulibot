@@ -21,7 +21,13 @@ docker compose up -d --build
 docker logs -f hulibot
 ```
 
-日志里会打印 WebUI 地址和 token，浏览器打开后扫码登录即可。
+日志里会打印 WebUI 地址和 token（默认端口 `1314`），浏览器打开后扫码登录即可。
+
+更新已部署的容器：
+
+```bash
+./update.sh
+```
 
 多架构构建、端口、数据目录、Alpine 说明见 [docker/README.md](docker/README.md)。
 
@@ -44,6 +50,9 @@ sudo bash install.sh --no-build
 
 # 强制重新编译
 sudo bash install.sh --build
+
+# 拉取最新代码并重新编译部署
+sudo bash install.sh --update
 
 # 卸载（保留 /opt/hulibot 数据）
 sudo bash install.sh --uninstall

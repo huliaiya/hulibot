@@ -39,7 +39,7 @@ const ServerConfigCard = () => {
   }>({
     defaultValues: {
       host: '0.0.0.0',
-      port: 6099,
+      port: 1314,
       loginRate: 10,
       disableWebUI: false,
       accessControlMode: 'none',

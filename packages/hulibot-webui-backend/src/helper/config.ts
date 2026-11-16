@@ -14,7 +14,7 @@ import { getRandomToken } from '../utils/url';
 // 定义配置的类型
 const WebUiConfigSchema = Type.Object({
   host: Type.String({ default: '::' }),
-  port: Type.Number({ default: 6099 }),
+  port: Type.Number({ default: 1314 }),
   token: Type.String({ default: getRandomToken(12) }),
   loginRate: Type.Number({ default: 10 }),
   autoLoginAccount: Type.String({ default: '' }),

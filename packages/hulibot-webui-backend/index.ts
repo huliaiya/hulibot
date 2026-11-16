@@ -35,7 +35,7 @@ const __dirname = dirname(__filename);
 const app = express();
 /**
  * 初始化并启动WebUI服务。
- * 该函数配置了Express服务器以支持JSON解析和静态文件服务，并监听6099端口。
+ * 该函数配置了Express服务器以支持JSON解析和静态文件服务，并监听1314端口。
  * 无需参数。
  * @returns {Promise<void>} 无返回值。
  */
@@ -46,7 +46,7 @@ export let statusHelperSubscription: IStatusHelperSubscription;
 export let webUiLogger: ILogWrapper | null = null;
 const MAX_PORT_TRY = 100;
 
-export let webUiRuntimePort = 6099;
+export let webUiRuntimePort = 1314;
 // 全局变量：存储需要在QQ登录成功后发送的新token
 export let pendingTokenToSend: string | null = null;
 

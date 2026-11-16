@@ -14,7 +14,7 @@ services:
         # 需要 GitHub 加速时打开（只影响 QQ 安装包下载）
         # GITHUB_PROXY: "https://ghproxy.net/"
 
-    image: hulibot:0.0.1
+    image: ${HULIBOT_IMAGE:-hulibot:0.0.1}
     container_name: hulibot
 
     restart: unless-stopped
@@ -23,7 +23,7 @@ services:
     shm_size: "256mb"
 
     ports:
-      - "6099:6099"   # WebUI（扫码登录 / 配置）
+      - "1314:1314"   # WebUI（扫码登录 / 配置）
       - "3000:3000"   # OneBot HTTP / 正向 WS（按需）
       - "3001:3001"   # OneBot 反向 WS（按需）
       - "3002:3002"   # 备用端口

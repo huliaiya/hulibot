@@ -130,6 +130,6 @@ RUN cd /opt/QQ/resources/app/app_launcher/hulibot \
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 6099 3000 3001 3002
+EXPOSE 1314 3000 3001 3002
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

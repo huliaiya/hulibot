@@ -48,10 +48,10 @@ docker logs -f hulibot
 [hulibot] 启动中...
 [hulibot] 数据目录: /data
 [hulibot] [WebUi] WebUi Token: xxxxxxxx
-[hulibot] [WebUi] WebUi User Panel Url: 127.0.0.1:6099/webui?token=xxxxxxxx
+[hulibot] [WebUi] WebUi User Panel Url: 127.0.0.1:1314/webui?token=xxxxxxxx
 ```
 
-浏览器打开 `http://服务器IP:6099/webui?token=xxxxxxxx`：
+浏览器打开 `http://服务器IP:1314/webui?token=xxxxxxxx`：
 
 1. 首次登录会强制修改 WebUI 密码；
 2. 进入「QQ 登录」扫码；
@@ -74,7 +74,7 @@ docker logs -f hulibot
 
 | 端口 | 用途 |
 |---|---|
-| 6099 | WebUI（扫码、配置、日志） |
+| 1314 | WebUI（扫码、配置、日志） |
 | 3000 / 3001 / 3002 | OneBot HTTP / WS，按你的配置使用 |
 
 ## 数据持久化
@@ -102,6 +102,31 @@ PUSH=1 TAG=registry.example.com/you/hulibot:0.0.1 bash docker/build.sh
 ```
 
 多架构构建需要 `docker buildx`，并且 `--push` 不能和本地 `--load` 同时用。
+
+## 更新
+
+在项目目录执行：
+
+```bash
+./update.sh
+```
+
+它会 `git pull`、重新构建镜像并重启容器，`./data` 和 `./qq-config` 不会动。
+
+```bash
+# 不改代码，只用当前源码重新构建
+./update.sh --no-pull
+
+# 以后把镜像推到 registry 后，可直接拉取
+HULIBOT_IMAGE=registry.example.com/you/hulibot:0.0.1 ./update.sh --pull
+```
+
+原生安装的更新：
+
+```bash
+git pull --ff-only
+sudo bash install.sh --update
+```
 
 ## 构建参数
 
@@ -137,12 +162,12 @@ QQ_DEB_URL="https://你的镜像/linuxqq_3.2.35-54395_amd64.deb" docker compose 
 
 **Q: WebUI 打不开？**
 - 确认 `docker ps` 里端口映射存在
-- 云服务器安全组放行 6099
+- 云服务器安全组放行 1314
 - 不要直接暴露公网，至少设置强密码，最好套 Nginx + HTTPS
 
 **Q: 能不用 `--no-sandbox` 吗？**
 容器内以 root 运行，Electron 必须关沙箱，否则起不来。
 
 **Q: 更新怎么办？**
-本项目对应 hulibot `0.0.1`，上游已停止维护。没有「自动更新」渠道，
-想升级只能换源码重新构建。
+在项目目录执行 `./update.sh`，会拉取最新代码、重新构建并重启，数据目录不变。
+原生安装用 `git pull --ff-only && sudo bash install.sh --update`。

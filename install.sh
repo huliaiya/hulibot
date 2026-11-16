@@ -16,6 +16,7 @@
 #   sudo bash install.sh                # 自动判断：有产物就直接装，没有就编译
 #   sudo bash install.sh --build        # 强制重新编译
 #   sudo bash install.sh --no-build     # 只用现成产物，不编译
+#   sudo bash install.sh --update       # git pull 最新代码后重新编译并部署
 #   sudo bash install.sh --uninstall    # 卸载（保留 /opt/hulibot 数据）
 #   sudo bash install.sh --uninstall --purge  # 卸载并删除数据
 #
@@ -65,6 +66,7 @@ for arg in "$@"; do
   case "$arg" in
     --build)      DO_BUILD="force" ;;
     --no-build)   DO_BUILD="never" ;;
+    --update)     ACTION="update" ;;
     --uninstall)  ACTION="uninstall" ;;
     --purge)      PURGE="yes" ;;
     -h|--help)    usage ;;
@@ -291,6 +293,17 @@ patch_qq_entry () {
   log "已把 QQ 启动入口指向 hulibot"
 }
 
+migrate_webui_port () {
+  local cfg="$INSTALL_DIR/config/webui.json"
+  [ -f "$cfg" ] || return 0
+  local old
+  old="$(jq -r '.port // empty' "$cfg" 2>/dev/null || true)"
+  if [ "$old" = "6099" ]; then
+    jq '.port = 1314' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+    log "WebUI 端口已从 6099 迁移到 1314"
+  fi
+}
+
 # ---------------- systemd ----------------
 install_service () {
   log "配置 systemd 服务 ..."
@@ -329,7 +342,7 @@ case "${1:-}" in
     ;;
   webui)
     ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-    echo "http://${ip:-127.0.0.1}:6099/webui"
+    echo "http://${ip:-127.0.0.1}:1314/webui"
     ;;
   *)
     echo "用法: hulibot {start|stop|restart|status|logs|token|webui}" ;;
@@ -346,6 +359,14 @@ EOF
 [ -f "$SRC_DIR/package.json" ] || die "请在源码目录中运行本脚本（找不到 package.json）。"
 
 install_deps
+
+if [ "$ACTION" = "update" ]; then
+  install_build_deps
+  log "拉取最新代码 ..."
+  ( cd "$SRC_DIR" && git pull --ff-only ) || die "git pull 失败，请先处理本地修改"
+  DO_BUILD="force"
+  ACTION="install"
+fi
 
 need_build="no"
 case "$DO_BUILD" in
@@ -364,6 +385,7 @@ install_qq
 
 systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
 deploy_payload
+migrate_webui_port
 patch_qq_entry
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
@@ -371,7 +393,7 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   sleep 3
   log "服务状态:"
   systemctl --no-pager --lines=0 status "$SERVICE_NAME" || true
-  log "WebUI: http://<服务器IP>:6099/webui"
+  log "WebUI: http://<服务器IP>:1314/webui"
   log "Token:  hulibot token"
   log "日志:   hulibot logs"
 else
