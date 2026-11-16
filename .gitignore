@@ -21,3 +21,6 @@ guild1.db-wal
 guild1.db-shm
 packages/hulibot-develop/config/.env
 .claude
+
+# Brand generation workspace
+.brandgen/

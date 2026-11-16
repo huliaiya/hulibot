@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { BiSolidMemoryCard } from 'react-icons/bi';
 import { GiCpu } from 'react-icons/gi';
 
-import bkg from '@/assets/images/bg/1AD934174C0107F14BAD8776D29C5F90.png';
+import bkg from '@/assets/images/bg/hulibot-status.png';
 import key from '@/const/key';
 
 import UsagePie from './usage_pie';
