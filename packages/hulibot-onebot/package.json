@@ -27,7 +27,7 @@
         "hulibot-image-size": "workspace:*",
         "hulibot-protobuf": "workspace:*",
         "hulibot-webui-backend": "workspace:*",
-        "hulibot.protobuf": "^1.1.4",
+        "hulibot.protobuf": "workspace:*",
         "on-finished": "^2.3.5",
         "type-is": "^1.6.7",
         "ws": "^8.18.3"

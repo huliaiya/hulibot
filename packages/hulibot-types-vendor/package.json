@@ -1,0 +1,19 @@
+{
+  "name": "hulibot-types-vendor",
+  "version": "0.0.16",
+  "private": true,
+  "type": "module",
+  "types": "./hulibot-types/index.ts",
+  "files": [
+    "./**/*"
+  ],
+  "dependencies": {
+    "@types/node": "^22.10.7",
+    "@sinclair/typebox": "^0.34.38"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "latest"
+  }
+}

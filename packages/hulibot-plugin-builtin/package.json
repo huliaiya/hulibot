@@ -1,18 +1,18 @@
 {
-  "name": "hulibot-plugin-builtin",
-  "plugin": "内置插件",
-  "version": "1.0.0",
-  "type": "module",
-  "main": "index.mjs",
-  "description": "hulibot 内置插件",
-  "author": "hulibot",
-  "dependencies": {
-    "hulibot-types": "0.0.16"
-  },
-  "devDependencies": {
-    "@types/node": "^22.0.1"
-  },
-  "scripts": {
-    "build": "vite build"
-  }
+    "name": "hulibot-plugin-builtin",
+    "plugin": "内置插件",
+    "version": "1.0.0",
+    "type": "module",
+    "main": "index.mjs",
+    "description": "hulibot 内置插件",
+    "author": "hulibot",
+    "dependencies": {
+        "hulibot-types-vendor": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.1"
+    },
+    "scripts": {
+        "build": "vite build"
+    }
 }

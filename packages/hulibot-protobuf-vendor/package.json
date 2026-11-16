@@ -1,0 +1,25 @@
+{
+  "name": "hulibot.protobuf",
+  "type": "module",
+  "version": "1.1.4",
+  "exports": {
+    ".": {
+      "import": {
+        "default": "./protobuf.js"
+      },
+      "require": {
+        "default": "./protobuf.cjs"
+      }
+    },
+    "./*": "./*"
+  },
+  "files": [
+    "./**/*"
+  ],
+  "types": "./protobuf.d.ts",
+  "dependencies": {
+    "@protobuf-ts/runtime": "^2.9.4"
+  },
+  "private": true,
+  "description": "Vendored from napcat.protobuf@1.1.4 for hulibot"
+}

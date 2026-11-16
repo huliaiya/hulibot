@@ -1,10 +1,10 @@
-import type { ActionMap } from 'hulibot-types/hulibot-onebot/action/index';
-import { EventType } from 'hulibot-types/hulibot-onebot/event/index';
-import type { PluginModule, PluginLogger, PluginConfigSchema, PluginConfigUIController } from 'hulibot-types/hulibot-onebot/network/plugin-manger';
-import type { OB11Message, OB11PostSendMsg } from 'hulibot-types/hulibot-onebot/types/index';
+import type { ActionMap } from 'hulibot-types-vendor/hulibot-onebot/action/index';
+import { EventType } from 'hulibot-types-vendor/hulibot-onebot/event/index';
+import type { PluginModule, PluginLogger, PluginConfigSchema, PluginConfigUIController } from 'hulibot-types-vendor/hulibot-onebot/network/plugin-manger';
+import type { OB11Message, OB11PostSendMsg } from 'hulibot-types-vendor/hulibot-onebot/types/index';
 import fs from 'fs';
 import path from 'path';
-import { NetworkAdapterConfig } from 'hulibot-types/hulibot-onebot/config/config';
+import { NetworkAdapterConfig } from 'hulibot-types-vendor/hulibot-onebot/config/config';
 
 const startTime: number = Date.now();
 let logger: PluginLogger | null = null;
