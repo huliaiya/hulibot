@@ -39,7 +39,6 @@ docker logs -f hulibot
 |---|---|
 | Debian / Ubuntu | apt |
 | RHEL / Fedora / Rocky / AlmaLinux | dnf / yum |
-| Alpine | ❌ 请用 Docker（LinuxQQ 依赖 glibc） |
 
 ```bash
 # 在源码根目录执行
