@@ -14,9 +14,11 @@
 #
 # 用法:
 #   sudo bash install.sh                # 自动判断：有产物就直接装，没有就编译
+#   sudo bash install.sh --check        # 只检测当前系统能否安装，不做任何改动（无需 root）
 #   sudo bash install.sh --build        # 强制重新编译
 #   sudo bash install.sh --no-build     # 只用现成产物，不编译
 #   sudo bash install.sh --update       # git pull 最新代码后重新编译并部署
+#   sudo bash install.sh --doctor       # 安装后环境自检
 #   sudo bash install.sh --uninstall    # 卸载（保留 /opt/hulibot 数据）
 #   sudo bash install.sh --uninstall --purge  # 卸载并删除数据
 #
@@ -40,6 +42,7 @@ CLI_FILE="/usr/local/bin/hulibot"
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$SRC_DIR/packages/hulibot-shell/dist"
+CLI_SRC="$SRC_DIR/scripts/hulibot.sh"
 
 DO_BUILD="auto"    # auto | force | never
 ACTION="install"
@@ -64,6 +67,8 @@ usage () {
 
 for arg in "$@"; do
   case "$arg" in
+    --check)      ACTION="check" ;;
+    --doctor)     ACTION="doctor" ;;
     --build)      DO_BUILD="force" ;;
     --no-build)   DO_BUILD="never" ;;
     --update)     ACTION="update" ;;
@@ -74,21 +79,29 @@ for arg in "$@"; do
   esac
 done
 
-[ "$(id -u)" = "0" ] || die "请用 root 运行：sudo bash $0"
-
-# ---------------- 系统识别 ----------------
-if [ -f /etc/alpine-release ]; then
-  die "检测到 Alpine/musl。LinuxQQ 是 Electron 应用，依赖 glibc，无法在 musl 上运行。
-请改用 Docker 部署：
-  docker compose up -d --build"
+if [ "$ACTION" != "check" ] && [ "$ACTION" != "doctor" ]; then
+  [ "$(id -u)" = "0" ] || die "请用 root 运行：sudo bash $0"
 fi
 
+# ---------------- 系统识别 ----------------
+# 检测失败时记录原因而不是直接退出，以便 --check 把所有问题一次报完
+SUPPORT_OK=1
+SUPPORT_REASONS=()
+
+reject () { SUPPORT_OK=0; SUPPORT_REASONS+=("$1"); }
+
+if [ -f /etc/alpine-release ] || (ldd --version 2>&1 | grep -qi musl); then
+  reject "检测到 Alpine/musl：LinuxQQ 是 Electron 应用，依赖 glibc，musl 上无法启动。请改用 Docker 部署。"
+fi
+
+ARCH=""; NODE_ARCH=""; RPM_ARCH=""
 case "$(uname -m)" in
   x86_64|amd64)  ARCH="amd64"; NODE_ARCH="x64";   RPM_ARCH="x86_64" ;;
   aarch64|arm64) ARCH="arm64"; NODE_ARCH="arm64"; RPM_ARCH="aarch64" ;;
-  *) die "不支持的 CPU 架构: $(uname -m)。仅支持 x86_64 / aarch64。" ;;
+  *) reject "不支持的 CPU 架构: $(uname -m)，仅支持 x86_64 / aarch64。" ;;
 esac
 
+PKG=""
 if command -v apt-get >/dev/null 2>&1; then
   PKG="apt"
 elif command -v dnf >/dev/null 2>&1; then
@@ -96,17 +109,63 @@ elif command -v dnf >/dev/null 2>&1; then
 elif command -v yum >/dev/null 2>&1; then
   PKG="dnf"
 else
-  die "不支持的系统：找不到 apt-get / dnf / yum。请改用 Docker 部署。"
+  reject "不支持的发行版：找不到 apt-get / dnf / yum。请改用 Docker 部署。"
 fi
 
-log "系统: $(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")"
+OS_NAME="$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")"
+
+# LinuxQQ 是 Electron 应用，内存太小的机器上 Chromium 渲染进程容易 OOM
+MEM_MB="$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0)"
+if [ "${MEM_MB:-0}" -lt 900 ]; then
+  reject "内存不足：可用 ${MEM_MB}MB，运行 LinuxQQ 建议至少 1GB。"
+fi
+
+SYSTEMD_AVAILABLE="no"
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  SYSTEMD_AVAILABLE="yes"
+fi
+
+# --check：只报告，不做任何修改
+if [ "$ACTION" = "check" ]; then
+  echo "== hulibot 安装环境检测 =="
+  echo "  系统    : ${OS_NAME:-unknown}"
+  echo "  内核    : $(uname -r)"
+  echo "  架构    : $(uname -m)${ARCH:+ -> $ARCH}"
+  echo "  包管理器: ${PKG:-(未支持)}"
+  echo "  内存    : ${MEM_MB}MB"
+  echo "  systemd : ${SYSTEMD_AVAILABLE}"
+  echo "  磁盘    : $(df -h / 2>/dev/null | awk 'NR == 2 { print $4 " 可用（" $5 " 已用）" }')"
+  [ -n "${QQ_ROOT:-}" ] && echo "  QQ 目录 : $QQ_ROOT"
+  if [ -x /opt/QQ/qq ] || [ -x "${QQ_ROOT:-/opt/QQ}/qq" ]; then
+    echo "  已装 QQ : $(jq -r '.version // "unknown"' /opt/QQ/resources/app/package.json 2>/dev/null || echo 已安装)"
+  fi
+  echo
+  if [ "$SUPPORT_OK" = "1" ]; then
+    log "检测通过：可以用 install.sh 自动安装"
+    if [ "$SYSTEMD_AVAILABLE" = "no" ]; then
+      warn "当前环境没有 systemd，将使用进程模式托管（hulibot start/stop 可用）"
+    fi
+    exit 0
+  fi
+  warn "检测未通过，原因："
+  printf '  - %s\n' "${SUPPORT_REASONS[@]}"
+  exit 1
+fi
+
+if [ "$SUPPORT_OK" != "1" ]; then
+  printf '%s无法安装：%s\n' "[hulibot] " "${SUPPORT_REASONS[0]}" >&2
+  [ ${#SUPPORT_REASONS[@]} -gt 1 ] && printf '%s\n' "  ${SUPPORT_REASONS[@]:1}" >&2
+  exit 1
+fi
+
+log "系统: ${OS_NAME:-unknown}"
 log "架构: $ARCH    包管理器: $PKG    版本: $VERSION"
 
 # ---------------- 卸载 ----------------
 uninstall () {
   log "停止服务 ..."
   systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
-  rm -f "$SERVICE_FILE" "$CLI_FILE"
+  rm -f "$SERVICE_FILE" "$CLI_FILE" /etc/default/hulibot
   systemctl daemon-reload >/dev/null 2>&1 || true
 
   log "移除 hulibot 运行文件 ..."
@@ -318,6 +377,19 @@ migrate_webui_port () {
   fi
 }
 
+# ---------------- 命令行工具 ----------------
+# 把仓库里的管理 CLI 装到 PATH，同时记录实际路径供 CLI 读取
+install_cli () {
+  [ -f "$CLI_SRC" ] || { warn "找不到 CLI 脚本: $CLI_SRC（跳过安装）"; return 0; }
+  install -m 755 "$CLI_SRC" "$CLI_FILE"
+  mkdir -p /etc/default
+  cat > /etc/default/hulibot <<EOF
+HULIBOT_DIR=$INSTALL_DIR
+QQ_ROOT=$QQ_ROOT
+EOF
+  log "已安装命令行工具: hulibot"
+}
+
 # ---------------- systemd ----------------
 install_service () {
   log "配置 systemd 服务 ..."
@@ -343,26 +415,7 @@ TimeoutStopSec=20
 WantedBy=multi-user.target
 EOF
 
-  cat > "$CLI_FILE" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-case "${1:-}" in
-  start|stop|restart|status)
-    systemctl "$1" hulibot ;;
-  logs)
-    journalctl -u hulibot -f --no-pager ;;
-  token)
-    journalctl -u hulibot --no-pager 2>/dev/null | grep -o 'token=[A-Za-z0-9]*' | tail -n1 || echo '未找到 token，先看 hulibot logs'
-    ;;
-  webui)
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-    echo "http://${ip:-127.0.0.1}:1314/webui"
-    ;;
-  *)
-    echo "用法: hulibot {start|stop|restart|status|logs|token|webui}" ;;
-esac
-EOF
-  chmod +x "$CLI_FILE"
+  install_cli
 
   systemctl daemon-reload
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
@@ -371,6 +424,14 @@ EOF
 
 # ---------------- 主流程 ----------------
 [ -f "$SRC_DIR/package.json" ] || die "请在源码目录中运行本脚本（找不到 package.json）。"
+
+# --doctor：直接转发给 CLI 做环境自检
+if [ "$ACTION" = "doctor" ]; then
+  if [ -f "$CLI_SRC" ]; then
+    exec bash "$CLI_SRC" doctor
+  fi
+  die "找不到 CLI 脚本: $CLI_SRC"
+fi
 
 install_deps
 
@@ -398,23 +459,23 @@ install_runtime_deps
 install_qq
 
 systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
-deploy_payload
-install_builtin_plugin
+deploy_payloadinstall_builtin_plugin
 migrate_webui_port
 patch_qq_entry
+install_cli
 
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+if [ "$SYSTEMD_AVAILABLE" = "yes" ]; then
   install_service
   sleep 3
   log "服务状态:"
   systemctl --no-pager --lines=0 status "$SERVICE_NAME" || true
-  log "WebUI: http://<服务器IP>:1314/webui"
-  log "Token:  hulibot token"
-  log "日志:   hulibot logs"
 else
-  warn "当前环境没有 systemd，无法自动托管服务。"
-  warn "手动启动命令："
-  echo "  HULIBOT_WORKDIR=$INSTALL_DIR xvfb-run -a --server-args='-screen 0 1280x800x24' $QQ_ROOT/qq --no-sandbox --disable-gpu --disable-dev-shm-usage"
+  warn "当前环境没有 systemd，使用进程模式托管（安装已完成）"
+  log "启动: hulibot start"
 fi
 
+log "WebUI: $(hulibot webui 2>/dev/null || echo 'hulibot webui')"
+log "Token:  hulibot token"
+log "日志:   hulibot logs"
+log "自检:   hulibot doctor"
 log "安装完成。数据目录: $INSTALL_DIR"
