@@ -1,4 +1,11 @@
+import { createRequire } from 'node:module';
 import { heroui } from '@heroui/theme';
+
+// pnpm 的 node-linker=hoisted 下 @heroui/theme 落在工作区根目录，
+// 固定写 './node_modules/@heroui/theme/dist' 在子包里扫不到，组件样式类会整批缺失。
+const require = createRequire(import.meta.url);
+const herouiThemeDist = require.resolve('@heroui/theme/package.json')
+  .replace(/package\.json$/, 'dist/**/*.{js,mjs,ts,jsx,tsx}');
 
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -7,7 +14,7 @@ export default {
     './src/layouts/**/*.{js,ts,jsx,tsx,mdx}',
     './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
     './src/components/**/*.{js,ts,jsx,tsx,mdx}',
-    './node_modules/@heroui/theme/dist/**/*.{js,ts,jsx,tsx}',
+    herouiThemeDist,
   ],
   safelist: [
     {

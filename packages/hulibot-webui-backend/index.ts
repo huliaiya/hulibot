@@ -338,6 +338,12 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
   // 挂载静态路由（前端），路径为 /webui
   app.use('/webui', express.static(pathWrapper.staticPath, {
     maxAge: '1d',
+    setHeaders: (res, filePath) => {
+      // index.html 必须每次回源校验：否则升级后旧 HTML 仍引用已删除的分块，页面白屏
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
   }));
 
   // 插件内存静态资源路由（不需要鉴权）
@@ -483,7 +489,11 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
   // 所有剩下的请求都转到静态页面
   const indexFile = join(pathWrapper.staticPath, 'index.html');
 
-  app.all(/\/webui\/(.*)/, (_req, res) => {
+  app.all(/\/webui\/(.*)/, (req, res) => {
+    // 带扩展名的请求是静态资源，缺失时应返回 404；回退到 index.html 会让浏览器把 HTML 当 JS 执行
+    if (/\.[a-zA-Z0-9]+$/.test(req.path)) {
+      return res.status(404).type('text/plain').send('Not Found');
+    }
     res.sendFile(indexFile);
   });
 

@@ -29,3 +29,6 @@ packages/hulibot-develop/config/.env
 /data/
 /qq-config/
 /docker-compose.override.yml
+
+# AI tooling runtime output
+.aicode/
