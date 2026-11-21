@@ -111,7 +111,7 @@ export default function WebLoginPage () {
       }
       if (data && data.Credential) {
         setLocalToken(data.Credential);
-        navigate('/qq_login', { replace: true });
+        navigate('/', { replace: true });
         return true; // 登录成功
       }
     } catch (error) {
@@ -151,7 +151,7 @@ export default function WebLoginPage () {
         if (data.Credential) {
           setLocalToken(data.Credential);
         }
-        navigate('/qq_login', { replace: true });
+        navigate('/', { replace: true });
       }
     } catch (error) {
       toast.error((error as Error).message);
@@ -172,7 +172,7 @@ export default function WebLoginPage () {
 
       if (data && data.Credential) {
         setLocalToken(data.Credential);
-        navigate('/qq_login', { replace: true });
+        navigate('/', { replace: true });
       }
     } catch (error) {
       toast.error((error as Error).message);
@@ -231,7 +231,7 @@ export default function WebLoginPage () {
       <title>WebUI登录 - hulibot WebUI</title>
       <PureLayout>
         <motion.div
-          initial={{ opacity: 0, y: 20, scale: 0.95 }}
+          initial={false}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.5, type: 'spring', stiffness: 120, damping: 20 }}
           className='w-[608px] max-w-full py-8 px-2 md:px-8 overflow-hidden'
@@ -246,7 +246,7 @@ export default function WebLoginPage () {
                 <Image alt='logo' height='7em' src={logo} />
                 <div>
                   <span className={title()}>Web&nbsp;</span>
-                  <span className={title({ color: 'violet' })}>
+                  <span className={title({ color: 'blue' })}>
                     Login&nbsp;
                   </span>
                 </div>

@@ -1,6 +1,6 @@
 import { RequestHandler } from 'express';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, lstatSync, realpathSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
 import { webUiPathWrapper } from '@/hulibot-webui-backend/index';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 import { sendError, sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
@@ -16,10 +16,22 @@ function getDefaultHulibotConfig (): Record<string, unknown> {
 }
 
 /**
- * 获取 hulibot 配置文件路径
+ * 获取 hulibot 配置文件路径。
+ * 优先 hulibot.json；没有则取任意 hulibot_<uin>.json，
+ * 后者通常是软链，指向主实例的权威配置，这样所有实例读到的是同一份。
  */
 function getHulibotConfigPath (): string {
-  return resolve(webUiPathWrapper.configPath, './hulibot.json');
+  const common = resolve(webUiPathWrapper.configPath, './hulibot.json');
+  if (existsSync(common)) return common;
+  try {
+    const found = readdirSync(webUiPathWrapper.configPath)
+      .filter(f => /^hulibot_\d+\.json$/.test(f))
+      .sort();
+    if (found.length) return resolve(webUiPathWrapper.configPath, found[0]);
+  } catch {
+    // 目录不存在时忽略
+  }
+  return common;
 }
 
 /**
@@ -39,12 +51,30 @@ function readHulibotConfig (): Record<string, unknown> {
 }
 
 /**
- * 写入 hulibot 配置
+ * 原子写入配置文件。
+ * 目标本身是软链时，要写到它的指向文件上，
+ * 直接 rename 到软链路径会把软链替换成普通文件，破坏多实例共用。
+ */
+function writeFileAtomic (configPath: string, content: string): void {
+  let target = configPath;
+  try {
+    if (lstatSync(configPath).isSymbolicLink()) {
+      target = realpathSync(configPath);
+    }
+  } catch {
+    // 文件不存在时按普通路径处理
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  const tmpPath = target + '.tmp';
+  writeFileSync(tmpPath, content, 'utf-8');
+  renameSync(tmpPath, target);
+}
+
+/**
+ * 写入 hulibot 配置。
  */
 function writeHulibotConfig (config: Record<string, unknown>): void {
-  const configPath = resolve(webUiPathWrapper.configPath, './hulibot.json');
-  mkdirSync(webUiPathWrapper.configPath, { recursive: true });
-  writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
+  writeFileAtomic(getHulibotConfigPath(), JSON.stringify(config, null, 2));
 }
 
 // 获取 Hulibot 配置
@@ -108,32 +138,53 @@ function readUinConfig (uin: string): Record<string, unknown> {
 
 function writeUinConfig (uin: string, config: Record<string, unknown>): void {
   const configPath = resolve(webUiPathWrapper.configPath, `./hulibot_${uin}.json`);
-  mkdirSync(webUiPathWrapper.configPath, { recursive: true });
-  writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
+  writeFileAtomic(configPath, JSON.stringify(config, null, 2));
 }
 
 // 获取 per-uin Hulibot 配置
 export const HulibotGetUinConfigHandler: RequestHandler = (_, res) => {
   try {
     const isLogin = WebUiDataRuntime.getQQLoginStatus();
-    if (!isLogin) return sendError(res, 'Not Login');
-    const uin = WebUiDataRuntime.getQQLoginUin();
-    return sendSuccess(res, readUinConfig(uin));
+    // 未登录时没有当前账号，回退到主配置，让页面能正常打开
+    const uin = isLogin ? WebUiDataRuntime.getQQLoginUin() : '';
+    return sendSuccess(res, uin ? readUinConfig(uin) : readHulibotConfig());
   } catch (e) {
     return sendError(res, 'Config Get Error: ' + (e as Error).message);
   }
 };
 
+/**
+ * 未登录时把修改同时写到主配置和该实例已绑定的账号配置。
+ * 否则未登录时改的设置，登录后会读到 hulibot_<uin>.json 而被覆盖。
+ */
+function writeAllUinConfigs (config: Record<string, unknown>): void {
+  writeHulibotConfig(config);
+  let uins: string[] = [];
+  try {
+    uins = readdirSync(webUiPathWrapper.configPath)
+      .map(f => /^hulibot_(\d+)\.json$/.exec(f)?.[1])
+      .filter((v): v is string => !!v);
+  } catch {
+    return;
+  }
+  for (const uin of uins) {
+    writeUinConfig(uin, { ...readUinConfig(uin), ...config });
+  }
+}
+
 // 设置 per-uin Hulibot 配置
 export const HulibotSetUinConfigHandler: RequestHandler = (req, res) => {
   try {
     const isLogin = WebUiDataRuntime.getQQLoginStatus();
-    if (!isLogin) return sendError(res, 'Not Login');
-    const uin = WebUiDataRuntime.getQQLoginUin();
+    const uin = isLogin ? WebUiDataRuntime.getQQLoginUin() : '';
 
     const newConfig = req.body;
     if (!newConfig || typeof newConfig !== 'object') {
       return sendError(res, 'config is empty or invalid');
+    }
+    if (!uin) {
+      writeAllUinConfigs(newConfig);
+      return sendSuccess(res, null);
     }
     const currentConfig = readUinConfig(uin);
     const mergedConfig = { ...currentConfig, ...newConfig };

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect } from 'react';
 import { Provider } from 'react-redux';
-import { Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 
 import PageBackground from '@/components/page_background';
 import PageLoading from '@/components/page_loading';
@@ -28,6 +28,8 @@ const TerminalPage = lazy(() => import('@/pages/dashboard/terminal'));
 const PluginPage = lazy(() => import('@/pages/dashboard/plugin'));
 const PluginStorePage = lazy(() => import('@/pages/dashboard/plugin_store'));
 const ExtensionPage = lazy(() => import('@/pages/dashboard/extension'));
+const RedPacketPage = lazy(() => import('@/pages/dashboard/red_packet'));
+const InstancesPage = lazy(() => import('@/pages/dashboard/instances'));
 
 function App () {
   return (
@@ -82,10 +84,14 @@ function AppRoutes () {
         <Route path='plugins' element={<PluginPage />} />
         <Route path='plugin_store' element={<PluginStorePage />} />
         <Route path='extension' element={<ExtensionPage />} />
+        <Route path='red_packet' element={<RedPacketPage />} />
+        <Route path='instances' element={<InstancesPage />} />
         <Route path='about' element={<AboutPage />} />
       </Route>
       <Route path='/qq_login' element={<QQLoginPage />} />
       <Route path='/web_login' element={<WebLoginPage />} />
+      {/* 未匹配的路径（如直接访问 index.html）没有任何 Route 命中，会渲染成整页空白 */}
+      <Route path='*' element={<Navigate to='/' replace />} />
     </Routes>
   );
 }

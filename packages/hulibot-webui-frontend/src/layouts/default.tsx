@@ -112,6 +112,8 @@ const Layout: React.FC<{ children: React.ReactNode; }> = ({ children }) => {
     return () => clearInterval(timer);
   }, [isAuth, location.pathname]);
 
+  const [qqLoginState, setQqLoginState] = useState<'unknown' | 'online' | 'offline' | 'unlogin'>('unknown');
+
   const checkIsQQLogin = async () => {
     try {
       const result = await QQManager.checkQQLoginStatus();
@@ -119,16 +121,16 @@ const Layout: React.FC<{ children: React.ReactNode; }> = ({ children }) => {
       if (result.isOffline) {
         // 已登录但掉线，标记状态，等待 checkOnlineStatus 弹窗
         isOnlineRef.current = false;
+        setQqLoginState('offline');
       } else if (!result.isLogin) {
-        // 未登录状态：跳转到登录页面
-        if (isAuth) {
-          navigate('/qq_login', { replace: true });
-        } else {
-          navigate('/web_login', { replace: true });
-        }
+        // 未登录不再强制跳转，面板可以正常查看系统信息，由用户自行到实例页登录
+        setQqLoginState('unlogin');
+      } else {
+        setQqLoginState('online');
       }
     } catch (_error) {
-      navigate('/web_login', { replace: true });
+      // 同样不强制跳转，只在顶部提示
+      setQqLoginState('unknown');
     }
   };
   useEffect(() => {
@@ -138,9 +140,15 @@ const Layout: React.FC<{ children: React.ReactNode; }> = ({ children }) => {
     });
   }, [location.pathname]);
   useEffect(() => {
-    if (isAuth) {
+    if (!isAuth) return;
+    checkIsQQLogin();
+    // 只在页面加载时查一次会一直停在旧状态：
+    // 实例刚重启完 QQ 还没连上时就是“未登录”，之后再也不会刷新。
+    const timer = setInterval(() => {
+      if (document.hidden) return;
       checkIsQQLogin();
-    }
+    }, 10000);
+    return () => clearInterval(timer);
   }, [isAuth]);
   const title = useMemo(() => {
     return findTitle(menus, location.pathname);
@@ -163,7 +171,7 @@ const Layout: React.FC<{ children: React.ReactNode; }> = ({ children }) => {
       <motion.div
         layout
         ref={contentRef}
-        initial={{ opacity: 0, scale: 0.98 }}
+        initial={false}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.4 }}
         className={clsx(
@@ -215,6 +223,16 @@ const Layout: React.FC<{ children: React.ReactNode; }> = ({ children }) => {
               </BreadcrumbItem>
             ))}
           </Breadcrumbs>
+          {qqLoginState === 'unlogin' && (
+            <button
+              type='button'
+              onClick={() => navigate('/instances')}
+              className='ml-auto mr-3 flex items-center gap-1 rounded-full bg-warning-100 px-3 py-1 text-xs font-normal text-warning-700 transition-colors hover:bg-warning-200 dark:bg-warning-900/40 dark:text-warning-300'
+            >
+              <span className='h-1.5 w-1.5 rounded-full bg-warning-500' />
+              当前账号未登录，点此去登录
+            </button>
+          )}
         </div>
         <ErrorBoundary fallbackRender={errorFallbackRender}>
           {children}

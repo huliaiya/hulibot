@@ -1,8 +1,10 @@
 import { RequestHandler } from 'express';
 import https from 'https';
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
-import { WebUiConfig } from '@/hulibot-webui-backend/index';
+import { WebUiConfig, webUiPathWrapper } from '@/hulibot-webui-backend/index';
 import { isEmpty } from '@/hulibot-webui-backend/src/utils/check';
 import { sendError, sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
 import {
@@ -151,10 +153,84 @@ export const QQGetQuickLoginListHandler: RequestHandler = async (_, res) => {
   return sendSuccess(res, quickLoginList);
 };
 
+interface LoginRosterEntry {
+  uin: string;
+  nick?: string;
+  faceUrl?: string;
+  lastLoginAt?: number;
+}
+
+/** 读取登录成功时记下的账号名单（按最近登录时间倒序） */
+function readLoginRoster (): LoginRosterEntry[] {
+  try {
+    const rosterPath = resolve(webUiPathWrapper.configPath, './login-roster.json');
+    if (!existsSync(rosterPath)) return [];
+    const obj = JSON.parse(readFileSync(rosterPath, 'utf-8'));
+    if (!obj || typeof obj !== 'object') return [];
+    return Object.values(obj as Record<string, LoginRosterEntry>)
+      .filter(item => item && /^\d{5,12}$/.test(String(item.uin || '')))
+      .sort((a, b) => Number(b.lastLoginAt || 0) - Number(a.lastLoginAt || 0));
+  } catch {
+    return [];
+  }
+}
+
 // 获取快速登录列表（新）
 export const QQGetLoginListNewHandler: RequestHandler = async (_, res) => {
   const newLoginList = WebUiDataRuntime.getQQNewLoginList();
-  return sendSuccess(res, newLoginList);
+  // 实例绑定了账号时只保留该账号，避免一个实例能选到其他号的登录态，
+  // 否则多个实例会互相抢同一个号把对方踢下线。
+  const bound = WebUiConfig.getAutoLoginAccount();
+  const all = newLoginList || [];
+  const filtered = bound
+    ? all.filter(item => String(item.uin) === String(bound))
+    : all;
+  // 绑定账号不在本地登录记录里时（比如换过号），
+  // 不能直接返回空列表，否则快速登录就彻底用不了；
+  // 这时回退成全部可用账号。
+  const list = filtered.length ? filtered : all;
+
+  // QQ 在令牌失效后会把账号从快捷登录列表里删掉，
+  // 这里用登录成功时记下的本地名单补齐，保证登录页里仍能看到这个号。
+  // 点击后如果令牌确实失效，会返回具体错误并提示。
+  const roster = readLoginRoster();
+  const merged = [...list];
+  for (const item of roster) {
+    if (merged.some(x => String(x.uin) === String(item.uin))) continue;
+    merged.push({
+      uin: String(item.uin),
+      uid: '',
+      nickName: String(item.nick || item.uin),
+      faceUrl:
+        String(item.faceUrl || '') ||
+        `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(String(item.uin))}&s=100`,
+      loginType: 1,
+      isQuickLogin: false,
+      isAutoLogin: false,
+      isUserLogin: false,
+      displayAccount: String(item.uin),
+      stale: true,
+    } as unknown as (typeof merged)[number]);
+  }
+
+  // 名单和 QQ 列表都空时，用实例绑定的账号兜底，
+  // 不然登录页只能看到空下拉框，用户连尝试的机会都没有。
+  if (!merged.length && bound && /^\d{5,12}$/.test(String(bound))) {
+    merged.push({
+      uin: String(bound),
+      uid: '',
+      nickName: String(bound),
+      faceUrl: `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(String(bound))}&s=100`,
+      loginType: 1,
+      isQuickLogin: false,
+      isAutoLogin: false,
+      isUserLogin: false,
+      displayAccount: String(bound),
+      stale: true,
+    } as unknown as (typeof merged)[number]);
+  }
+
+  return sendSuccess(res, merged);
 };
 
 // 获取登录的QQ的信息
@@ -181,7 +257,12 @@ export const getAutoLoginAccountHandler: RequestHandler = async (_, res) => {
 
 // 设置自动登录QQ账号
 export const setAutoLoginAccountHandler: RequestHandler = async (req, res) => {
-  const { uin } = req.body;
+  const uin = String(req.body?.uin ?? '').trim();
+  // 空串表示解除绑定，属于合法操作；非空时必须是合法 QQ 号，
+  // 避免把写错的字符串存进去导致实例启动时登录失败。
+  if (uin && !/^\d{5,12}$/.test(uin)) {
+    return sendError(res, 'QQ 号格式不正确');
+  }
   await WebUiConfig.UpdateAutoLoginAccount(uin);
   return sendSuccess(res, null);
 };

@@ -33,7 +33,8 @@ const CoreConfigCard = () => {
       if (showTip) toast.success('刷新成功');
     } catch (error) {
       const msg = (error as Error).message;
-      toast.error(`获取配置失败: ${msg}`);
+      // 未登录时接口可能不可用，配置页仍应能打开，只是保留默认值
+      if (showTip) toast.error(`获取配置失败: ${msg}`);
     } finally {
       setLoading(false);
     }

@@ -22,6 +22,7 @@ import {
   InstallPluginFromStoreSSEHandler,
 } from '@/hulibot-webui-backend/src/api/PluginStore';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
+import { webUiPathWrapper } from '@/hulibot-webui-backend/index';
 import { HulibotOneBot11Adapter } from '@/hulibot-onebot/index';
 import { OB11PluginMangerAdapter } from '@/hulibot-onebot/network/plugin-manger';
 
@@ -88,14 +89,52 @@ router.use('/ext/:pluginId', (req, res, next): void => {
 
   // 获取插件管理器
   const ob11 = WebUiDataRuntime.getOneBotContext() as HulibotOneBot11Adapter;
-  if (!ob11) {
-    res.status(503).json({ code: -1, message: 'OneBot context not available' });
-    return;
-  }
+  const pluginManager = ob11
+    ? ob11.networkManager.findSomeAdapter('plugin_manager') as OB11PluginMangerAdapter
+    : null;
 
-  const pluginManager = ob11.networkManager.findSomeAdapter('plugin_manager') as OB11PluginMangerAdapter;
+  // 未登录时插件未加载，但插件配置只是磁盘上的 JSON 文件，
+  // 无需 QQ 在线也能读写。这里直读配置文件，让用户在登录前就能改设置。
   if (!pluginManager) {
-    res.status(503).json({ code: -1, message: 'Plugin manager not available' });
+    const configPath = path.join(webUiPathWrapper.configPath, 'plugins', pluginId, 'config.json');
+    const subPath = (req.path || '').replace(/\/+$/, '');
+
+    if (subPath === '/config') {
+      if (req.method === 'GET') {
+        if (!fs.existsSync(configPath)) {
+          res.status(404).json({ code: -1, message: 'Config not found' });
+          return;
+        }
+        try {
+          res.json({ code: 0, data: JSON.parse(fs.readFileSync(configPath, 'utf-8')) });
+        } catch (e) {
+          res.status(500).json({ code: -1, message: (e as Error).message });
+        }
+        return;
+      }
+
+      if (req.method === 'POST') {
+        try {
+          const current = fs.existsSync(configPath)
+            ? JSON.parse(fs.readFileSync(configPath, 'utf-8'))
+            : {};
+          const patch = req.body || {};
+          Object.assign(current, patch);
+          // 配置同时存在子对象里时保持同步，避免两处值不一致
+          if (current.config && typeof current.config === 'object') {
+            Object.assign(current.config, patch);
+          }
+          fs.mkdirSync(path.dirname(configPath), { recursive: true });
+          fs.writeFileSync(configPath, JSON.stringify(current, null, 2), 'utf-8');
+          res.json({ code: 0, message: 'Config saved successfully' });
+        } catch (e) {
+          res.status(500).json({ code: -1, message: (e as Error).message });
+        }
+        return;
+      }
+    }
+
+    res.status(503).json({ code: -1, message: 'OneBot context not available' });
     return;
   }
 

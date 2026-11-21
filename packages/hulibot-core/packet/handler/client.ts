@@ -12,6 +12,16 @@ interface OffsetType {
 }
 
 const typedOffset: OffsetType = offset;
+
+/**
+ * 当前版本是否内置了原生发包/收包偏移数据。
+ * 缺失时启用 bypass / packet hook 会让原生层直接崩溃，
+ * 上层应该据此跳过这些开关，而不是硬上。
+ */
+export function hasPacketOffset (version: string): boolean {
+  const key = version + '-' + process.arch;
+  return !!typedOffset[key]?.send && !!typedOffset[key]?.recv;
+}
 // 0 send 1 recv
 export interface NativePacketExportType {
   initHook?: (send: string, recv: string, callback: (type: PacketType, uin: string, cmd: string, seq: number, hex_data: string) => void, o3_hook: boolean) => string;

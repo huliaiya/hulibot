@@ -11,7 +11,24 @@ import {
   LuPackage,
   LuStore,
   LuPuzzle,
+  LuUsers,
 } from 'react-icons/lu';
+
+const RedPacketIcon = ({ className }: { className?: string; }) => (
+  <svg
+    className={className}
+    viewBox='0 0 24 24'
+    fill='none'
+    stroke='currentColor'
+    strokeWidth='2'
+    strokeLinecap='round'
+    strokeLinejoin='round'
+  >
+    <rect x='4' y='3' width='16' height='18' rx='3' />
+    <path d='M4 8c2.5 1.5 5 2.2 8 2.2s5.5-.7 8-2.2' />
+    <circle cx='12' cy='14' r='2.2' />
+  </svg>
+);
 
 export type SiteConfig = typeof siteConfig;
 export interface MenuItem {
@@ -58,19 +75,29 @@ export const siteConfig = {
       href: '/file_manager',
     },
     {
-      label: '插件管理',
-      icon: <LuPackage className='w-5 h-5' />,
-      href: '/plugins',
-    },
-    {
       label: '插件商店',
       icon: <LuStore className='w-5 h-5' />,
       href: '/plugin_store',
     },
     {
+      label: '插件管理',
+      icon: <LuPackage className='w-5 h-5' />,
+      href: '/plugins',
+    },
+    {
       label: '扩展页面',
       icon: <LuPuzzle className='w-5 h-5' />,
       href: '/extension',
+    },
+    {
+      label: '红包设置',
+      icon: <RedPacketIcon className='w-5 h-5' />,
+      href: '/red_packet',
+    },
+    {
+      label: '机器人实例',
+      icon: <LuUsers className='w-5 h-5' />,
+      href: '/instances',
     },
     {
       label: '系统终端',

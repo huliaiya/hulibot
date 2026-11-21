@@ -166,6 +166,74 @@ export default class WebUIManager {
     return data.data;
   }
 
+  /** 获取所有 Hulibot 实例（多机器人） */
+  public static async getInstances () {
+    const { data } = await serverRequest.post<ServerResponse<{
+      instances: Array<{
+        name: string;
+        workdir: string;
+        port: number;
+        token: string;
+        autoLoginAccount: string;
+        running: boolean;
+        current: boolean;
+        isLogin: boolean;
+        loginUin: string;
+        nickname: string;
+      }>;
+      currentPort: number;
+    }>>('/Instances/GetInstances', {});
+    return data.data;
+  }
+
+  /** 新建实例并启动进程 */
+  public static async createInstance (name: string, account?: string) {
+    const { data } = await serverRequest.post<ServerResponse<{
+      name: string;
+      workdir: string;
+      port: number;
+      token: string;
+    }>>('/Instances/Create', { name, account }, { timeout: 60000 });
+    return data.data;
+  }
+
+  /** 停止并移除实例（目录移到 /tmp 保留） */
+  public static async removeInstance (name: string) {
+    const { data } = await serverRequest.post<ServerResponse<{ message: string; }>>(
+      '/Instances/Remove',
+      { name },
+      { timeout: 30000 }
+    );
+    return data.data;
+  }
+
+  /** 读取更新授权状态（token 已脱敏） */
+  public static async getUpdateAuth () {
+    const { data } = await serverRequest.get<ServerResponse<{
+      authorized: boolean;
+      tokenMasked: string;
+      authorizedAt: string;
+      repo: string;
+    }>>('/UpdateHulibot/auth');
+    return data.data;
+  }
+
+  /** 保存设备授权码（后端会先校验权限） */
+  public static async setUpdateAuth (token: string) {
+    const { data } = await serverRequest.post<ServerResponse<{
+      authorized: boolean;
+      repo: string;
+      private?: boolean;
+    }>>('/UpdateHulibot/auth', { token }, { timeout: 30000 });
+    return data.data;
+  }
+
+  /** 清除授权 */
+  public static async clearUpdateAuth () {
+    const { data } = await serverRequest.delete<ServerResponse<{ authorized: boolean; }>>('/UpdateHulibot/auth');
+    return data.data;
+  }
+
   public static async requestDockerUpdate (mode: 'pull' | 'no-pull' = 'pull') {
     const { data } = await serverRequest.post<ServerResponse<{
       mode: 'pull' | 'no-pull';

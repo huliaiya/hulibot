@@ -8,12 +8,8 @@ import compressing from 'compressing';
 import { Readable } from 'node:stream';
 
 // 使用compressing库进行流式压缩导出
+// 导出内容只是配置目录里的文件，与 QQ 登录状态无关，未登录也可用
 export const BackupExportConfigHandler: RequestHandler = async (_req, res) => {
-  const isLogin = WebUiDataRuntime.getQQLoginStatus();
-  if (!isLogin) {
-    return sendError(res, 'Not Login');
-  }
-
   try {
     const configPath = webUiPathWrapper.configPath;
 

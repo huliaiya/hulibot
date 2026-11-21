@@ -30,7 +30,7 @@ import { hulibotVersion } from 'hulibot-common/src/version';
 import { NodeIO3MiscListener } from 'hulibot-core/listeners/NodeIO3MiscListener';
 import { sleep } from 'hulibot-common/src/helper';
 import { FFmpegService } from '@/hulibot-core/helper/ffmpeg/ffmpeg';
-import { NativePacketHandler } from 'hulibot-core/packet/handler/client';
+import { NativePacketHandler, hasPacketOffset } from 'hulibot-core/packet/handler/client';
 import { Napi2NativeLoader } from 'hulibot-core/packet/handler/napi2nativeLoader';
 import { NapProtoMsg } from 'hulibot-protobuf';
 import { OidbSvcTrpcTcpBase, OidbSvcTrpcTcp0XCDE_2RespBody } from '@/hulibot-core/packet/transformer/proto';
@@ -671,9 +671,18 @@ export async function NCoreInitShell () {
     napi2nativeLoader.nativeExports.setVerbose?.(true);
   }
   // wrapper.node 加载后立刻启用 Bypass（可通过环境变量禁用）
+  // 当前 QQ 版本没有内置原生偏移数据时，启用会直接让原生层崩溃，
+  // 所以这里跳过并把原因打出来，开关打开也不影响运行。
   if (process.env['HULIBOT_DISABLE_BYPASS'] !== '1') {
     const bypassOptions = hulibotConfig.bypass ?? {};
-    napi2nativeLoader.nativeExports.enableAllBypasses?.(bypassOptions);
+    const anyEnabled = Object.values(bypassOptions).some((v) => v === true);
+    if (!anyEnabled) {
+      // 全部关闭，不需要调用原生
+    } else if (!hasPacketOffset(basicInfoWrapper.getFullQQVersion())) {
+      logger.logWarn('[hulibot] 当前 QQ 版本缺少原生偏移数据，已跳过 bypass 启用（开关不生效，但不影响运行）');
+    } else {
+      napi2nativeLoader.nativeExports.enableAllBypasses?.(bypassOptions);
+    }
   } else {
     logger.log('[hulibot] Napi2NativeLoader: Bypass已通过环境变量禁用');
   }
@@ -724,10 +733,77 @@ export async function NCoreInitShell () {
 
   const historyLoginList = (await loginService.getLoginList()).LocalLoginInfoList;
 
+  // 扫码登录是在启动之后才完成的，QQ 到那时才把账号写入本地快捷登录记录。
+  // 不主动刷新的话，这个列表会一直停在启动时的空快照，
+  // 登录页的“快速登录”就永远是空的。定时刷新要放在登录之前启动，
+  // 否则未登录时这段代码根本不会执行。
+  // 登录成功的账号名单，供登录页在 QQ 清空快捷登录记录后仍能展示
+  const writeLoginRoster = async (entries: Array<{ uin: string; nick?: string; faceUrl?: string; }>) => {
+    if (!entries.length) return;
+    try {
+      const rosterPath = path.join(pathWrapper.configPath, 'login-roster.json');
+      let roster: Record<string, unknown> = {};
+      try {
+        roster = JSON.parse(fs.readFileSync(rosterPath, 'utf-8')) || {};
+      } catch (e) {
+        roster = {};
+      }
+      let changed = false;
+      for (const entry of entries) {
+        const key = String(entry.uin || '');
+        if (!/^\d{5,12}$/.test(key)) continue;
+        const prev = roster[key] as { nick?: string; faceUrl?: string; lastLoginAt?: number } | undefined;
+        // 临时消息里的昵称/头像可能为空，不要用空值覆盖已有信息
+        roster[key] = {
+          uin: key,
+          nick: entry.nick || prev?.nick || '',
+          faceUrl: entry.faceUrl || prev?.faceUrl || '',
+          lastLoginAt: prev?.lastLoginAt || Date.now()
+        };
+        changed = true;
+      }
+      if (changed) {
+        fs.writeFileSync(rosterPath, JSON.stringify(roster, null, 2), 'utf-8');
+      }
+    } catch (e) {
+      logger.logWarn('[hulibot] 写入登录账号名单失败', e);
+    }
+  };
+
+  const refreshQuickLoginList = async () => {
+    try {
+      const res = await loginService.getLoginList();
+      const list = (res?.LocalLoginInfoList || []).filter((item) => item.isQuickLogin);
+      WebUiDataRuntime.setQQQuickLoginList(list.map((item) => item.uin.toString()));
+      WebUiDataRuntime.setQQNewLoginList(list);
+      // 顺手把这些号写进本地名单，令牌失效后登录页仍能显示
+      await writeLoginRoster(list.map((item) => ({
+        uin: String(item.uin),
+        nick: String(item.nickName || ''),
+        faceUrl: String(item.faceUrl || '')
+      })));
+    } catch (e) {
+      logger.logWarn('刷新快速登录列表失败', e);
+    }
+  };
+  setInterval(() => { void refreshQuickLoginList(); }, 30000);
+
   const dataTimestape = new Date().getTime().toString();
   o3Service.reportAmgomWeather('login', 'a1', [dataTimestape, '0', '0']);
 
   const selfInfo = await handleLogin(loginService, logger, pathWrapper, quickLoginUin, historyLoginList);
+
+  // 登录完成后再立即刷新一次，不必等下一个定时周期
+  await refreshQuickLoginList();
+
+  // 把登录成功的账号记一份本地名单。
+  // QQ 在令牌失效后会把这个号从快捷登录列表里删掉，
+  // 有了这份名单，登录页至少能把号显示出来，点一下再报具体失败原因。
+  await writeLoginRoster([{
+    uin: String(selfInfo.uin || ''),
+    nick: String(selfInfo.nick || ''),
+    faceUrl: String((selfInfo as unknown as { faceUrl?: string }).faceUrl || '')
+  }]);
 
   // 登录成功后通知 Master 进程（用于切换崩溃重试策略）
   if (typeof process.send === 'function') {

@@ -24,6 +24,13 @@ import QQManager from '@/controllers/qq_manager';
 import useDialog from '@/hooks/use-dialog';
 import PureLayout from '@/layouts/pure';
 import { motion } from 'motion/react';
+import { setProxyInstance } from '@/utils/request';
+
+// 登录成功提示的去重窗口。
+// 轮询并发返回、页面重新挂载都可能让成功分支跑到两次，
+// 组件内的 ref 拦不住重挂载，所以用模块级时间窗再拦一道。
+let successToastAt = 0;
+const SUCCESS_TOAST_DEDUPE_MS = 3000;
 
 const parseLoginError = (errorStr: string) => {
   if (errorStr.startsWith('登录失败: ')) {
@@ -49,6 +56,11 @@ const parseLoginError = (errorStr: string) => {
 export default function QQLoginPage () {
   const navigate = useNavigate();
   const dialog = useDialog();
+  // 从实例页跳过来时指定要登录哪个实例，请求由后端代理转发
+  const [targetInstance] = useState<string>(() => {
+    const p = new URLSearchParams(window.location.search).get('instance') || '';
+    return p.trim();
+  });
   const [uinValue, setUinValue] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [qrcode, setQrcode] = useState<string>('');
@@ -59,6 +71,9 @@ export default function QQLoginPage () {
   const isRefreshingQRCodeRef = useRef(false);
   const [loginError, setLoginError] = useState<string>('');
   const lastErrorRef = useRef<string>('');
+  // 轮询会在登录成功时并发返回多次 isLogin=true，
+  // 这里保证成功提示和跳转只执行一次。
+  const loginHandledRef = useRef<boolean>(false);
   const [qqList, setQQList] = useState<LoginListItem[]>([]);
   const [refresh, setRefresh] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<string>('shortcut');
@@ -202,6 +217,16 @@ export default function QQLoginPage () {
     setNewDeviceState(null);
   };
 
+  // 进入页面时设上代理目标，离开时清掉，避免污染其他页面的请求
+  useEffect(() => {
+    if (targetInstance) {
+      setProxyInstance(targetInstance);
+    }
+    return () => {
+      setProxyInstance(null);
+    };
+  }, [targetInstance]);
+
   const onUpdateQrCode = async () => {
     const requestVersion = qrcodeRequestVersionRef.current;
     if (firstLoad.current) setIsLoading(true);
@@ -213,8 +238,25 @@ export default function QQLoginPage () {
       }
 
       if (data.isLogin) {
-        toast.success('QQ登录成功');
-        navigate('/', { replace: true });
+        if (loginHandledRef.current) return;
+        loginHandledRef.current = true;
+        const now = Date.now();
+        if (now - successToastAt > SUCCESS_TOAST_DEDUPE_MS) {
+          successToastAt = now;
+          toast.success('QQ登录成功');
+        }
+        // 把实例绑定账号改成实际登录的号，否则重启时还会去登旧的号
+        try {
+          const info = await QQManager.getQQLoginInfo();
+          if (info?.uin) {
+            await QQManager.setQuickLoginQQ(String(info.uin));
+          }
+        } catch {
+          // 绑定更新失败不影响本次登录
+        }
+        setProxyInstance(null);
+        // 登录完成后回到实例页，不留在登录页
+        navigate('/instances', { replace: true });
       } else {
         // 刷新二维码是一个需要等待结果的操作。忽略在它开始前发出的
         // 轮询响应，避免旧 URL 在刷新完成后覆盖刚拿到的新二维码。
@@ -267,6 +309,11 @@ export default function QQLoginPage () {
     try {
       const data = await QQManager.getQQQuickLoginListNew();
       setQQList(data);
+      // 列表为空说明这个实例还没登录过任何号，
+      // 停在快速登录标签用户会看到一个空下拉框，自动切到扫码登录。
+      if (!data || data.length === 0) {
+        setActiveTab(cur => (cur === 'shortcut' ? 'qrcode' : cur));
+      }
     } catch (error) {
       const msg = (error as Error).message;
       toast.error(`获取QQ列表失败: ${msg}`);
@@ -359,7 +406,7 @@ export default function QQLoginPage () {
       <title>QQ登录 - hulibot WebUI</title>
       <PureLayout>
         <motion.div
-          initial={{ opacity: 0, y: 20, scale: 0.95 }}
+          initial={false}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.5, type: 'spring', stiffness: 120, damping: 20 }}
           className='w-[608px] max-w-full py-8 px-2 md:px-8 overflow-hidden'
@@ -374,7 +421,7 @@ export default function QQLoginPage () {
                 <Image alt='logo' height='7em' src={logo} />
                 <div>
                   <span className={title()}>Web&nbsp;</span>
-                  <span className={title({ color: 'violet' })}>
+                  <span className={title({ color: 'blue' })}>
                     Login&nbsp;
                   </span>
                 </div>
@@ -385,6 +432,12 @@ export default function QQLoginPage () {
                 </Button>
                 <ThemeSwitch />
               </div>
+              {targetInstance && (
+                <div className='mt-3 flex items-center justify-center gap-2 rounded-full bg-primary-50 px-4 py-1.5 text-xs text-primary-700 dark:bg-primary-900/30 dark:text-primary-200'>
+                  <span>正在登录实例</span>
+                  <span className='font-mono font-semibold'>{targetInstance}</span>
+                </div>
+              )}
             </CardHeader>
 
             <CardBody className='flex gap-5 p-10 pt-0'>
@@ -434,18 +487,30 @@ export default function QQLoginPage () {
                   />
                 </Tab>
               </Tabs>
-              <Button
-                className='w-fit mx-auto'
-                variant='light'
-                color='primary'
-                onPress={() => {
-                  navigate('/web_login', {
-                    replace: true,
-                  });
-                }}
-              >
-                返回 Web Login
-              </Button>
+              <div className='flex items-center justify-center gap-2 w-full'>
+                <Button
+                  className='w-fit'
+                  variant='light'
+                  color='default'
+                  onPress={() => {
+                    setProxyInstance(null);
+                    navigate('/instances', { replace: true });
+                  }}
+                >
+                  返回实例列表
+                </Button>
+                <Button
+                  className='w-fit'
+                  variant='light'
+                  color='primary'
+                  onPress={() => {
+                    setProxyInstance(null);
+                    navigate('/web_login', { replace: true });
+                  }}
+                >
+                  返回 Web Login
+                </Button>
+              </div>
             </CardBody>
           </HoverEffectCard>
         </motion.div>

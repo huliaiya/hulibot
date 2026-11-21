@@ -13,6 +13,8 @@ import {
   findAvailableDownloadUrl,
 } from '@/hulibot-common/src/mirror';
 import { ILogWrapper } from '@/hulibot-common/src/log-interface';
+import { RequestUtil } from 'hulibot-common/src/request';
+import { getUpdateAuthHeader } from '@/hulibot-webui-backend/src/helper/UpdateAuth';
 
 // 更新请求体接口
 interface UpdateRequestBody {
@@ -90,29 +92,37 @@ function scanFilesRecursively (dirPath: string, basePath: string = dirPath): Arr
 
 /**
  * 下载文件（带进度和重试）
+ * 私有仓库的 release 资产需要带 Authorization 头；GitHub 会重定向到临时签名地址，
+ * 重定向后的域名（objects.githubusercontent.com）不能带 GitHub token，否则会 401。
  */
-async function downloadFile (url: string, dest: string): Promise<void> {
+async function downloadFile (url: string, dest: string, authHeader?: string): Promise<void> {
   webUiLogger?.log('[Hulibot Update] Starting download from:', url);
   const file = fs.createWriteStream(dest);
 
   return new Promise((resolve, reject) => {
-    const request = https.get(url, {
-      headers: { 'User-Agent': 'Hulibot-WebUI' },
-    }, (res) => {
+    const headers: Record<string, string> = { 'User-Agent': 'Hulibot-WebUI' };
+    if (authHeader) {
+      headers['Authorization'] = authHeader;
+      // API 资产地址默认返回 JSON 元数据，必须显式要求二进制流
+      headers['Accept'] = 'application/octet-stream';
+    }
+
+    const request = https.get(url, { headers }, (res) => {
       webUiLogger?.log('[Hulibot Update] Response status:', res.statusCode);
       webUiLogger?.log('[Hulibot Update] Content-Type:', res.headers['content-type']);
 
-      if (res.statusCode === 302 || res.statusCode === 301) {
+      if (res.statusCode === 302 || res.statusCode === 301 || res.statusCode === 307 || res.statusCode === 308) {
         webUiLogger?.log('[Hulibot Update] Following redirect to:', res.headers.location);
         file.close();
-        fs.unlinkSync(dest);
-        downloadFile(res.headers.location!, dest).then(resolve).catch(reject);
+        if (fs.existsSync(dest)) fs.unlinkSync(dest);
+        // 重定向后的地址是临时签名 URL，不能再携带 GitHub 认证头
+        downloadFile(res.headers.location!, dest, undefined).then(resolve).catch(reject);
         return;
       }
 
       if (res.statusCode !== 200) {
         file.close();
-        fs.unlinkSync(dest);
+        if (fs.existsSync(dest)) fs.unlinkSync(dest);
         reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
         return;
       }
@@ -151,6 +161,11 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     const isActionVersion = targetTag.startsWith('action-');
     let downloadUrl: string;
     let actualVersion: string;
+    // 私有仓库的资产下载地址走 API 接口，需要带认证头
+    let isPrivateAsset = false;
+
+    // 已授权时使用带认证的请求，私有仓库需要 token 才能读取 release
+    const authHeader = getUpdateAuthHeader();
 
     if (isActionVersion) {
       // 处理 action 临时版本
@@ -187,29 +202,55 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
       }
     } else {
       // 处理标准 release 版本
-      // 使用 mirror 模块获取 release 信息（不依赖 API）
-      // 通过 assetNames 参数直接构建下载 URL，避免调用 GitHub API
-      const release = await getGitHubRelease('huliaiya', 'hulibot', targetTag, {
-        assetNames: [ReleaseName, 'hulibot.Framework.zip', 'hulibot.Shell.zip'],
-        fetchChangelog: false, // 不需要 changelog，避免 API 调用
-        mirror,
-      });
+      // 已授权（私有仓库）：通过 GitHub API 取 release 信息和真实资产下载地址
+      if (authHeader) {
+        webUiLogger?.log('[Hulibot Update] Authorized mode, resolving release via GitHub API');
+        const apiTagPath = targetTag === 'latest' ? 'latest' : `tags/${targetTag}`;
+        const apiUrl = `https://api.github.com/repos/huliaiya/hulibot/releases/${apiTagPath}`;
+        const releaseInfo = await RequestUtil.HttpGetJson<{
+          tag_name: string;
+          assets: Array<{ name: string; url: string; browser_download_url: string; }>;
+        }>(apiUrl, 'GET', undefined, {
+          'User-Agent': 'Hulibot-WebUI',
+          Accept: 'application/vnd.github+json',
+          Authorization: authHeader,
+        });
 
-      const shellZipAsset = release.assets.find(asset => asset.name === ReleaseName);
-      if (!shellZipAsset) {
-        throw new Error(`未找到${ReleaseName}文件`);
+        const asset = (releaseInfo.assets || []).find(a => a.name === ReleaseName);
+        if (!asset) {
+          throw new Error(`未找到${ReleaseName}文件`);
+        }
+
+        actualVersion = releaseInfo.tag_name;
+        // 私有仓库的 browser_download_url 无法匿名访问，用 API 资产接口
+        downloadUrl = asset.url;
+        isPrivateAsset = true;
+        webUiLogger?.log(`[Hulibot Update] Private asset url: ${downloadUrl}`);
+      } else {
+        // 使用 mirror 模块获取 release 信息（不依赖 API）
+        // 通过 assetNames 参数直接构建下载 URL，避免调用 GitHub API
+        const release = await getGitHubRelease('huliaiya', 'hulibot', targetTag, {
+          assetNames: [ReleaseName, 'hulibot.Framework.zip', 'hulibot.Shell.zip'],
+          fetchChangelog: false, // 不需要 changelog，避免 API 调用
+          mirror,
+        });
+
+        const shellZipAsset = release.assets.find(asset => asset.name === ReleaseName);
+        if (!shellZipAsset) {
+          throw new Error(`未找到${ReleaseName}文件`);
+        }
+
+        actualVersion = release.tag_name;
+
+        // 使用 mirror 模块查找可用的下载 URL
+        // 启用内容验证，确保返回的是有效文件而非错误页面
+        downloadUrl = await findAvailableDownloadUrl(shellZipAsset.browser_download_url, {
+          validateContent: true,           // 验证 Content-Type 和状态码
+          minFileSize: 1024 * 1024,        // 最小 1MB，确保不是错误页面
+          timeout: 10000,                  // 10秒超时
+          customMirror: mirror,
+        });
       }
-
-      actualVersion = release.tag_name;
-
-      // 使用 mirror 模块查找可用的下载 URL
-      // 启用内容验证，确保返回的是有效文件而非错误页面
-      downloadUrl = await findAvailableDownloadUrl(shellZipAsset.browser_download_url, {
-        validateContent: true,           // 验证 Content-Type 和状态码
-        minFileSize: 1024 * 1024,        // 最小 1MB，确保不是错误页面
-        timeout: 10000,                  // 10秒超时
-        customMirror: mirror,
-      });
     }
 
     // 检查是否需要强制更新（降级警告）
@@ -250,7 +291,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     // 下载zip
     const zipPath = path.join(tempDir, 'hulibot-latest.zip');
     webUiLogger?.log('[Hulibot Update] Saving to:', zipPath);
-    await downloadFile(downloadUrl, zipPath);
+    await downloadFile(downloadUrl, zipPath, isPrivateAsset ? authHeader : undefined);
 
     // 检查文件大小
     const stats = fs.statSync(zipPath);

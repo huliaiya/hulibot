@@ -6,6 +6,31 @@ import { WebUiConfig } from '@/hulibot-webui-backend/index';
 import { getLatestTag, getAllTags, compareSemVer } from 'hulibot-common/src/helper';
 import { getLatestActionArtifacts, getMirrorConfig } from '@/hulibot-common/src/mirror';
 import { HulibotCoreWorkingEnv } from '@/hulibot-webui-backend/src/types';
+import { RequestUtil } from 'hulibot-common/src/request';
+import { getUpdateAuthHeader } from '@/hulibot-webui-backend/src/helper/UpdateAuth';
+
+/**
+ * 已授权时通过 GitHub API 读取私有仓库的 release tag 列表；
+ * 未授权返回 null，由调用方回退到匿名镜像方案。
+ */
+async function getPrivateReleases (authHeader: string): Promise<Array<{ tag_name: string; prerelease?: boolean; draft?: boolean; }> | null> {
+  try {
+    const list = await RequestUtil.HttpGetJson<Array<{ tag_name: string; prerelease?: boolean; draft?: boolean; }>>(
+      'https://api.github.com/repos/huliaiya/hulibot/releases?per_page=100',
+      'GET',
+      undefined,
+      {
+        'User-Agent': 'Hulibot-WebUI',
+        Accept: 'application/vnd.github+json',
+        Authorization: authHeader,
+      }
+    );
+    if (!Array.isArray(list)) return null;
+    return list.filter(r => r && !r.draft && r.tag_name);
+  } catch {
+    return null;
+  }
+}
 
 export const GetHulibotVersion: RequestHandler = (_, res) => {
   const data = WebUiDataRuntime.GetHulibotVersion();
@@ -18,6 +43,21 @@ export const GetDeployMode: RequestHandler = (_req, res) => {
 
 export const getLatestTagHandler: RequestHandler = async (_, res) => {
   try {
+    // 已授权（私有仓库）优先走 API，匿名镜像无法读取私有仓库
+    const authHeader = getUpdateAuthHeader();
+    if (authHeader) {
+      const releases = await getPrivateReleases(authHeader);
+      if (releases && releases.length > 0) {
+        const tags = releases.map(r => r.tag_name);
+        tags.sort((a, b) => compareSemVer(a, b));
+        const latest = tags.at(-1);
+        if (latest) {
+          sendSuccess(res, latest.replace(/^v/, ''));
+          return;
+        }
+      }
+    }
+
     const latestTag = await getLatestTag();
     sendSuccess(res, latestTag);
   } catch (error) {
@@ -70,22 +110,39 @@ export const getAllReleasesHandler: RequestHandler = async (req, res) => {
     // 获取正式版本（仅当需要时）
     if (needReleases) {
       try {
-        const result = await getAllTags(mirror);
-        // 如果没有指定镜像，使用实际上使用的镜像
-        if (!mirror) {
-          usedMirror = result.mirror;
+        // 已授权（私有仓库）优先走 API
+        const authHeader = getUpdateAuthHeader();
+        const privateReleases = authHeader ? await getPrivateReleases(authHeader) : null;
+
+        if (privateReleases && privateReleases.length > 0) {
+          usedMirror = usedMirror || 'github-api';
+          versions = privateReleases.map(r => {
+            const tag = r.tag_name;
+            const isPrerelease = !!r.prerelease || /-(alpha|beta|rc|dev|pre|snapshot)/i.test(tag);
+            return {
+              tag,
+              type: isPrerelease ? 'prerelease' : 'release',
+            } as VersionInfo;
+          });
+          versions.sort((a, b) => -compareSemVer(a.tag, b.tag));
+        } else {
+          const result = await getAllTags(mirror);
+          // 如果没有指定镜像，使用实际上使用的镜像
+          if (!mirror) {
+            usedMirror = result.mirror;
+          }
+
+          versions = result.tags.map(tag => {
+            const isPrerelease = /-(alpha|beta|rc|dev|pre|snapshot)/i.test(tag);
+            return {
+              tag,
+              type: isPrerelease ? 'prerelease' : 'release',
+            } as VersionInfo;
+          });
+
+          // 使用语义化版本排序（最新的在前）
+          versions.sort((a, b) => -compareSemVer(a.tag, b.tag));
         }
-
-        versions = result.tags.map(tag => {
-          const isPrerelease = /-(alpha|beta|rc|dev|pre|snapshot)/i.test(tag);
-          return {
-            tag,
-            type: isPrerelease ? 'prerelease' : 'release',
-          } as VersionInfo;
-        });
-
-        // 使用语义化版本排序（最新的在前）
-        versions.sort((a, b) => -compareSemVer(a.tag, b.tag));
       } catch {
         // 如果获取 tags 失败，返回空列表而不是抛出错误
         versions = [];

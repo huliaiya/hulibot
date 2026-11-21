@@ -13,6 +13,26 @@
             content="viewport-fit=cover, width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0"
             name="viewport" />
         <link href="/favicon.ico" rel="icon" />
+        <script>
+          // 清理历史 Service Worker 与其缓存。
+          // 旧版 Worker 对 /webui/assets/* 采用 cache-first，会把旧样式永久回送，
+          // 导致升级后界面停留在旧配色；而页面 JS 里的清理代码又依赖新 JS 先加载成功，
+          // 形成死锁。这里放在 HTML 内联脚本中，先于任何模块执行。
+          (function () {
+            if (!('serviceWorker' in navigator)) return;
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (!regs.length) return;
+              Promise.all(regs.map(function (r) { return r.unregister(); }))
+                .then(function () {
+                  if (!window.caches) return;
+                  return caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  });
+                })
+                .catch(function () {});
+            }).catch(function () {});
+          })();
+        </script>
     </head>
 
     <body>

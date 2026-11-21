@@ -2,6 +2,21 @@ import axios from 'axios';
 
 import key from '@/const/key';
 
+/**
+ * 当前正在代管的实例名。
+ * 设置后，所有 QQ 登录相关请求会转发到该实例（由后端代理），
+ * 这样在一个 WebUI 里就能登录其他实例的账号，不需要跳端口。
+ */
+let proxyInstance: string | null = null;
+const PROXY_PREFIX = '/Instances/Proxy/';
+const PROXIED_PREFIXES = ['/QQLogin/', '/OB11Config/', '/HulibotConfig/'];
+
+export const setProxyInstance = (name: string | null) => {
+  proxyInstance = name;
+};
+
+export const getProxyInstance = () => proxyInstance;
+
 export const serverRequest = axios.create({
   timeout: 30000, // 30秒，获取版本列表可能较慢
 });
@@ -24,8 +39,11 @@ export const requestServerWithFetch = async (
   }
 
   const baseURL = '/api';
+  const target = proxyInstance && PROXIED_PREFIXES.some((p) => url.startsWith(p))
+    ? `${PROXY_PREFIX}${encodeURIComponent(proxyInstance)}${url}`
+    : url;
 
-  const response = await fetch(baseURL + url, options);
+  const response = await fetch(baseURL + target, options);
 
   return response;
 };
@@ -39,6 +57,12 @@ serverRequest.interceptors.request.use((config) => {
 
   if (token) {
     config.headers['Authorization'] = `Bearer ${JSON.parse(token)}`;
+  }
+
+  // 登录其他实例时把请求转给后端代理，避免跨端口跳转
+  const url = config.url || '';
+  if (proxyInstance && PROXIED_PREFIXES.some((p) => url.startsWith(p))) {
+    config.url = `${PROXY_PREFIX}${encodeURIComponent(proxyInstance)}${url}`;
   }
 
   return config;

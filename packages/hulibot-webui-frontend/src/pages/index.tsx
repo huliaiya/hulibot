@@ -20,7 +20,7 @@ export default function IndexPage () {
         <AnimatePresence mode='wait'>
           <motion.div
             key={location.pathname}
-            initial={{ opacity: 0, y: 20 }}
+            initial={false}
             animate={{ opacity: 1, y: 0 }}
             transition={{
               type: 'tween',

@@ -18,7 +18,7 @@ import { terminalManager } from '@/hulibot-webui-backend/src/terminal/terminal_m
 import multer from 'multer';
 import * as net from 'node:net';
 import { WebUiDataRuntime } from './src/helper/Data';
-import { existsSync, readFileSync } from 'node:fs'; // 引入multer用于错误捕获
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'; // 引入multer用于错误捕获
 import { ILogWrapper } from 'hulibot-common/src/log-interface';
 import { ISubscription } from 'hulibot-common/src/subscription-interface';
 import { IStatusHelperSubscription } from '@/hulibot-common/src/status-interface';
@@ -151,6 +151,16 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
   if (port === 0) {
     logger.log('[hulibot] [WebUi] Current WebUi is not run.');
     return;
+  }
+
+  // 端口可能因占用而顺延，写入运行时文件供多实例发现使用
+  try {
+    writeFileSync(
+      join(pathWrapper.configPath, 'webui-runtime.json'),
+      JSON.stringify({ port, pid: process.pid }, null, 2)
+    );
+  } catch (e) {
+    logger.log(`[hulibot] [WebUi] 写入运行时端口失败: ${(e as Error).message}`);
   }
   WebUiDataRuntime.setWebUiConfigQuickFunction(
     async () => {
@@ -336,13 +346,13 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
 
   // ------------挂载路由------------
   // 挂载静态路由（前端），路径为 /webui
+  // 本地管理面板不做强缓存：每次回源校验（304 开销极小），
+  // 否则升级后旧 HTML/CSS/JS 会在浏览器里驻留一天，表现为配色不更新或整页白屏。
   app.use('/webui', express.static(pathWrapper.staticPath, {
-    maxAge: '1d',
-    setHeaders: (res, filePath) => {
-      // index.html 必须每次回源校验：否则升级后旧 HTML 仍引用已删除的分块，页面白屏
-      if (filePath.endsWith('.html')) {
-        res.setHeader('Cache-Control', 'no-cache');
-      }
+    etag: true,
+    lastModified: true,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-cache');
     },
   }));
 

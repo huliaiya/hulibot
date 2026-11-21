@@ -45,18 +45,18 @@ export default {
         light: {
           colors: {
             primary: {
-              DEFAULT: '#FF7FAC', // 樱花粉
+              DEFAULT: '#38BDF8', // 浅蓝
               foreground: '#fff',
-              50: '#FFF0F5',
-              100: '#FFE4E9',
-              200: '#FFCDD9',
-              300: '#FF9EB5',
-              400: '#FF7FAC',
-              500: '#F33B7C',
-              600: '#C92462',
-              700: '#991B4B',
-              800: '#691233',
-              900: '#380A1B',
+              50: '#F0F9FF',
+              100: '#E0F2FE',
+              200: '#BAE6FD',
+              300: '#7DD3FC',
+              400: '#38BDF8',
+              500: '#0EA5E9',
+              600: '#0284C7',
+              700: '#0369A1',
+              800: '#075985',
+              900: '#0C4A6E',
             },
             secondary: {
               DEFAULT: '#88C0D0', // 冰霜蓝
@@ -91,18 +91,18 @@ export default {
         dark: {
           colors: {
             primary: {
-              DEFAULT: '#f31260',
+              DEFAULT: '#38BDF8',
               foreground: '#fff',
-              50: '#310413',
-              100: '#610726',
-              200: '#920b3a',
-              300: '#c20e4d',
-              400: '#f31260',
-              500: '#f54180',
-              600: '#f871a0',
-              700: '#faa0bf',
-              800: '#fdd0df',
-              900: '#fee7ef',
+              50: '#0C4A6E',
+              100: '#075985',
+              200: '#0369A1',
+              300: '#0284C7',
+              400: '#0EA5E9',
+              500: '#38BDF8',
+              600: '#7DD3FC',
+              700: '#BAE6FD',
+              800: '#E0F2FE',
+              900: '#F0F9FF',
             },
             danger: {
               DEFAULT: '#DB3694',

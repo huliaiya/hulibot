@@ -151,7 +151,6 @@ const useConfig = () => {
 
     return newConfig;
   };
-
   const mergeConfig = async (newConfig: OneBotConfig) => {
     const mergedConfig = deepClone(config);
 

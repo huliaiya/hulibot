@@ -1,21 +1,19 @@
 import { Card, CardBody } from '@heroui/card';
 import { useLocalStorage } from '@uidotdev/usehooks';
-import { useRequest } from 'ahooks';
 import clsx from 'clsx';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import key from '@/const/key';
 
 import toast from 'react-hot-toast';
 
 import NetworkItemDisplay from '@/components/display_network_item';
 import Hitokoto from '@/components/hitokoto';
-import QQInfoCard from '@/components/qq_info_card';
+import QQInfoCard, { QQAccountItem } from '@/components/qq_info_card';
 import SystemInfo from '@/components/system_info';
 import SystemStatusDisplay from '@/components/system_status_display';
 
 import useConfig from '@/hooks/use-config';
 
-import QQManager from '@/controllers/qq_manager';
 import WebUIManager from '@/controllers/webui_manager';
 
 const Networks: React.FC = () => {
@@ -57,8 +55,42 @@ const Networks: React.FC = () => {
 };
 
 const QQInfo: React.FC = () => {
-  const { data, loading, error } = useRequest(QQManager.getQQLoginInfo);
-  return <QQInfoCard data={data} error={error} loading={loading} />;
+  const [accounts, setAccounts] = useState<QQAccountItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | undefined>();
+
+  // 首页展示所有实例里已登录的账号，不再只读当前实例
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const data = await WebUIManager.getInstances();
+        if (!alive) return;
+        const logged = (data.instances || [])
+          .filter((i) => i.isLogin)
+          .map((i) => ({
+            uin: i.loginUin || i.autoLoginAccount || '',
+            nick: i.nickname || '',
+            online: i.running,
+            instanceName: i.name,
+          }));
+        setAccounts(logged);
+        setError(undefined);
+      } catch (e) {
+        if (alive) setError(e as Error);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    load();
+    const timer = setInterval(load, 10000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  return <QQInfoCard accounts={accounts} error={error} loading={loading} />;
 };
 
 export interface SystemStatusCardProps {

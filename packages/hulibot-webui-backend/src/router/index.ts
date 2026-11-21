@@ -20,6 +20,7 @@ import { ProcessRouter } from './Process';
 import { PluginRouter } from './Plugin';
 import { MirrorRouter } from './Mirror';
 import { HulibotConfigRouter } from './HulibotConfig';
+import { InstancesRouter } from './Instances';
 
 const router: Router = Router();
 
@@ -56,5 +57,7 @@ router.use('/Plugin', PluginRouter);
 router.use('/Mirror', MirrorRouter);
 // router:Hulibot配置相关路由
 router.use('/HulibotConfig', HulibotConfigRouter);
+// router:多实例相关路由
+router.use('/Instances', InstancesRouter);
 
 export { router as ALLRouter };

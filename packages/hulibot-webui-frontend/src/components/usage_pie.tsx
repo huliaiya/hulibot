@@ -36,8 +36,8 @@ const UsagePie: React.FC<UsagePieProps> = ({
 
   // Colors
   const colors = {
-    qq: '#D33FF0',
-    other: theme === 'dark' ? '#EF8664' : '#EA7D9B',
+    qq: '#0EA5E9',
+    other: theme === 'dark' ? '#38BDF8' : '#7DD3FC',
     track: theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
   };
 

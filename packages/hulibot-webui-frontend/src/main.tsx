@@ -38,16 +38,20 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 
 if (!import.meta.env.DEV) {
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      const baseUrl = import.meta.env.BASE_URL;
-      const swUrl = `${baseUrl}sw.js`;
-      navigator.serviceWorker.register(swUrl, { scope: baseUrl })
-        .then((registration) => {
-          console.log('SW registered: ', registration);
-        })
-        .catch((registrationError) => {
-          console.log('SW registration failed: ', registrationError);
-        });
+    // 不再使用 Service Worker：它会缓存旧版 index.html，
+    // 而旧 HTML 引用的 chunk 在重新构建后已不存在，导致懒加载 404、整页白屏。
+    // 这里主动注销历史注册并清空缓存，让后续访问直接走网络。
+    window.addEventListener('load', async () => {
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.map((r) => r.unregister()));
+        if (window.caches) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch (e) {
+        console.log('service worker cleanup failed: ', e);
+      }
     });
   }
 }

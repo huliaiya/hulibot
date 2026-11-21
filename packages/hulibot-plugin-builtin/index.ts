@@ -1,76 +1,698 @@
-import type { ActionMap } from 'hulibot-types-vendor/hulibot-onebot/action/index';
-import { EventType } from 'hulibot-types-vendor/hulibot-onebot/event/index';
-import type { PluginModule, PluginLogger, PluginConfigSchema, PluginConfigUIController } from 'hulibot-types-vendor/hulibot-onebot/network/plugin-manger';
-import type { OB11Message, OB11PostSendMsg } from 'hulibot-types-vendor/hulibot-onebot/types/index';
 import fs from 'fs';
 import path from 'path';
-import { NetworkAdapterConfig } from 'hulibot-types-vendor/hulibot-onebot/config/config';
 
-const startTime: number = Date.now();
-let logger: PluginLogger | null = null;
+// ===== 临时诊断：红包 walletElement 探针 =====
+// 目的是拿到红包消息的原始字段，确认后删除。
+let lastWallet = null;
+let lastWalletMsg = null;
+let grabFnRef = null;
+// 已挂载的消息监听。重载插件时必须先摘掉旧的，
+// 否则同一个红包会被多个监听重复处理。
+let msgListenerId = null;
+let msgServiceRef = null;
 
-interface BuiltinPluginConfig {
-  command: string;
-  enableReply: boolean;
-  [key: string]: unknown;
-}
+// 配置热加载：多个实例共用同一个 config.json，但各自内存里是副本。
+// 在一个实例的 WebUI 改完设置，其他实例不重启就还是旧值，
+// 所以这里按文件 mtime 定时重新读一次。
+let cfgPathRef = null;
+let cfgMtimeMs = 0;
+let cfgCheckedAt = 0;
 
-let currentConfig: BuiltinPluginConfig = {
-  command: '#hu',
-  enableReply: true,
-};
-
-export let plugin_config_ui: PluginConfigSchema = [];
-
-const plugin_init: PluginModule['plugin_init'] = async (ctx) => {
-  logger = ctx.logger;
-  logger.info('hulibot 内置插件已初始化');
-  plugin_config_ui = ctx.HulibotConfig.combine(
-    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本和运行时长。</p></div>'),
-    ctx.HulibotConfig.text('command', '触发指令', '#hu', '发送该指令获取 hulibot 运行状态'),
-    ctx.HulibotConfig.boolean('enableReply', '启用回复', true, '关闭后不再响应指令')
-  );
-
-  // Try to load config
+function refreshConfigIfChanged (ctx) {
+  if (!cfgPathRef) cfgPathRef = ctx.configPath;
+  const now = Date.now();
+  if (now - cfgCheckedAt < 5000) return;
+  cfgCheckedAt = now;
   try {
-    // Use ctx.configPath
-    if (fs.existsSync(ctx.configPath)) {
-      const savedConfig = JSON.parse(fs.readFileSync(ctx.configPath, 'utf-8'));
-      Object.assign(currentConfig, savedConfig);
+    const st = fs.statSync(cfgPathRef);
+    if (st.mtimeMs === cfgMtimeMs) return;
+    cfgMtimeMs = st.mtimeMs;
+    const saved = JSON.parse(fs.readFileSync(cfgPathRef, 'utf-8'));
+    if (saved && typeof saved === 'object') {
+      Object.assign(currentConfig, saved);
+      ctx.logger.info('[红包设置] 配置已热加载（其他实例修改了设置）');
     }
   } catch (e) {
-    logger?.warn('Failed to load config', e);
+    // 文件读不到时保持现有配置
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ==================== 红包统计 ====================
+// 按账号存一份，记录累计和每日抢到的个数与金额（单位：分）
+
+function statsFilePath (ctx) {
+  const uin = String((ctx.core && ctx.core.selfInfo && ctx.core.selfInfo.uin) || '');
+  if (!uin) return null;
+  return path.join(ctx.dataPath, 'redpacket-stats-' + uin + '.json');
+}
+
+function dayKey (dateObj) {
+  const d = dateObj || new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+// 首次使用时从抢包日志回填历史，避免统计从 0 开始
+function backfillStats (ctx) {
+  const logPath = path.join(ctx.dataPath, 'grab-attempts.log');
+  if (!fs.existsSync(logPath)) return null;
+  const selfUin = String((ctx.core && ctx.core.selfInfo && ctx.core.selfInfo.uin) || '');
+  let raw = '';
+  try {
+    raw = fs.readFileSync(logPath, 'utf-8');
+  } catch (e) {
+    return null;
+  }
+  const stats = { totalCount: 0, totalFen: 0, daily: {} };
+  for (const part of raw.split('\n---\n')) {
+    if (!part.trim()) continue;
+    try {
+      const rec = JSON.parse(part);
+      const rsp = (rec.ret && rec.ret.grabRedBagRsp) || rec.ret || {};
+      const amount = parseInt((rsp.recvdOrder && rsp.recvdOrder.amount) || '0', 10) || 0;
+      if (amount <= 0) continue;
+      // 日志是多个实例共用的，只统计本账号抢到的那部分
+      const recvUin = String((rsp.recvdOrder && rsp.recvdOrder.recvUin) || '');
+      if (selfUin && recvUin && recvUin !== selfUin) continue;
+      const t = rec.time ? new Date(rec.time) : new Date();
+      const key = dayKey(isNaN(t.getTime()) ? new Date() : t);
+      stats.totalCount += 1;
+      stats.totalFen += amount;
+      const day = stats.daily[key] || { count: 0, fen: 0 };
+      day.count += 1;
+      day.fen += amount;
+      stats.daily[key] = day;
+    } catch (e) {}
+  }
+  return stats.totalCount > 0 ? stats : null;
+}
+
+function loadStats (ctx) {
+  const p = statsFilePath(ctx);
+  if (!p) return { totalCount: 0, totalFen: 0, daily: {} };
+  try {
+    const obj = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return {
+      totalCount: Number(obj.totalCount) || 0,
+      totalFen: Number(obj.totalFen) || 0,
+      daily: obj.daily && typeof obj.daily === 'object' ? obj.daily : {}
+    };
+  } catch (e) {
+    // 没有统计文件时，先尝试从历史日志回填一次
+    const filled = backfillStats(ctx);
+    if (filled) {
+      saveStats(ctx, filled);
+      return filled;
+    }
+    return { totalCount: 0, totalFen: 0, daily: {} };
+  }
+}
+
+function saveStats (ctx, stats) {
+  const p = statsFilePath(ctx);
+  if (!p) return;
+  try {
+    fs.mkdirSync(ctx.dataPath, { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(stats, null, 2), 'utf-8');
+  } catch (e) {}
+}
+
+function recordStats (ctx, amountFen) {
+  const fen = parseInt(amountFen, 10) || 0;
+  if (fen <= 0) return;
+  const stats = loadStats(ctx);
+  stats.totalCount += 1;
+  stats.totalFen += fen;
+  const key = dayKey();
+  const day = stats.daily[key] || { count: 0, fen: 0 };
+  day.count += 1;
+  day.fen += fen;
+  stats.daily[key] = day;
+  // 只保留最近 120 天
+  const keys = Object.keys(stats.daily).sort();
+  while (keys.length > 120) delete stats.daily[keys.shift()];
+  saveStats(ctx, stats);
+}
+
+function buildStatsMessage (ctx) {
+  const stats = loadStats(ctx);
+  const key = dayKey();
+  const day = stats.daily[key] || { count: 0, fen: 0 };
+  const yuan = (f) => (f / 100).toFixed(2);
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const timeText = now.getFullYear() + '-' + p(now.getMonth() + 1) + '-' + p(now.getDate()) +
+    ' ' + p(now.getHours()) + ':' + p(now.getMinutes());
+  return [
+    '🧧 红包统计',
+    '累计：' + stats.totalCount + ' 个，共 ' + yuan(stats.totalFen) + ' 元',
+    '今日：' + day.count + ' 个，共 ' + yuan(day.fen) + ' 元',
+    '统计时间：' + timeText
+  ].join('\n');
+}
+
+// 日志上限 2MB，超过就只保留最后 256KB，避免长期运行把磁盘写满
+function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
+  try {
+    let size = 0;
+    try {
+      size = fs.statSync(filePath).size;
+    } catch (e) {
+      size = 0;
+    }
+    if (size > maxBytes) {
+      const buf = fs.readFileSync(filePath);
+      const keep = 256 * 1024;
+      fs.writeFileSync(filePath, buf.subarray(Math.max(0, buf.length - keep)));
+    }
+    fs.appendFileSync(filePath, text, 'utf-8');
+  } catch (e) {
+    // 日志失败不影响业务
+  }
+}
+
+function parseUinList (raw) {
+  return String(raw || '').split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+// 返回跳过原因；null 表示允许抢
+/**
+ * 红包类型判定。
+ * redChannel 是大渠道：1=普通、32=口令、1024=语音；
+ * 普通渠道再按 msgType 区分：2=拼手气、3=专属。
+ * 过滤开关和通知文案都走这里，避免两处用不同字段导致判断不一致。
+ */
+function redPacketTypeInfo (wallet) {
+  const ch = Number(wallet.redChannel);
+  const mt = Number(wallet.msgType);
+  // 指定领取人：专属红包的标志字段。
+  // 实测所有 redChannel=1024 的红包都带 grapUin，普通渠道全为空。
+  const grap = Array.isArray(wallet.grapUin)
+    ? wallet.grapUin.filter((g) => g && String(g) !== '0')
+    : [];
+
+  if (ch === 32) return { key: 'grabPassword', label: '口令红包' };
+
+  // 只要指定了领取人，不管哪个渠道都是专属红包
+  if (grap.length) return { key: 'grabExclusive', label: '专属红包' };
+
+  // 1024 渠道在不带指定人时当语音红包（暂无样本，保守兜底）
+  if (ch === 1024) return { key: 'grabVoice', label: '语音红包' };
+
+  if (ch === 1) return { key: 'grabLucky', label: '拼手气红包' };
+
+  // 未知类型带上原始值，方便排查是什么新红包
+  return { key: 'grabOther', label: '其他红包(渠道' + ch + '/类型' + mt + ')' };
+}
+
+function grabSkipReason (msg, wallet) {
+  if (currentConfig.grabEnabled === false) return '总开关已关闭';
+  const typeKey = redPacketTypeInfo(wallet).key;
+  if (currentConfig[typeKey] === false) return '红包类型已关闭(' + typeKey + ')';
+  if (String(msg.chatType) === '2') {
+    const groupUin = String(msg.peerUin || '');
+    const mode = currentConfig.listMode || 'off';
+    if (mode === 'whitelist' && !parseUinList(currentConfig.whitelist).includes(groupUin)) return '不在白名单';
+    if (mode === 'blacklist' && parseUinList(currentConfig.blacklist).includes(groupUin)) return '在黑名单';
+  }
+  return null;
+}
+
+function sendChatText (ctx, msg, content, tag) {
+  const params = String(msg.chatType) === '2'
+    ? { message: content, message_type: 'group', group_id: String(msg.peerUin) }
+    : { message: content, message_type: 'private', user_id: String(msg.peerUin) };
+  return Promise.resolve(ctx.actions.call('send_msg', params, ctx.adapterName, ctx.pluginManager.config))
+    .then(() => ctx.logger.info('[红包设置] 已发送' + tag))
+    .catch((e) => ctx.logger.warn('[红包设置] ' + tag + '发送失败: ' + ((e && e.message) || e)));
+}
+
+// 口令红包：抢到后把口令文本发到会话里
+function sendRedPacketPassword (ctx, msg, wallet, amountFen) {
+  const isPassword = Number(wallet.redChannel) === 32;
+  if (isPassword && currentConfig.sendPassword === true) {
+    const password = String((wallet.receiver && wallet.receiver.title) || '').trim();
+    if (password) sendChatText(ctx, msg, password, '口令');
+  }
+  sendGrabReply(ctx, msg, amountFen);
+}
+
+function sendGrabReply (ctx, msg, amountFen) {
+  if (currentConfig.grabReply !== true) return;
+  const template = String(currentConfig.grabReplyText || '').trim();
+  if (!template) return;
+  const amount = (parseInt(amountFen || '0', 10) / 100).toFixed(2);
+  const content = template.replace(/\{amount\}/g, amount);
+  sendChatText(ctx, msg, content, '抢到回复');
+}
+
+function redPacketTypeLabel (wallet) {
+  return redPacketTypeInfo(wallet).label;
+}
+
+// 抢到红包后，把结果私聊发给配置的 QQ（可多个）
+function notifyGrabSuccess (ctx, msg, wallet, amountFen, elapsedMs) {
+  if (currentConfig.notifyEnabled !== true) return;
+  const targets = parseUinList(currentConfig.notifyUins);
+  if (!targets.length) return;
+
+  const amount = (parseInt(amountFen || '0', 10) / 100).toFixed(2);
+  const isGroup = String(msg.chatType) === '2';
+  const sender = msg.sendMemberName || msg.sendNickName || msg.sendNickName || '未知';
+  const lines = [
+    '🎉 抢到红包',
+    isGroup ? ('群名：' + String(msg.peerName || '未知')) : '会话：私聊',
+    isGroup ? ('群号：' + String(msg.peerUin || '')) : ('对方：' + String(msg.peerUin || '')),
+    '发送者：' + sender + '(' + String(msg.senderUin || '') + ')',
+    '抢到：' + amount + ' 元',
+    '类型：' + redPacketTypeLabel(wallet),
+    '耗时：' + elapsedMs + 'ms'
+  ];
+  const content = lines.join('\n');
+
+  // 逐个发送并留间隔：同一秒内向多个号发私聊容易被 QQ 限流，
+  // 表现为接口返回成功但对方收不到。
+  (async () => {
+    for (const uin of targets) {
+      try {
+        const r = await ctx.actions.call(
+          'send_msg',
+          { message: content, message_type: 'private', user_id: String(uin) },
+          ctx.adapterName,
+          ctx.pluginManager.config
+        );
+        const id = r && (r.message_id || r.messageId);
+        ctx.logger.info('[红包设置] 已发送抢包通知 -> ' + uin + (id ? (' (msgId=' + id + ')') : ''));
+      } catch (e) {
+        ctx.logger.warn('[红包设置] 通知 ' + uin + ' 失败: ' + ((e && e.message) || e));
+      }
+      await sleep(600);
+    }
+  })();
+}
+function installRedPacketProbe(ctx) {
+  const seen = new Set();
+  const dumpPath = path.join(ctx.dataPath, 'redpacket-probe.log');
+  try {
+    fs.mkdirSync(ctx.dataPath, { recursive: true });
+  } catch (e) {}
+
+  // 已结算红包（确认领到 / 确认已被他人领完），按 billNo 持久化。
+  // 只记录确定性结果：超时、异常不记录，留待下次重试。
+  // 文件名带 selfUin：两个实例可能共用同一 dataPath，去重必须按账号隔离。
+  const settled = new Map();
+  let settledPath = null;
+  let settledLoaded = false;
+  const SETTLED_LIMIT = 5000;
+  // QQ 红包 24 小时过期，过期后必定领不到，不再发请求
+  const RED_PACKET_TTL_SEC = 24 * 3600;
+
+  function ensureSettledLoaded () {
+    if (settledLoaded) return;
+    const uin = String((ctx.core.selfInfo || {}).uin || '');
+    if (!uin) return;
+    settledLoaded = true;
+    settledPath = path.join(ctx.dataPath, 'claimed-billnos-' + uin + '.json');
+    try {
+      const obj = JSON.parse(fs.readFileSync(settledPath, 'utf-8'));
+      if (obj && typeof obj === 'object') {
+        for (const k of Object.keys(obj)) settled.set(String(k), obj[k]);
+      }
+    } catch (e) {}
   }
 
-  // ==================== 注册 WebUI 路由示例 ====================
+  function markSettled (billNo, reason) {
+    if (!billNo) return;
+    ensureSettledLoaded();
+    settled.set(String(billNo), reason);
+    while (settled.size > SETTLED_LIMIT) {
+      settled.delete(settled.keys().next().value);
+    }
+    if (!settledPath) return;
+    try {
+      fs.writeFileSync(settledPath, JSON.stringify(Object.fromEntries(settled)), 'utf-8');
+    } catch (e) {}
+  }
 
-  // 注册静态资源目录
-  // 静态资源可通过 /plugin/{pluginId}/files/static/ 访问（无需鉴权）
-  ctx.router.static('/static', 'webui');
+  // 串行抢包：多个红包同时到达时排队处理，避免瞬时并发请求
+  const grabQueue = [];
+  let grabRunning = false;
+  const GRAB_INTERVAL_MS = 800;
+  // 同一个红包会随多条消息重复到达（主消息、回复引用里的 records），
+  // msgId 不同但 billNo 相同，必须按 billNo 去重，否则会重复入队。
+  const inFlight = new Set();
+  // 登录时服务端会重放历史消息，其中可能包含多个未领取红包。
+  // 全部一次性领取会在登录瞬间堆出一批请求，因此限制单次会话的回填数量。
+  const HISTORY_GRAB_LIMIT = 20;
+  let historyGrabbed = 0;
 
-  // 注册内存生成的静态资源（无需鉴权）
-  // 可通过 /plugin/{pluginId}/mem/dynamic/info.json 访问
-  ctx.router.staticOnMem('/dynamic', [
+  function enqueueGrab (ctx, msg, wallet, msgService) {
+    const key = String(wallet.billNo || '');
+    if (key) {
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
+    }
+    grabQueue.push({ ctx, msg, wallet, msgService, key, at: Date.now() });
+    if (grabRunning) return;
+    grabRunning = true;
+    (async () => {
+      while (grabQueue.length) {
+        const job = grabQueue.shift();
+        try {
+          await tryGrab(job.ctx, job.msg, job.wallet, job.msgService, job.at);
+        } catch (e) {
+          ctx.logger.warn('[红包设置] 抢包异常: ' + ((e && e.message) || e));
+        }
+        if (job.key) inFlight.delete(job.key);
+        if (grabQueue.length) await sleep(GRAB_INTERVAL_MS);
+      }
+      grabRunning = false;
+    })();
+  }
+
+  const msgService = ctx.core && ctx.core.context && ctx.core.context.session
+    ? ctx.core.context.session.getMsgService()
+    : null;
+  if (!msgService) {
+    ctx.logger.error('[红包探针] 拿不到 msgService');
+    return;
+  }
+
+  const listener = {
+    onRecvMsg: (msgs) => {
+      refreshConfigIfChanged(ctx);
+      for (const msg of msgs || []) {
+        for (const el of msg.elements || []) {
+          if (el.elementType !== 9) continue;
+          const w = el.walletElement;
+          if (!w) continue;
+          // 只处理未领取的红包；grabState 非 0 说明已被领（自己或他人），直接忽略
+          if (String(w.grabState) !== '0') continue;
+          const billNo = w.billNo ? String(w.billNo) : '';
+          ensureSettledLoaded();
+          if (billNo && settled.has(billNo)) continue;
+          const key = msg.chatType + ':' + msg.peerUid + ':' + msg.msgId;
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const msgTs = Number(msg.msgTime) || 0;
+          if (msgTs && msgTs + RED_PACKET_TTL_SEC < Math.floor(Date.now() / 1000)) {
+            // 已过期，必然领不到，记录后不再尝试
+            ctx.logger.info('[红包设置] 跳过已过期红包 billNo=' + billNo);
+            markSettled(billNo, 'expired');
+            continue;
+          }
+
+          const skipReason = grabSkipReason(msg, w);
+          if (skipReason) {
+            ctx.logger.info('[红包设置] 跳过 billNo=' + billNo + ' 原因=' + skipReason);
+          } else if (msg.isOnlineMsg === false) {
+            // 历史重放的红包：按上限回填，避免登录瞬间大量请求
+            if (historyGrabbed >= HISTORY_GRAB_LIMIT) {
+              ctx.logger.info('[红包设置] 历史红包回填已达上限，跳过 billNo=' + billNo);
+            } else {
+              historyGrabbed++;
+              lastWallet = w;
+              lastWalletMsg = msg;
+              enqueueGrab(ctx, msg, w, msgService);
+            }
+          } else {
+            lastWallet = w;
+            lastWalletMsg = msg;
+            enqueueGrab(ctx, msg, w, msgService);
+          }
+
+          // 捕获记录（含已领的，供回查/恢复）放在抢包之后，不占用抢包热路径
+          const record = {
+            time: new Date().toISOString(),
+            chatType: msg.chatType,
+            peerUid: msg.peerUid,
+            peerUin: msg.peerUin,
+            peerName: msg.peerName,
+            senderUin: String(msg.senderUin || ''),
+            senderName: msg.sendMemberName || msg.sendNickName || '',
+            msgId: msg.msgId,
+            msgSeq: msg.msgSeq,
+            msgTime: msg.msgTime,
+            walletElement: w,
+            allElementTypes: (msg.elements || []).map((x) => x.elementType),
+            selfUin: String((ctx.core.selfInfo || {}).uin || ''),
+            selfNick: (ctx.core.selfInfo || {}).nick || '',
+          };
+          ctx.logger.info('[红包探针] 捕获红包 chatType=' + record.chatType + ' peerUid=' + record.peerUid + ' msgSeq=' + record.msgSeq + ' redType=' + w.redType + ' redChannel=' + w.redChannel + ' msgType=' + w.msgType + ' envelopeId=' + w.envelopeId);
+          try {
+          appendLogCapped(dumpPath, JSON.stringify(record, null, 2) + '\n---\n');
+          } catch (e) {}
+        }
+      }
+    },
+  };
+
+  // 领取红包。注意 grabRedBag 是 SDK 自带方法，不走原生发包通道，
+  // 因此不受 packetBackend/偏移表缺失的影响。
+  // 速度优化：首选 raw-object 单次请求（已验证形态），请求一构造就派发；
+  // 仅在抛错/超时才回退 buffer，避免成功路径上串行等待两次往返。
+  async function tryGrab (ctx, msg, wallet, msgService, enqueuedAt) {
+    const startAt = Number(enqueuedAt) || Date.now();
+    const delayMs = Math.max(0, Number(currentConfig.grabDelayMs) || 0);
+    if (delayMs > 0) {
+      ctx.logger.info('[红包设置] 延迟 ' + delayMs + 'ms 后抢 billNo=' + wallet.billNo);
+      await sleep(delayMs);
+    }
+    const selfUin = String((ctx.core.selfInfo || {}).uin || '');
+    const selfNick = (ctx.core.selfInfo || {}).nick || selfUin;
+    const chatType = msg.chatType;
+    // 私聊（chatType=1）的 recvUin 是接收方自己，群聊是群号
+    const recvUin = chatType === 1 ? selfUin : String(msg.peerUin || '');
+    const wishing = (wallet.receiver && wallet.receiver.title) || '';
+
+    // 内核 grabRedBag 的 napi 解码器按固定顺序读 9 个字段：
+    // pcBody / index / pbReserve / name / wishing / recvUin / peerUid / recvType / msgSeq。
+    // 之前漏了 pbReserve，部分红包（尤其语音/异常类型）会拿不到结果。
+    const base = {
+      recvUin,
+      recvType: chatType,
+      peerUid: msg.peerUid,
+      name: selfNick,
+      wishing,
+      msgSeq: msg.msgSeq,
+      pbReserve: wallet.pbReserve
+    };
+    const logPath = path.join(ctx.dataPath, 'grab-attempts.log');
+
+    const doGrab = async (variant, pcBody, index, pbReserve) => {
+      const req = Object.assign({}, base, { pcBody, index, pbReserve });
+      const t0 = Date.now();
+      // 先派发网络请求，再做日志，避免日志拖慢请求
+      const p = msgService.grabRedBag(req);
+      ctx.logger.info('[红包探针] 发射(' + variant + ') billNo=' + wallet.billNo + ' recvUin=' + recvUin + ' msgSeq=' + msg.msgSeq);
+      const ret = await withTimeout(p, 1500, variant);
+      const ms = Date.now() - t0;
+      const rsp = (ret && ret.grabRedBagRsp) || ret || {};
+      const amount = rsp.recvdOrder && rsp.recvdOrder.amount;
+      ctx.logger.info('[红包探针] (' + variant + ') 返回 ' + ms + 'ms: ' + JSON.stringify(ret));
+      try {
+        appendLogCapped(logPath, JSON.stringify({ time: new Date().toISOString(), billNo: wallet.billNo, variant, req, ret, ms }, null, 2) + '\n---\n');
+      } catch (e) {}
+      return { ret, amount };
+    };
+
+    // 首选 raw-object：单次请求最快。result=2/7/8 是“已被领完/无权限”等确定性结果，
+    // 记录后不再重试；只有抛错或超时的瞬时故障才回退 buffer。
+    const DETERMINISTIC_FAIL = new Set([2, 7, 8]);
+    const resultCode = (r) => {
+      const rsp = (r && r.grabRedBagRsp) || r || {};
+      return rsp.result !== undefined ? Number(rsp.result) : undefined;
+    };
+    try {
+      const r = await doGrab('raw-object', wallet.pcBody, wallet.stringIndex, wallet.pbReserve);
+      if (r.amount && r.amount !== '0') {
+        const cost = Date.now() - startAt;
+        ctx.logger.info('[红包探针] 🎉 领取成功 ' + (parseInt(r.amount) / 100).toFixed(2) + ' 元（raw-object）');
+        markSettled(wallet.billNo, 'claimed');
+        sendRedPacketPassword(ctx, msg, wallet, r.amount);
+        recordStats(ctx, r.amount);
+        notifyGrabSuccess(ctx, msg, wallet, r.amount, cost);
+        return r.ret;
+      }
+      const code = resultCode(r.ret);
+      if (code !== undefined && DETERMINISTIC_FAIL.has(code)) {
+        // 已被领完 / 无权限：记下 billNo，避免重启后重复尝试
+        markSettled(wallet.billNo, 'result-' + code);
+      }
+      ctx.logger.warn('[红包探针] raw-object 未领到 billNo=' + wallet.billNo + ' result=' + code);
+      return r.ret;
+    } catch (e) {
+      ctx.logger.error('[红包探针] raw-object 抛错/超时，回退 buffer: ' + ((e && e.message) || e));
+      try {
+        const r = await doGrab('buffer', toBuf(wallet.pcBody), toBuf(wallet.stringIndex), toBuf(wallet.pbReserve));
+        if (r.amount && r.amount !== '0') {
+          const cost = Date.now() - startAt;
+          ctx.logger.info('[红包探针] 🎉 领取成功 ' + (parseInt(r.amount) / 100).toFixed(2) + ' 元（buffer）');
+          markSettled(wallet.billNo, 'claimed');
+          sendRedPacketPassword(ctx, msg, wallet, r.amount);
+          recordStats(ctx, r.amount);
+          notifyGrabSuccess(ctx, msg, wallet, r.amount, cost);
+          return r.ret;
+        }
+        const code = resultCode(r.ret);
+        if (code !== undefined && DETERMINISTIC_FAIL.has(code)) {
+          markSettled(wallet.billNo, 'result-' + code);
+        }
+        ctx.logger.warn('[红包探针] buffer 也未领到 billNo=' + wallet.billNo + ' result=' + code);
+        return r.ret;
+      } catch (e2) {
+        // 网络级失败：不记录，留待下次重试
+        ctx.logger.error('[红包探针] buffer 抛错/超时: ' + ((e2 && e2.message) || e2));
+        return null;
+      }
+    }
+  }
+
+  grabFnRef = tryGrab;
+
+  try {
+    const id = msgService.addKernelMsgListener(listener);
+    msgListenerId = id;
+    msgServiceRef = msgService;
+    ctx.logger.info('[红包探针] 已挂载监听 id=' + id);
+  } catch (e) {
+    ctx.logger.error('[红包探针] 挂载失败', e);
+  }
+
+  // 预热统计文件：首次会从历史日志回填，之后直接读文件
+  try {
+    const s = loadStats(ctx);
+    ctx.logger.info('[红包设置] 统计已就绪，累计 ' + s.totalCount + ' 个 / ' + (s.totalFen / 100).toFixed(2) + ' 元');
+  } catch (e) {}
+
+  // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
+  try {
+    const raw = fs.readFileSync(dumpPath, 'utf-8');
+    const parts = raw.split('\n---\n').filter((x) => x.trim());
+    if (parts.length) {
+      const last = JSON.parse(parts[parts.length - 1]);
+      lastWallet = last.walletElement;
+      lastWalletMsg = {
+        chatType: last.chatType,
+        peerUid: last.peerUid,
+        peerUin: last.peerUin,
+        msgSeq: last.msgSeq,
+        msgId: last.msgId,
+      };
+      ctx.logger.info('[红包探针] 已从日志恢复最近红包 billNo=' + (lastWallet && lastWallet.billNo) + ' grabState=' + (lastWallet && lastWallet.grabState));
+    }
+  } catch (e) {}
+}
+
+var EventType = /* @__PURE__ */ ((EventType2) => {
+  EventType2["META"] = "meta_event";
+  EventType2["REQUEST"] = "request";
+  EventType2["NOTICE"] = "notice";
+  EventType2["MESSAGE"] = "message";
+  EventType2["MESSAGE_SENT"] = "message_sent";
+  return EventType2;
+})(EventType || {});
+
+const startTime = Date.now();
+let logger = null;
+let currentConfig = {
+  command: "#hu",
+  enableReply: true,
+  grabEnabled: true,
+  grabLucky: true,
+  grabExclusive: true,
+  grabPassword: true,
+  grabVoice: true,
+  grabOther: true,
+  sendPassword: false,
+  listMode: "off",
+  whitelist: "",
+  blacklist: "",
+  grabDelayMs: 0,
+  grabReply: false,
+  grabReplyText: "🎉 抢到红包啦",
+  notifyEnabled: false,
+  notifyUins: ""
+};
+let plugin_config_ui = [];
+const plugin_init = async (ctx) => {
+  logger = ctx.logger;
+  logger.info("hulibot 内置插件已初始化");
+  installRedPacketProbe(ctx);
+  setTimeout(() => {
+    activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
+  }, 6000);
+  plugin_config_ui = ctx.HulibotConfig.combine(
+    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本和运行时长。</p></div>'),
+    ctx.HulibotConfig.text("command", "触发指令", "#hu", "发送该指令获取 hulibot 运行状态"),
+    ctx.HulibotConfig.boolean("enableReply", "启用回复", true, "关闭后不再响应指令"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包设置</h3><p>自动领取群里的 QQ 红包。以下开关保存后立即生效。</p>'),
+    ctx.HulibotConfig.boolean("grabEnabled", "启用抢红包", true, "总开关，关闭后不再自动领取任何红包"),
+    ctx.HulibotConfig.boolean("grabLucky", "拼手气红包", true, "群里的拼手气红包（普通红包）"),
+    ctx.HulibotConfig.boolean("grabExclusive", "专属红包", true, "指定人可领的专属红包"),
+    ctx.HulibotConfig.boolean("grabPassword", "口令红包", true, "口令红包"),
+    ctx.HulibotConfig.boolean("grabVoice", "语音红包", true, "语音红包（Linux 端通常无法领取）"),
+    ctx.HulibotConfig.boolean("grabOther", "其他类型红包", true, "未识别类型的红包"),
+    ctx.HulibotConfig.boolean("sendPassword", "口令红包抢到后发口令", false, "开启后，抢到口令红包时把口令文本发到会话里"),
+    ctx.HulibotConfig.select("listMode", "群名单模式", [
+      { label: "不限制", value: "off" },
+      { label: "仅白名单", value: "whitelist" },
+      { label: "仅黑名单", value: "blacklist" }
+    ], "off", "白名单/黑名单只对群聊生效"),
+    ctx.HulibotConfig.text("whitelist", "白名单群号", "", "仅白名单模式生效，多个群号用逗号或空格分隔"),
+    ctx.HulibotConfig.text("blacklist", "黑名单群号", "", "仅黑名单模式生效，多个群号用逗号或空格分隔"),
+    ctx.HulibotConfig.number("grabDelayMs", "延迟抢（毫秒）", 0, "收到红包后等待指定时间再抢，0 为立即"),
+    ctx.HulibotConfig.boolean("grabReply", "抢到后回复", false, "成功领取红包后自动发送一条消息"),
+    ctx.HulibotConfig.text("grabReplyText", "抢到回复内容", "🎉 抢到红包啦", "可用 {amount} 表示金额（元）"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包通知</h3><p>抢到红包后，把结果私聊发给指定的 QQ 号。</p>'),
+    ctx.HulibotConfig.boolean("notifyEnabled", "启用抢包通知", false, "开启后抢到红包会给下方 QQ 发私聊"),
+    ctx.HulibotConfig.text("notifyUins", "通知QQ号", "", "多个号用逗号或空格分隔")
+  );
+  try {
+    if (fs.existsSync(ctx.configPath)) {
+      const savedConfig = JSON.parse(fs.readFileSync(ctx.configPath, "utf-8"));
+      // 旧版本只有 grabNormal（普通红包），拆分为拼手气/专属两类后做一次迁移
+      if (savedConfig.grabNormal !== undefined && savedConfig.grabLucky === undefined) {
+        savedConfig.grabLucky = savedConfig.grabNormal !== false;
+        savedConfig.grabExclusive = savedConfig.grabNormal !== false;
+      }
+      Object.assign(currentConfig, savedConfig);
+      // 记录初始 mtime，供热加载判断是否变更
+      cfgPathRef = ctx.configPath;
+      try {
+        cfgMtimeMs = fs.statSync(ctx.configPath).mtimeMs;
+      } catch (e) {}
+    }
+  } catch (e) {
+    logger?.warn("Failed to load config", e);
+  }
+  ctx.router.static("/static", "webui");
+  ctx.router.staticOnMem("/dynamic", [
     {
-      path: '/info.json',
-      contentType: 'application/json',
+      path: "/info.json",
+      contentType: "application/json",
       // 使用生成器函数动态生成内容
       content: () => JSON.stringify({
         pluginName: ctx.pluginName,
-        generatedAt: new Date().toISOString(),
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
         uptime: Date.now() - startTime,
-        config: currentConfig,
-      }, null, 2),
+        config: currentConfig
+      }, null, 2)
     },
     {
-      path: '/readme.txt',
-      contentType: 'text/plain',
-      content: `hulibot Builtin Plugin\n=====================\nThis is a demonstration of the staticOnMem feature.\nPlugin: ${ctx.pluginName}\nPath: ${ctx.pluginPath}`,
-    },
+      path: "/readme.txt",
+      contentType: "text/plain",
+      content: `hulibot Builtin Plugin
+=====================
+This is a demonstration of the staticOnMem feature.
+Plugin: ${ctx.pluginName}
+Path: ${ctx.pluginPath}`
+    }
   ]);
-
-  // 注册 API 路由（需要鉴权，挂载到 /api/Plugin/ext/{pluginId}/）
-  ctx.router.get('/status', (_req, res) => {
+  ctx.router.get("/status", (_req, res) => {
     const uptime = Date.now() - startTime;
     res.json({
       code: 0,
@@ -80,39 +702,33 @@ const plugin_init: PluginModule['plugin_init'] = async (ctx) => {
         uptimeFormatted: formatUptime(uptime),
         config: currentConfig,
         platform: process.platform,
-        arch: process.arch,
-      },
+        arch: process.arch
+      }
     });
   });
-
-  ctx.router.get('/config', (_req, res) => {
+  ctx.router.get("/config", (_req, res) => {
+    // 读取前先对齐磁盘，避免不同实例看到的配置不一致
+    refreshConfigIfChanged(ctx);
     res.json({
       code: 0,
-      data: currentConfig,
+      data: currentConfig
     });
   });
-
-  ctx.router.post('/config', (req, res) => {
+  ctx.router.post("/config", (req, res) => {
     try {
-      const newConfig = req.body as Partial<BuiltinPluginConfig>;
+      const newConfig = req.body;
       Object.assign(currentConfig, newConfig);
-      // 保存配置
       const configDir = path.dirname(ctx.configPath);
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
       }
-      fs.writeFileSync(ctx.configPath, JSON.stringify(currentConfig, null, 2), 'utf-8');
-      res.json({ code: 0, message: 'Config saved successfully' });
-    } catch (e: any) {
+      fs.writeFileSync(ctx.configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
+      res.json({ code: 0, message: "Config saved successfully" });
+    } catch (e) {
       res.status(500).json({ code: -1, message: e.message });
     }
   });
-
-  // ==================== 无认证 API 路由示例 ====================
-  // 路由挂载到 /plugin/{pluginId}/api/，无需 WebUI 登录即可访问
-
-  // 获取插件公开信息（无需鉴权）
-  ctx.router.getNoAuth('/public/info', (_req, res) => {
+  ctx.router.getNoAuth("/public/info", (_req, res) => {
     const uptime = Date.now() - startTime;
     res.json({
       code: 0,
@@ -120,84 +736,128 @@ const plugin_init: PluginModule['plugin_init'] = async (ctx) => {
         pluginName: ctx.pluginName,
         uptime,
         uptimeFormatted: formatUptime(uptime),
-        platform: process.platform,
-      },
+        platform: process.platform
+      }
     });
   });
-
-  // 健康检查接口（无需鉴权）
-  ctx.router.getNoAuth('/health', (_req, res) => {
+  ctx.router.getNoAuth("/health", (_req, res) => {
     res.json({
       code: 0,
       data: {
-        status: 'ok',
-        timestamp: new Date().toISOString(),
-      },
+        status: "ok",
+        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      }
     });
   });
 
-  // ==================== 插件互调用示例 ====================
-  // 演示如何调用其他插件的导出方法
-  ctx.router.get('/call-plugin/:pluginId', (req, res) => {
-    const { pluginId } = req.params;
+  // 临时诊断：按群号和消息序号回查完整消息，确认语音红包是否真的不带钱包字段
+  ctx.router.getNoAuth("/dump-msg", async (req, res) => {
+    try {
+      const peer = String(req.query.peer || '');
+      const seq = String(req.query.seq || '');
+      const count = Number(req.query.count || 1);
+      const ms = ctx.core?.context?.session?.getMsgService?.();
+      if (!ms) return res.status(500).json({ code: -1, message: 'no msgService' });
+      const r = await ms.getMsgsBySeqAndCount({ chatType: 2, peerUid: peer, guildId: '' }, seq, count, false, false);
+      res.json({ code: 0, data: r });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
 
+  // 临时诊断：调用 SDK 红包服务端接口，看能否独立列出/拉取红包（绕开推送缺失）。确认后删除
+  ctx.router.getNoAuth("/probe", async (_req, res) => {
+    const out = {};
+    const ms = ctx.core?.context?.session?.getMsgService?.();
+    out.hasMsgService = !!ms;
+    const logPath = path.join(ctx.dataPath, 'redbag-apis.log');
+    const tryCall = async (name, fn) => {
+      try {
+        const r = await Promise.race([
+          fn(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 6s')), 6000)),
+        ]);
+        out[name] = { ok: true, result: r };
+        try { fs.appendFileSync(logPath, name + ' => ' + JSON.stringify(r, null, 2) + '\n---\n', 'utf-8'); } catch (e) {}
+      } catch (e) {
+        out[name] = { ok: false, error: String((e && e.message) || e) };
+      }
+    };
+    if (ms) {
+      // 无参、只读：拉取待领红包（口令/语音等）列表
+      await tryCall('pullRedBagPasswordList', () => ms.pullRedBagPasswordList());
+    }
+    res.json({ code: 0, data: out });
+  });
+
+  // 临时诊断：触发会话激活，确认后删除
+  ctx.router.getNoAuth("/activate", async (req, res) => {
+    try {
+      const out = await activateGroupChats(ctx, String(req.query.scan || "") === "1");
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 临时诊断：触发红包重试，确认后删除
+  ctx.router.getNoAuth("/grab-test", async (_req, res) => {
+    try {
+      const out = await runGrabVariants(ctx);
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+  ctx.router.get("/call-plugin/:pluginId", (req, res) => {
+    const { pluginId } = req.params;
     if (!pluginId) {
       res.status(400).json({
         code: -1,
-        message: 'Plugin ID is required',
+        message: "Plugin ID is required"
       });
       return;
     }
-
-    // 使用 getPluginExports 获取其他插件的导出模块
-    const targetPlugin = ctx.getPluginExports<PluginModule>(pluginId);
-
+    const targetPlugin = ctx.getPluginExports(pluginId);
     if (!targetPlugin) {
       res.status(404).json({
         code: -1,
-        message: `Plugin '${pluginId}' not found or not loaded`,
+        message: `Plugin '${pluginId}' not found or not loaded`
       });
       return;
     }
-
-    // 返回目标插件的信息
     res.json({
       code: 0,
       data: {
         pluginId,
-        hasInit: typeof targetPlugin.plugin_init === 'function',
-        hasOnMessage: typeof targetPlugin.plugin_onmessage === 'function',
-        hasOnEvent: typeof targetPlugin.plugin_onevent === 'function',
-        hasCleanup: typeof targetPlugin.plugin_cleanup === 'function',
+        hasInit: typeof targetPlugin.plugin_init === "function",
+        hasOnMessage: typeof targetPlugin.plugin_onmessage === "function",
+        hasOnEvent: typeof targetPlugin.plugin_onevent === "function",
+        hasCleanup: typeof targetPlugin.plugin_cleanup === "function",
         hasConfigSchema: Array.isArray(targetPlugin.plugin_config_schema),
-        hasConfigUI: Array.isArray(targetPlugin.plugin_config_ui),
-      },
+        hasConfigUI: Array.isArray(targetPlugin.plugin_config_ui)
+      }
     });
   });
-
-  // 注册扩展页面（无需鉴权，可通过 /plugin/{pluginId}/page/dashboard 访问）
   ctx.router.page({
-    path: 'dashboard',
-    title: '插件仪表盘',
-    icon: '📊',
-    htmlFile: 'webui/dashboard.html',
-    description: '查看内置插件的运行状态和配置',
+    path: "dashboard",
+    title: "插件仪表盘",
+    icon: "📊",
+    htmlFile: "webui/dashboard.html",
+    description: "查看内置插件的运行状态和配置"
   });
-
-  logger.info('WebUI 路由已注册:');
-  logger.info('  - API 路由(需认证): /api/Plugin/ext/' + ctx.pluginName + '/');
-  logger.info('  - API 路由(无认证): /plugin/' + ctx.pluginName + '/api/');
-  logger.info('  - 扩展页面: /plugin/' + ctx.pluginName + '/page/dashboard');
-  logger.info('  - 静态资源: /plugin/' + ctx.pluginName + '/files/static/');
-  logger.info('  - 内存资源: /plugin/' + ctx.pluginName + '/mem/dynamic/');
+  logger.info("WebUI 路由已注册:");
+  logger.info("  - API 路由(需认证): /api/Plugin/ext/" + ctx.pluginName + "/");
+  logger.info("  - API 路由(无认证): /plugin/" + ctx.pluginName + "/api/");
+  logger.info("  - 扩展页面: /plugin/" + ctx.pluginName + "/page/dashboard");
+  logger.info("  - 静态资源: /plugin/" + ctx.pluginName + "/files/static/");
+  logger.info("  - 内存资源: /plugin/" + ctx.pluginName + "/mem/dynamic/");
 };
-
-export const plugin_get_config: PluginModule['plugin_get_config'] = async () => {
+const plugin_get_config = async () => {
   return currentConfig;
 };
-
-export const plugin_set_config: PluginModule['plugin_set_config'] = async (ctx, config) => {
-  currentConfig = config as BuiltinPluginConfig;
+const plugin_set_config = async (ctx, config) => {
+  currentConfig = Object.assign({}, currentConfig, config);
   if (ctx && ctx.configPath) {
     try {
       const configPath = ctx.configPath;
@@ -205,145 +865,293 @@ export const plugin_set_config: PluginModule['plugin_set_config'] = async (ctx, 
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
       }
-      fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
+      fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
+      // 自己写的配置不算“其他实例修改”，同步 mtime 避免无意义的热加载日志
+      cfgPathRef = configPath;
+      try {
+        cfgMtimeMs = fs.statSync(configPath).mtimeMs;
+      } catch (e) {}
     } catch (e) {
-      logger?.error('Failed to save config', e);
+      logger?.error("Failed to save config", e);
       throw e;
     }
   }
 };
-
-/**
- * 响应式配置控制器 - 当插件配置界面打开时调用
- * 用于初始化动态 UI 控制
- */
-export const plugin_config_controller: PluginModule['plugin_config_controller'] = async (_ctx, ui, initialConfig) => {
-  logger?.info('配置控制器已初始化', initialConfig);
-
-  // 如果初始配置中有 apiUrl，立即加载端点
-  if (initialConfig['apiUrl']) {
-    await loadEndpointsForUrl(ui, initialConfig['apiUrl'] as string);
+const plugin_config_controller = async (_ctx, ui, initialConfig) => {
+  logger?.info("配置控制器已初始化", initialConfig);
+  if (initialConfig["apiUrl"]) {
+    await loadEndpointsForUrl(ui, initialConfig["apiUrl"]);
   }
-
-  // 返回清理函数
   return () => {
-    logger?.info('配置控制器已清理');
+    logger?.info("配置控制器已清理");
   };
 };
-
-/**
- * 响应式字段变化处理 - 当标记为 reactive 的字段值变化时调用
- */
-export const plugin_on_config_change: PluginModule['plugin_on_config_change'] = async (_ctx, ui, key, value, _currentConfig: Partial<BuiltinPluginConfig>) => {
+const plugin_on_config_change = async (_ctx, ui, key, value, _currentConfig) => {
   logger?.info(`配置字段变化: ${key} = ${value}`);
-
-  if (key === 'apiUrl') {
-    await loadEndpointsForUrl(ui, value as string);
+  if (key === "apiUrl") {
+    await loadEndpointsForUrl(ui, value);
   }
 };
+async function loadEndpointsForUrl(ui, apiUrl) {
+  if (!apiUrl) {
+    ui.removeField("apiEndpoints");
+    return;
+  }
+  const mockEndpoints = [
+    { label: `${apiUrl}/users`, value: "/users" },
+    { label: `${apiUrl}/posts`, value: "/posts" },
+    { label: `${apiUrl}/comments`, value: "/comments" },
+    { label: `${apiUrl}/albums`, value: "/albums" }
+  ];
+  const currentSchema = ui.getCurrentConfig();
+  if ("apiEndpoints" in currentSchema) {
+    ui.updateField("apiEndpoints", {
+      options: mockEndpoints,
+      description: `从 ${apiUrl} 加载的端点`
+    });
+  } else {
+    ui.addField({
+      key: "apiEndpoints",
+      type: "multi-select",
+      label: "API Endpoints",
+      description: `从 ${apiUrl} 加载的端点`,
+      options: mockEndpoints,
+      default: []
+    }, "apiUrl");
+  }
+}
+// 从 JS 传过来的二进制字段可能是 Uint8Array、Buffer，也可能是 {"0":8,"1":2,...} 形式的普通对象，
+// 直接传给原生接口会报类型错误或收到无效参数，这里统一转成 Buffer。
+function toBuf (v) {
+  if (!v) return Buffer.alloc(0);
+  if (Buffer.isBuffer(v)) return v;
+  if (v instanceof Uint8Array) return Buffer.from(v);
+  if (v instanceof ArrayBuffer) return Buffer.from(new Uint8Array(v));
+  if (Array.isArray(v)) return Buffer.from(v);
+  if (typeof v === 'object') {
+    const nums = Object.keys(v).filter((k) => /^\d+$/.test(k)).map(Number);
+    if (!nums.length) return Buffer.alloc(0);
+    const max = Math.max.apply(null, nums);
+    const arr = new Uint8Array(max + 1);
+    for (const k of nums) arr[k] = v[k];
+    return Buffer.from(arr);
+  }
+  return Buffer.alloc(0);
+}
+
+// 给可能挂死的 Promise 加超时（grabRedBag 在 msgSeq 类型不对时可能永不 resolve）
+function withTimeout (p, ms, label) {
+  return Promise.race([
+    p,
+    new Promise(function (_res, rej) {
+      setTimeout(function () { rej(new Error('timeout ' + ms + 'ms ' + label)); }, ms);
+    }),
+  ]);
+}
 
 /**
- * 根据 API URL 动态加载端点列表
+ * 领取接口的 recvUin：私聊（chatType=1）是自己，
+ * 群聊（chatType=2）是群号，NTQQ 的群消息用 peerUin 携带群号。
  */
-async function loadEndpointsForUrl (ui: PluginConfigUIController, apiUrl: string) {
-  if (!apiUrl) {
-    // URL 为空时，移除端点选择字段
-    ui.removeField('apiEndpoints');
+function recvUinFor (msg, selfUin) {
+  return msg.chatType === 1 ? selfUin : String(msg.peerUin || '');
+}
+
+/**
+ * 登录后 NTQQ 不会主动推送未激活会话的消息，需要逐个群拉一次最新消息把会话激活。
+ * scan=true 时顺便扫描最近消息里未领取的红包，补上激活前漏掉的那些。
+ */
+async function activateGroupChats (ctx, scan) {
+  const groupApi = ctx.core?.apis?.GroupApi;
+  const msgService = ctx.core?.context?.session?.getMsgService?.();
+  if (!groupApi || !msgService) {
+    ctx.logger.warn('[会话激活] 缺少 GroupApi 或 msgService');
+    return { error: 'missing api' };
+  }
+
+  let groups;
+  try {
+    groups = await groupApi.getGroups(true);
+  } catch (e) {
+    ctx.logger.error('[会话激活] 获取群列表失败', e);
+    return { error: 'getGroups failed' };
+  }
+  if (!Array.isArray(groups)) {
+    ctx.logger.warn('[会话激活] 群列表格式异常');
+    return { error: 'bad group list' };
+  }
+
+  const out = { total: groups.length, activated: 0, grabbed: [] };
+  for (const g of groups) {
+    const code = String(g.groupCode || g.groupCodeStr || '');
+    if (!code) continue;
+    try {
+      const res = await msgService.getAioFirstViewLatestMsgs({ chatType: 2, peerUid: code, guildId: '' }, scan ? 10 : 0);
+      out.activated++;
+      if (!scan || !res || !Array.isArray(res.msgList)) continue;
+      for (const m of res.msgList) {
+        const fresh = !m.msgTime || (Date.now() / 1000 - Number(m.msgTime)) < 300;
+        if (!fresh || !Array.isArray(m.elements)) continue;
+        for (const el of m.elements) {
+          if (el.elementType === 9 && el.walletElement && String(el.walletElement.grabState) === '0') {
+            ctx.logger.info('[会话激活] 发现未领取红包 billNo=' + el.walletElement.billNo + ' 群=' + code);
+            const skipReason = grabSkipReason({ chatType: 2, peerUin: code }, el.walletElement);
+            if (skipReason) {
+              ctx.logger.info('[红包设置] 跳过 billNo=' + el.walletElement.billNo + ' 原因=' + skipReason);
+              continue;
+            }
+            if (grabFnRef) {
+              const ret = await grabFnRef(ctx, { ...m, peerUin: m.peerUin || code }, el.walletElement, msgService);
+              out.grabbed.push({ billNo: el.walletElement.billNo, ret });
+            }
+          }
+        }
+      }
+    } catch (e) {
+      ctx.logger.warn('[会话激活] 群 ' + code + ' 激活失败: ' + ((e && e.message) || e));
+    }
+  }
+  ctx.logger.info('[会话激活] 完成，群数=' + out.total + ' 已激活=' + out.activated);
+  return out;
+}
+
+// 用最近抓到的红包测试不同参数组合，找出能领取成功的那个
+async function runGrabVariants(ctx) {
+  if (!lastWallet || !lastWalletMsg) return { error: 'no cached wallet' };
+
+  const msgService = ctx.core?.context?.session?.getMsgService?.();
+  if (!msgService) return { error: 'no msgService' };
+
+  const selfUin = String(ctx.core?.selfInfo?.uin || '');
+  if (!selfUin) return { error: 'no self uin' };
+  const selfNick = ctx.core?.selfInfo?.nick || selfUin;
+  const msg = lastWalletMsg;
+  const wallet = lastWallet;
+
+  const pcBuf = toBuf(wallet.pcBody);
+  const idxBuf = toBuf(wallet.stringIndex);
+
+  const variants = [
+    { name: 'msgSeq-string', recvUin: recvUinFor(msg, selfUin), recvType: msg.chatType, pcBody: wallet.pcBody, index: wallet.stringIndex, msgSeq: String(msg.msgSeq) },
+    { name: 'msgSeq-number', recvUin: recvUinFor(msg, selfUin), recvType: msg.chatType, pcBody: wallet.pcBody, index: wallet.stringIndex, msgSeq: Number(msg.msgSeq) },
+    { name: 'msgSeq-num+buffer', recvUin: recvUinFor(msg, selfUin), recvType: msg.chatType, pcBody: pcBuf, index: idxBuf, msgSeq: Number(msg.msgSeq) },
+  ];
+
+  const results = [];
+  for (const v of variants) {
+    const req = {
+      recvUin: v.recvUin,
+      recvType: v.recvType,
+      peerUid: msg.peerUid,
+      name: selfNick,
+      pcBody: v.pcBody,
+      wishing: (wallet.receiver && wallet.receiver.title) || '',
+      msgSeq: v.msgSeq,
+      index: v.index,
+    };
+    try {
+      // 某些参数形态会让 Promise 永不 resolve，必须加超时，否则接口会挂死
+      const ret = await Promise.race([
+        msgService.grabRedBag(req),
+        new Promise((resolve) => setTimeout(() => resolve('__timeout__'), 4000)),
+      ]);
+      if (ret === '__timeout__') {
+        results.push({ name: v.name, error: 'timeout(4s)' });
+        ctx.logger.warn('[红包重试] ' + v.name + ' 4s 无响应');
+        continue;
+      }
+      results.push({ name: v.name, ret });
+      ctx.logger.info('[红包重试] ' + v.name + ' => ' + JSON.stringify(ret));
+      const code = ret && ret.grabRedBagRsp ? ret.grabRedBagRsp.result : -999;
+      if (code === 0) break;
+    } catch (e) {
+      results.push({ name: v.name, error: String((e && e.message) || e) });
+      ctx.logger.error('[红包重试] ' + v.name + ' 抛错', e);
+    }
+  }
+  return { billNo: wallet.billNo, results };
+}
+
+async function handleGrabCommand(_ctx, event) {
+  const out = await runGrabVariants(_ctx);
+  if (out.error) {
+    await sendMessage(_ctx.actions, event, out.error, _ctx.adapterName, _ctx.pluginManager.config);
+    return;
+  }
+  const lines = out.results.map((r) => r.name + ' -> ' + JSON.stringify(r.ret || r.error));
+  await sendMessage(_ctx.actions, event, lines.join('\n'), _ctx.adapterName, _ctx.pluginManager.config);
+}
+
+const plugin_onmessage = async (_ctx, event) => {
+  // ===== 红包统计指令 =====
+  if (event.post_type === EventType.MESSAGE && /^#红包统计$/.test(String(event.raw_message || '').trim())) {
+    try {
+      await sendMessage(_ctx.actions, event, buildStatsMessage(_ctx), _ctx.adapterName, _ctx.pluginManager.config);
+    } catch (e) {
+      logger?.warn('回复红包统计失败', e);
+    }
     return;
   }
 
-  // 模拟从 API 获取端点列表（实际使用时可以 fetch 真实 API）
-  const mockEndpoints = [
-    { label: `${apiUrl}/users`, value: '/users' },
-    { label: `${apiUrl}/posts`, value: '/posts' },
-    { label: `${apiUrl}/comments`, value: '/comments' },
-    { label: `${apiUrl}/albums`, value: '/albums' },
-  ];
-
-  // 动态添加或更新端点选择字段
-  const currentSchema = ui.getCurrentConfig();
-  if ('apiEndpoints' in currentSchema) {
-    // 更新现有字段的选项
-    ui.updateField('apiEndpoints', {
-      options: mockEndpoints,
-      description: `从 ${apiUrl} 加载的端点`,
-    });
-  } else {
-    // 添加新字段
-    ui.addField({
-      key: 'apiEndpoints',
-      type: 'multi-select',
-      label: 'API Endpoints',
-      description: `从 ${apiUrl} 加载的端点`,
-      options: mockEndpoints,
-      default: [],
-    }, 'apiUrl');
+  // ===== 临时诊断：红包重试命令 =====
+  if (event.post_type === EventType.MESSAGE && String(event.raw_message || '').trim().startsWith('#grab')) {
+    await handleGrabCommand(_ctx, event);
+    return;
   }
-}
 
-const plugin_onmessage: PluginModule['plugin_onmessage'] = async (_ctx, event) => {
   if (currentConfig.enableReply === false) {
     return;
   }
-  const command = (currentConfig.command || '#hu').trim();
+  const command = (currentConfig.command || "#hu").trim();
   if (event.post_type !== EventType.MESSAGE || !command || event.raw_message.trim() !== command) {
     return;
   }
-
   try {
     const versionInfo = await getVersionInfo(_ctx.actions, _ctx.adapterName, _ctx.pluginManager.config);
-    const coreVersion = versionInfo?.appVersion || process.env.HULIBOT_VERSION || '0.0.1';
-    const webVersion = process.env.HULIBOT_WEBUI_VERSION || '0.0.1';
-
-    let qqVersion = '未知';
+    const coreVersion = versionInfo?.appVersion || process.env.HULIBOT_VERSION || "0.0.1";
+    const webVersion = process.env.HULIBOT_WEBUI_VERSION || "0.0.1";
+    let qqVersion = "未知";
     try {
-      const fullQQVersion = (_ctx.core as any).context?.basicInfoWrapper?.getFullQQVersion?.();
-      if (typeof fullQQVersion === 'string' && fullQQVersion) {
-        // 与 WebUI 基础信息同源，只去掉 -54395 这类构建号
-        qqVersion = fullQQVersion.split('-')[0] || '未知';
+      const fullQQVersion = _ctx.core.context?.basicInfoWrapper?.getFullQQVersion?.();
+      if (typeof fullQQVersion === "string" && fullQQVersion) {
+        qqVersion = fullQQVersion.split("-")[0] || "未知";
       }
     } catch {
-      qqVersion = '未知';
+      qqVersion = "未知";
     }
-
     const message = [
-      'hulibot状态',
+      "hulibot状态",
       `版本: ${coreVersion}`,
       `web:${webVersion}`,
       `平台: ${process.platform}-${process.arch}`,
       `QQ:${qqVersion}`,
-      `运行时长: ${formatUptime(process.uptime() * 1000)}`,
-    ].join('\n');
-
+      `运行时长: ${formatUptime(process.uptime() * 1e3)}`
+    ].join("\n");
     await sendMessage(_ctx.actions, event, message, _ctx.adapterName, _ctx.pluginManager.config);
-    logger?.info('已回复运行状态');
+    logger?.info("已回复运行状态");
   } catch (error) {
-    logger?.error('处理消息时发生错误:', error);
+    logger?.error("处理消息时发生错误:", error);
   }
 };
-
-async function getVersionInfo (actions: ActionMap, adapter: string, config: NetworkAdapterConfig) {
+async function getVersionInfo(actions, adapter, config) {
   if (!actions) return null;
-
   try {
-    const data = await actions.call('get_version_info', undefined, adapter, config);
+    const data = await actions.call("get_version_info", void 0, adapter, config);
     return {
       appName: data.app_name,
       appVersion: data.app_version,
-      protocolVersion: data.protocol_version,
+      protocolVersion: data.protocol_version
     };
   } catch (error) {
-    logger?.error('获取版本信息失败:', error);
+    logger?.error("获取版本信息失败:", error);
     return null;
   }
 }
-
-function formatUptime (ms: number): string {
-  const seconds = Math.floor(ms / 1000);
+function formatUptime(ms) {
+  const seconds = Math.floor(ms / 1e3);
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-
   if (days > 0) {
     return `${days}天 ${hours % 24}小时 ${minutes % 60}分钟`;
   } else if (hours > 0) {
@@ -354,20 +1162,32 @@ function formatUptime (ms: number): string {
     return `${seconds}秒`;
   }
 }
-
-async function sendMessage (actions: ActionMap, event: OB11Message, message: string, adapter: string, config: NetworkAdapterConfig) {
-  const params: OB11PostSendMsg = {
+async function sendMessage(actions, event, message, adapter, config) {
+  const params = {
     message,
     message_type: event.message_type,
-    ...(event.message_type === 'group' && event.group_id ? { group_id: String(event.group_id) } : {}),
-    ...(event.message_type === 'private' && event.user_id ? { user_id: String(event.user_id) } : {}),
+    ...event.message_type === "group" && event.group_id ? { group_id: String(event.group_id) } : {},
+    ...event.message_type === "private" && event.user_id ? { user_id: String(event.user_id) } : {}
   };
-
   try {
-    await actions.call('send_msg', params, adapter, config);
+    await actions.call("send_msg", params, adapter, config);
   } catch (error) {
-    logger?.error('发送消息失败:', error);
+    logger?.error("发送消息失败:", error);
   }
 }
 
-export { plugin_init, plugin_onmessage };
+/** 卸载时摘掉消息监听，避免重载后重复挂载 */
+const plugin_cleanup = async () => {
+  try {
+    if (msgServiceRef && msgListenerId !== null && typeof msgServiceRef.removeKernelMsgListener === 'function') {
+      msgServiceRef.removeKernelMsgListener(String(msgListenerId));
+      logger?.info('[红包探针] 已移除监听 id=' + msgListenerId);
+    }
+  } catch (e) {
+    logger?.warn('[红包探针] 移除监听失败: ' + ((e && e.message) || e));
+  }
+  msgListenerId = null;
+  msgServiceRef = null;
+};
+
+export { plugin_cleanup, plugin_config_controller, plugin_config_ui, plugin_get_config, plugin_init, plugin_on_config_change, plugin_onmessage, plugin_set_config };

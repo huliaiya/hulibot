@@ -17,6 +17,7 @@ import { IoLogoChrome, IoLogoOctocat, IoSearch } from 'react-icons/io5';
 import { IoMdFlash, IoMdCheckmark, IoMdSettings } from 'react-icons/io';
 import { RiMacFill } from 'react-icons/ri';
 import { useState, useCallback, useEffect } from 'react';
+import toast from 'react-hot-toast';
 
 import key from '@/const/key';
 import { WEBUI_VERSION } from '@/const/version';
@@ -301,6 +302,53 @@ const VersionSelectDialogContent: React.FC<VersionSelectDialogProps> = ({
   onClose,
 }) => {
   const dialog = useDialog();
+  const [updateAuth, setUpdateAuth] = useState<{ authorized: boolean; tokenMasked: string; repo: string; } | null>(null);
+  const [authInput, setAuthInput] = useState('');
+  const [authSaving, setAuthSaving] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+
+  const loadUpdateAuth = async () => {
+    try {
+      const info = await WebUIManager.getUpdateAuth();
+      setUpdateAuth(info);
+    } catch {
+      setUpdateAuth(null);
+    }
+  };
+
+  useEffect(() => {
+    loadUpdateAuth();
+  }, []);
+
+  const handleSaveAuth = async () => {
+    const code = authInput.trim();
+    if (!code) {
+      toast.error('请输入设备授权码');
+      return;
+    }
+    setAuthSaving(true);
+    try {
+      await WebUIManager.setUpdateAuth(code);
+      toast.success('授权成功，现在可以拉取私有仓库更新');
+      setAuthInput('');
+      setAuthOpen(false);
+      await loadUpdateAuth();
+    } catch (e) {
+      toast.error('授权失败: ' + (e as Error).message);
+    } finally {
+      setAuthSaving(false);
+    }
+  };
+
+  const handleClearAuth = async () => {
+    try {
+      await WebUIManager.clearUpdateAuth();
+      toast.success('已清除授权');
+      await loadUpdateAuth();
+    } catch (e) {
+      toast.error('清除失败: ' + (e as Error).message);
+    }
+  };
   const [selectedVersion, setSelectedVersion] = useState<VersionInfo | null>(null);
   const [forceUpdate, setForceUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
@@ -544,6 +592,58 @@ const VersionSelectDialogContent: React.FC<VersionSelectDialogProps> = ({
         <Tab key='release' title='正式版本' />
         <Tab key='action' title='临时版本 (Action)' />
       </Tabs>
+
+      {/* 私有仓库授权 */}
+      <Card className='bg-default-100/50 shadow-sm'>
+        <CardBody className='py-2 px-3'>
+          <div className='flex items-center justify-between gap-2'>
+            <div className='flex items-center gap-2 min-w-0'>
+              <span className='text-xs text-default-500 shrink-0'>仓库授权:</span>
+              {updateAuth?.authorized
+                ? (
+                  <>
+                    <Chip size='sm' color='success' variant='flat'>已授权</Chip>
+                    <span className='text-xs text-default-400 font-mono truncate'>{updateAuth.tokenMasked}</span>
+                  </>
+                )
+                : (
+                  <Chip size='sm' color='warning' variant='flat'>未授权</Chip>
+                )}
+            </div>
+            <div className='flex items-center gap-1 shrink-0'>
+              {updateAuth?.authorized
+                ? (
+                  <Button size='sm' variant='light' color='danger' onPress={handleClearAuth}>
+                    清除授权
+                  </Button>
+                )
+                : (
+                  <Button size='sm' variant='flat' color='primary' onPress={() => setAuthOpen(v => !v)}>
+                    {authOpen ? '收起' : '填写授权码'}
+                  </Button>
+                )}
+            </div>
+          </div>
+
+          {authOpen && !updateAuth?.authorized && (
+            <div className='mt-3 flex flex-col gap-2'>
+              <Input
+                size='sm'
+                type='password'
+                placeholder='粘贴设备授权码（GitHub Token）'
+                value={authInput}
+                onValueChange={setAuthInput}
+                description='授权码仅保存在本机 config/update-auth.json，用于拉取私有仓库更新'
+              />
+              <div className='flex justify-end'>
+                <Button size='sm' color='primary' isLoading={authSaving} onPress={handleSaveAuth}>
+                  校验并保存
+                </Button>
+              </div>
+            </div>
+          )}
+        </CardBody>
+      </Card>
 
       {/* 下载镜像状态卡片 */}
       <Card className='bg-default-100/50 shadow-sm'>
