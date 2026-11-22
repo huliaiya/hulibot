@@ -1,75 +1,115 @@
 # hulibot
 
-基于上游最后一份完整源码修改的 QQ 机器人协议端，当前版本 `0.0.1`。
-品牌、包名、环境变量、目录结构已整体改为 hulibot，功能逻辑与上游一致。
+基于 Linux QQ NT 的 OneBot 11 协议端，当前版本 `0.0.1`。
+
+不修改 QQ 二进制、不写 `LD_PRELOAD`、不做内存 patch：只替换 `resources/app` 的入口，复用 QQ 自带的 `wrapper.node` 内核，对外提供 OneBot 11 的 HTTP / 正向 WS / 反向 WS。
 
 仓库：<https://github.com/huliaiya/hulibot>
-
-提供两种部署方式：
-
-- **Docker**：`linux/amd64` / `linux/arm64`，宿主机是 Alpine 也能跑
-- **原生一键脚本**：Debian/Ubuntu、RHEL 系，`x86_64` / `aarch64`，自动配置 systemd
 
 > 上游仓库已于 2026-11-12 被清空（最后提交里出现 `DMCA notice`）。
 > 本项目基于上游最后一份完整源码（commit `72912f29`）修改，当前版本 `0.0.1`。
 > **仅供个人自用，请勿公开分发。**
 
-## 方式一：Docker
+---
 
-```bash
-docker compose up -d --build
-docker logs -f hulibot
+## 一、整体架构
+
+```
+QQ 服务器
+   ↕  私有协议
+QQ NT 客户端（Electron 宿主）
+   └─ resources/app/
+        ├─ package.json   ← 入口注入点，指向 src/index.js
+        ├─ wrapper.node   ← 腾讯内核（原生模块）
+        └─ src/           ← hulibot 代码
+   ↕
+OneBot 11（HTTP / 正反向 WS）
+   ↕
+应用端框架（真寻 / NoneBot2 / Koishi / AstrBot ...）
 ```
 
-日志里会打印 WebUI 地址和 token（默认端口 `1314`），浏览器打开后扫码登录即可。
+启动链路：
 
-更新已部署的容器：
-
-```bash
-./update.sh
+```
+qq 可执行文件（Electron）
+  → resources/app/package.json 的 main
+  → hulibot-shell（Linux QQ 宿主层）
+      ├─ process.dlopen 加载 wrapper.node
+      ├─ 初始化 LoginService / Session / 消息监听
+      ├─ 启动 WebUI 服务（HTTP + SSE）
+      └─ 初始化 OneBot 适配器
+  → hulibot-core（内核封装：消息、群、好友、配置）
+  → hulibot-onebot（协议适配：OneBot 11 action 分发与事件上报）
 ```
 
-多架构构建、端口、数据目录、Alpine 说明见 [docker/README.md](docker/README.md)。
+**一个 QQ 进程 = 一个账号 = 一个实例**。每个实例自带独立的 WebUI 端口与令牌，多个实例之间通过共享配置目录保持一致，通过独立 `HOME` 隔离 QQ 数据。
 
-## 方式二：原生一键脚本（不用 Docker）
+---
 
-支持：
+## 二、包结构
 
-| 系统 | 包管理器 |
+| 包 | 职责 |
 |---|---|
-| Debian / Ubuntu | apt |
-| RHEL / Fedora / Rocky / AlmaLinux | dnf / yum |
+| `hulibot-shell` | Linux QQ 宿主层，加载内核、管理登录与会话、启动 WebUI |
+| `hulibot-core` | 内核能力封装：消息、群、好友、资料、配置加载、抓包 |
+| `hulibot-onebot` | OneBot 11 适配层：action 分发、事件转换、网络端点 |
+| `hulibot-adapter` | 适配器抽象与多协议管理 |
+| `hulibot-webui-backend` | WebUI 后端：REST API、SSE、终端、文件管理、多实例 |
+| `hulibot-webui-frontend` | WebUI 前端（React + HeroUI + Vite） |
+| `hulibot-plugin-builtin` | 内置插件：状态查询、抢红包、通知、统计 |
+| `hulibot-rpc` / `hulibot-protocol` | RPC 与协议定义 |
+| `hulibot-protobuf` / `hulibot-protobuf-vendor` | protobuf 定义与生成 |
+| `hulibot-native` / `hulibot-napi-loader` | 原生模块加载与桥接 |
+| `hulibot-database` | QQ 数据库读取（`nt_msg.db` 等） |
+| `hulibot-pty` / `hulibot-terminal` | WebUI 内嵌终端 |
+| `hulibot-qrcode` | 二维码渲染 |
+| `hulibot-types-vendor` | 上游类型定义副本 |
+| `hulibot-test` | 单元测试（vitest） |
+| `hulibot-develop` | 开发态启动器 |
+
+---
+
+## 三、构建与运行
+
+### 3.1 环境要求
+
+- Node.js 22 + pnpm
+- Linux x86_64 / arm64
+- Linux QQ NT（安装脚本会自动下载）
+
+### 3.2 构建
 
 ```bash
-# 在源码根目录执行
-sudo bash install.sh
+pnpm install
 
-# 已经有编译产物，跳过编译
-sudo bash install.sh --no-build
-
-# 强制重新编译
-sudo bash install.sh --build
-
-# 拉取最新代码并重新编译部署
-sudo bash install.sh --update
-
-# 卸载（保留 /opt/hulibot 数据）
-sudo bash install.sh --uninstall
-
-# 卸载并删除数据
-sudo bash install.sh --uninstall --purge
+pnpm build:webui           # WebUI 前端 → packages/hulibot-webui-frontend/dist
+pnpm build:shell           # 后端 + 宿主层 → packages/hulibot-shell/dist/hulibot.mjs
+pnpm build:plugin-builtin  # 内置插件 → packages/hulibot-plugin-builtin/dist/index.mjs
+pnpm build:openapi         # 生成 OpenAPI 文档
 ```
 
-脚本会完成：
+其它常用命令：
 
-1. 安装 Xvfb、GTK3、NSS 等 LinuxQQ 运行依赖
-2. 下载并安装 LinuxQQ（按 CPU 架构自动选择 deb/rpm）
-3. 编译 WebUI + Shell（Node 22 / pnpm，缺 Node 时自动装到 `/opt/node-v22.23.5`）
-4. 部署到 `/opt/QQ/resources/app/app_launcher/hulibot`
-5. 把 QQ 启动入口指向 hulibot，并备份原始 `package.json`
-6. 写入 `hulibot.service`，设置开机自启
+```bash
+pnpm typecheck   # 全量类型检查
+pnpm test        # 单元测试
+pnpm lint        # ESLint
+pnpm dev:shell   # 开发态启动
+```
 
-安装后的管理命令：
+### 3.3 部署产物
+
+| 产物 | 目标路径 |
+|---|---|
+| `dist/hulibot.mjs` | `/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs` |
+| 前端 `dist/*` | `/opt/QQ/resources/app/app_launcher/hulibot/static/` |
+| 插件 `dist/index.mjs` | `<workdir>/plugins/<pluginId>/index.mjs` |
+
+前端是纯静态资源，替换文件后刷新浏览器即可，不需要重启进程；后端与插件改动需要重启实例。
+
+### 3.4 启动
+
+原生方式（安装脚本会写好 systemd 服务）：
 
 ```bash
 hulibot start | stop | restart | status
@@ -78,34 +118,405 @@ hulibot token     # 查看 WebUI token
 hulibot webui     # 打印 WebUI 地址
 ```
 
-数据目录：`/opt/hulibot`（config / logs / cache / plugins）
-
-## 目录
-
-```
-.
-├── install.sh                 原生一键安装 / 卸载脚本
-├── Dockerfile                 多阶段构建（编译 + QQ 运行环境）
-├── docker-compose.yml         开箱即用的 compose
-├── docker/
-│   ├── build.sh               本机 / 多架构构建脚本
-│   ├── entrypoint.sh          容器入口（Xvfb + QQ）
-│   ├── loader.cjs             QQ 启动入口 → hulibot
-│   └── README.md              Docker 部署文档
-├── packages/                  上游 monorepo 源码
-└── tools/rename-brand.mjs     品牌改名脚本
-```
-
-## 二次改名
+手动启动某个实例：
 
 ```bash
-node tools/rename-brand.mjs 新名字
+cd /opt/QQ
+DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot \
+  ./qq --no-sandbox --disable-gpu --disable-dev-shm-usage
 ```
 
-脚本只替换显示层（日志前缀、WebUI 标题、页面文案、OneBot `app_name`）。
-当前内部命名、包名、环境变量已经是 hulibot，`rename-brand.mjs` 不会动它们。
+首次启动时日志会打印：
 
-## 许可
+```
+[WebUi] WebUi Token: ed9dde06fc55
+[WebUi] WebUi User Panel Url: http://127.0.0.1:1314/webui?token=ed9dde06fc55
+```
+
+浏览器打开该地址，扫码登录即可。
+
+### 3.5 Docker
+
+```bash
+docker compose up -d --build
+docker logs -f hulibot
+./update.sh          # 更新已部署容器
+```
+
+多架构构建、端口映射、数据卷说明见 [docker/README.md](docker/README.md)。
+
+---
+
+## 四、多实例
+
+### 4.1 隔离模型
+
+| 维度 | 是否共享 | 说明 |
+|---|---|---|
+| QQ 数据目录 | ❌ 独立 | 每个实例独立 `HOME`，如 `/root/.config-b` |
+| WebUI 端口 / 令牌 | ❌ 独立 | 各自 `config/webui.json` |
+| `hulibot.json` | ✅ 共享 | 软链到主实例，改一处全部生效 |
+| `onebot11.json` | ✅ 共享 | 同上 |
+| `hulibot_protocol.json` | ✅ 共享 | 同上 |
+| `plugins/`、`plugins.json` | ✅ 共享 | 插件与插件配置全平台一套 |
+| `passkey.json` | ❌ 独立 | 通行密钥按实例保存 |
+
+实例目录形如 `/opt/hulibot`、`/opt/hulibot-b`、`/opt/hulibot-e`，配置文件在 `<workdir>/config/`，插件代码在 `<workdir>/plugins/`。
+
+### 4.2 创建与移除
+
+通过 WebUI 的「机器人实例」页面，或直接调用接口：
+
+```bash
+POST /api/Instances/Create   {"name":"b","account":"8889114"}
+POST /api/Instances/Remove   {"name":"hulibot-b"}
+POST /api/Instances/GetInstances
+```
+
+创建时会自动完成：建目录、分配空闲端口、生成 token、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。
+
+新建实例的插件代码目录也会软链到主实例，避免出现「能收消息但没有插件响应」的情况。
+
+### 4.3 跨实例代理
+
+一个 WebUI 可以代为调用其他实例的接口，实现单页面管理所有账号：
+
+```
+ALL /api/Instances/Proxy/<实例名>/<原接口路径>
+```
+
+代理用自己的 token 向目标实例换取凭证，不暴露对方令牌；不允许代理当前实例自身。
+
+---
+
+## 五、WebUI 与鉴权
+
+### 5.1 入口
+
+| 路径 | 内容 |
+|---|---|
+| `/webui` | 前端静态资源（SPA） |
+| `/api` | REST 接口 |
+| `/api/Plugin/ext/<pluginId>` | 插件 API（需鉴权） |
+| `/plugin/<pluginId>/api` | 插件 API（免鉴权） |
+| `/plugin/<pluginId>/page/<path>` | 插件扩展页面（iframe） |
+
+### 5.2 响应格式
+
+所有接口统一返回 HTTP 200，业务状态在 `code`：
+
+```json
+{ "code": 0, "message": "success", "data": {} }
+```
+
+`code: 0` 成功，`code: -1` 失败（`message` 为原因）。
+
+### 5.3 鉴权流程
+
+```
+1. 前端用 token 计算 hash：sha256(token + ".hulibot")
+2. POST /api/auth/login  {"hash": "<hash>"}
+   → {"code":0,"data":{"Credential":"<base64>"}}
+3. 后续请求头：Authorization: Bearer <Credential>
+```
+
+- 凭证有效期 **1 小时**，过期需重新登录
+- 免鉴权接口：`/auth/login`、`/auth/passkey/generate-authentication-options`、`/auth/passkey/verify-authentication`
+- 也支持 `?webui_token=<Credential>` 查询参数
+- 登录有频率限制（`loginRate`，默认 10 次/分钟），超限返回 `login rate limit`
+
+---
+
+## 六、HTTP 接口清单
+
+### 6.1 基础信息 `/base`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/QQVersion` | QQ 版本 |
+| GET | `/GetHulibotVersion` | hulibot 版本 |
+| GET | `/DeployMode` | 部署模式 |
+| GET | `/getLatestTag` | 最新版本号 |
+| GET | `/getAllReleases` | 全部版本 |
+| GET | `/getMirrors` | 镜像列表 |
+| GET | `/GetSysStatusRealTime` | 实时系统状态（SSE） |
+| GET | `/proxy` | 网络代理探测 |
+| GET | `/Theme` | 读取主题 |
+| POST | `/SetTheme` | 保存主题 |
+
+### 6.2 登录鉴权 `/auth`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| POST | `/login` | token 换凭证 |
+| POST | `/check` | 检查凭证 |
+| POST | `/logout` | 退出 |
+| POST | `/update_token` | 修改 token |
+| POST | `/passkey/generate-registration-options` | 生成 Passkey 注册参数 |
+| POST | `/passkey/verify-registration` | 校验 Passkey 注册 |
+| POST | `/passkey/generate-authentication-options` | 生成 Passkey 登录参数 |
+| POST | `/passkey/verify-authentication` | 校验 Passkey 登录 |
+| GET | `/2fa/status` | 2FA 状态 |
+| POST | `/2fa/generate-secret` | 生成 2FA 密钥 |
+| POST | `/2fa/enable` | 启用 2FA |
+| POST | `/2fa/disable` | 关闭 2FA |
+
+### 6.3 QQ 登录 `/QQLogin`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| POST | `/CheckLoginStatus` | 登录状态 / 阶段 / 二维码 |
+| POST | `/GetQQLoginQrcode` | 获取二维码 |
+| POST | `/RefreshQRcode` | 刷新二维码（重启登录服务） |
+| POST | `/GetQQLoginInfo` | 当前登录账号信息 |
+| ALL | `/GetQuickLoginList` | 快捷登录列表（原始） |
+| ALL | `/GetQuickLoginListNew` | 快捷登录列表（含本地名单补齐） |
+| POST | `/SetQuickLogin` | 用指定账号快速登录 |
+| POST | `/GetQuickLoginQQ` | 读取实例绑定账号 |
+| POST | `/SetQuickLoginQQ` | 设置实例绑定账号 |
+| POST | `/PasswordLogin` | 密码登录 |
+| POST | `/CaptchaLogin` | 验证码登录 |
+| POST | `/NewDeviceLogin` | 新设备验证登录 |
+| POST | `/GetNewDeviceQRCode` | 新设备验证二维码 |
+| POST | `/PollNewDeviceQR` | 轮询新设备验证结果 |
+| POST | `/ResetDeviceID` | 重置设备信息 |
+| POST | `/RestartHulibot` | 重启实例 |
+| POST | `/GetDeviceGUID` / `/SetDeviceGUID` | 读取 / 设置设备 GUID |
+| POST | `/GetGUIDBackups` / `/CreateGUIDBackup` / `/RestoreGUIDBackup` | GUID 备份管理 |
+| POST | `/GetPlatformInfo` | 平台信息 |
+| POST | `/GetLinuxMAC` / `/SetLinuxMAC` | Linux MAC 读写 |
+| POST | `/GetLinuxMachineId` | Linux machine-id |
+| POST | `/ComputeLinuxGUID` | 计算 Linux GUID |
+| POST | `/GetLinuxMachineInfoBackups` / `/CreateLinuxMachineInfoBackup` / `/RestoreLinuxMachineInfoBackup` | Linux 设备信息备份 |
+| POST | `/ResetLinuxDeviceID` | 重置 Linux 设备标识 |
+| POST | `/GetMacGUIDInfo` / `/GetMacHardwareInfo` | macOS 设备信息 |
+| POST | `/SetMacMachineId` | 设置 macOS machine-id |
+| POST | `/GetMacInfoBackups` / `/CreateMacInfoBackup` / `/RestoreMacInfoBackup` | macOS 设备信息备份 |
+| POST | `/ResetMacDeviceID` | 重置 macOS 设备标识 |
+
+### 6.4 OneBot 配置 `/OB11Config`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| POST | `/GetConfig` | 读取配置 |
+| POST | `/SetConfig` | 保存配置 |
+| GET | `/ExportConfig` | 导出配置 |
+| POST | `/ImportConfig` | 导入配置 |
+
+### 6.5 核心配置 `/HulibotConfig`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/GetConfig` | 读取主配置 `hulibot.json` |
+| POST | `/SetConfig` | 保存主配置 |
+| GET | `/GetUinConfig` | 读取账号配置 `hulibot_<uin>.json` |
+| POST | `/SetUinConfig` | 保存账号配置 |
+
+未登录时读写回退到主配置，修改会同时写入所有已存在的账号配置，保证登录后不丢改动。写入采用「临时文件 + rename」的原子方式，并解析软链目标。
+
+### 6.6 WebUI 配置 `/WebUIConfig`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/GetConfig` | 读取端口 / 访问控制 / 限流等 |
+| POST | `/UpdateConfig` | 更新配置 |
+| GET | `/GetDisableWebUI` | 查询是否禁用 WebUI |
+| POST | `/UpdateDisableWebUI` | 启用 / 禁用 WebUI |
+| GET | `/GetClientIP` | 当前客户端 IP |
+| GET | `/GetSSLStatus` | SSL 证书状态 |
+| POST | `/UploadSSLCert` | 上传证书 |
+| POST | `/DeleteSSLCert` | 删除证书 |
+
+### 6.7 日志与终端 `/Log`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/GetLog` | 读取日志文件 |
+| GET | `/GetLogList` | 日志文件列表 |
+| GET | `/GetLogRealTime` | 实时日志（SSE） |
+| GET | `/terminal/list` | 终端会话列表 |
+| POST | `/terminal/create` | 新建终端 |
+| POST | `/terminal/:id/close` | 关闭终端 |
+
+### 6.8 文件管理 `/File`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/list` | 列目录 |
+| GET | `/read` | 读文件 |
+| POST | `/write` | 写文件 |
+| POST | `/create` | 新建文件 |
+| POST | `/mkdir` | 新建目录 |
+| POST | `/delete` / `/batchDelete` | 删除 |
+| POST | `/rename` | 重命名 |
+| POST | `/move` / `/batchMove` | 移动 |
+| POST | `/download` / `/batchDownload` | 下载 |
+| POST | `/upload` | 上传 |
+| POST | `/font/upload/webui` / `/font/delete/webui` | WebUI 自定义字体 |
+| GET | `/font/exists/webui` | 字体是否存在 |
+
+### 6.9 插件 `/Plugin`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/List` | 插件列表（含扩展页面） |
+| POST | `/SetStatus` | 启用 / 停用 |
+| POST | `/Uninstall` | 卸载 |
+| GET | `/Config` | 读取插件配置 |
+| POST | `/Config` | 保存插件配置 |
+| GET | `/Config/SSE` | 配置变更推送 |
+| POST | `/Config/Change` | 单个字段变更 |
+| POST | `/RegisterManager` | 注册插件管理器 |
+| POST | `/Import` | 导入本地插件 |
+| GET | `/Icon/:pluginId` | 插件图标 |
+| GET | `/Store/List` | 插件商店列表 |
+| GET | `/Store/Detail/:id` | 插件详情 |
+| POST | `/Store/Install` | 安装商店插件 |
+| GET | `/Store/Install/SSE` | 安装进度 |
+| GET | `/page/:pluginId/:pagePath` | 打开扩展页面 |
+
+### 6.10 镜像 `/Mirror`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/List` | 镜像源列表 |
+| POST | `/SetCustom` | 设置自定义镜像 |
+| POST | `/Test` | 测速 |
+| GET | `/Test/SSE` | 测速进度 |
+
+### 6.11 进程与更新
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| POST | `/Process/Restart` | 重启 QQ 进程 |
+| POST | `/UpdateHulibot/update` | 更新 hulibot |
+| GET/POST/DELETE | `/UpdateHulibot/auth` | 更新源鉴权 |
+| POST | `/UpdateHulibot/request` | 发起更新请求 |
+| GET | `/UpdateHulibot/status` | 更新状态 |
+
+### 6.12 多实例 `/Instances`
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| POST | `/GetInstances` | 实例列表（端口、运行、登录、昵称） |
+| POST | `/Create` | 新建实例并启动 |
+| POST | `/Remove` | 停止并移除（目录移到 `/tmp/hulibot-removed/`） |
+| ALL | `/Proxy/:name/*` | 代理调用其他实例接口 |
+
+---
+
+## 七、插件系统
+
+### 7.1 目录
+
+```
+<workdir>/plugins/<pluginId>/
+├── index.mjs          插件入口（构建产物）
+├── package.json
+└── webui/             扩展页面静态资源
+
+<workdir>/config/plugins/
+├── plugins.json       启用状态
+└── <pluginId>/
+    ├── config.json    插件配置
+    └── *.log          插件运行数据
+```
+
+### 7.2 生命周期
+
+插件可导出以下钩子，由插件管理器调用：
+
+| 导出 | 作用 |
+|---|---|
+| `plugin_init(ctx)` | 初始化：挂监听、注册路由、读配置 |
+| `plugin_onmessage(ctx, event)` | 收到 OneBot 消息事件 |
+| `plugin_onevent(ctx, event)` | 收到其他事件 |
+| `plugin_get_config` / `plugin_set_config` | 配置读写 |
+| `plugin_config_ui` | 配置界面 schema |
+| `plugin_config_controller` / `plugin_on_config_change` | 响应式配置 UI |
+| `plugin_cleanup(ctx)` | 卸载清理（应移除监听器、释放资源） |
+
+启用 / 停用插件会触发卸载与重新加载，**清理钩子必须把注册到内核的监听器摘掉**，否则重载后同一个事件会被重复处理。
+
+### 7.3 内置插件
+
+`hulibot-plugin-builtin` 提供：
+
+| 指令 / 功能 | 说明 |
+|---|---|
+| `#hu` | 查询 hulibot 运行状态 |
+| `#红包统计` | 累计 / 今日抢红包数据 |
+| 自动抢红包 | 多类型开关、黑白名单、延迟、去重、限流 |
+| 抢包通知 | 抢到后私聊通知指定 QQ（可多个） |
+
+实现细节见 [docs/抢红包插件实现说明.md](docs/抢红包插件实现说明.md)。
+
+---
+
+## 八、配置与数据
+
+### 8.1 文件清单
+
+| 文件 | 位置 | 说明 |
+|---|---|---|
+| `webui.json` | `<workdir>/config/` | 端口、token、主题、访问控制 |
+| `webui-runtime.json` | `<workdir>/config/` | 运行时实际端口与进程号 |
+| `hulibot.json` | `<workdir>/config/` | 核心配置（日志级别、抓包后端、bypass） |
+| `hulibot_<uin>.json` | `<workdir>/config/` | 账号级核心配置 |
+| `onebot11_<uin>.json` | `<workdir>/config/` | OneBot 网络端点配置 |
+| `plugins.json` | `<workdir>/config/` | 插件启用状态 |
+| `passkey.json` | `<workdir>/config/` | Passkey 公钥 |
+| `login-roster.json` | `<workdir>/config/` | 登录过的账号名单（快捷登录兜底） |
+
+`hulibot.json`、`onebot11.json`、`hulibot_protocol.json`、`plugins/`、`plugins.json` 在多实例间是软链接关系，指向主实例的那一份。
+
+### 8.2 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `HULIBOT_WORKDIR` | 实例工作目录（配置、插件、缓存） |
+| `HULIBOT_QUICK_ACCOUNT` | 启动时快速登录的账号 |
+| `HULIBOT_QUICK_PASSWORD` | 密码登录回退（明文，仅内存使用） |
+| `HULIBOT_QUICK_PASSWORD_MD5` | 密码登录回退（MD5） |
+| `HULIBOT_DISABLE_BYPASS` | 设为 `1` 时跳过 bypass 启用 |
+| `HULIBOT_QQ_BINARY` | QQ 可执行文件路径 |
+| `HULIBOT_ENABLE_VERBOSE_LOG` | 设为 `1` 打开原生层详细日志 |
+
+### 8.3 运行数据
+
+| 目录 | 内容 |
+|---|---|
+| `<workdir>/logs` | 实例日志 |
+| `<workdir>/cache` | 二维码等缓存 |
+| `$HOME/.config/QQ` | QQ 账号数据（按实例隔离） |
+
+---
+
+## 九、常见问题
+
+**日志出现「未找到对应版本的偏移数据」**
+
+说明当前 QQ 版本没有内置发包/收包偏移表，只影响抓包与原生发包能力，登录和普通收发不受影响。此时 bypass 类开关会被自动跳过，不会导致崩溃。
+
+**开了「反检测」后实例起不来**
+
+旧版本会因为缺少偏移数据让 worker 段错误退出。当前版本已在启用前检查偏移表，缺失时只打一条警告并跳过。
+
+**实例显示「未登录」但机器人还在回消息**
+
+QQ 推送 `status=20` 时只代表客户端状态展示变化（隐身、后台休眠等），不代表会话失效。判断在线应以是否能正常收发消息为准。
+
+**快速登录点了失败**
+
+QQ 在令牌失效后会把账号从本地快捷登录列表里删掉。hulibot 会用 `login-roster.json` 把账号补回列表，点击后如果服务端仍拒绝，会提示「登录态已失效，请重新登录」，此时需要扫码。
+
+**端口被占用**
+
+实例启动时端口会顺延，实际端口写在 `webui-runtime.json`，实例页显示的是运行时端口。
+
+---
+
+## 十、许可
 
 本项目保留上游的原始 `LICENSE` 文件（Copyright © 2024 Mlikiowa），
 包括其中的授权名称、版权声明和全部条款，未做任何修改。
