@@ -43,6 +43,9 @@ import { TypedEventEmitter } from './packet/handler/typeEvent';
 import { hookGlobalDateNow } from './helper/server-time';
 export * from './wrapper';
 export * from './types/index';
+
+// status=20 的宽限期：期间只要收到过消息，就判定会话仍然在线
+const OFFLINE_GRACE_MS = 20_000;
 export * from './services/index';
 export * from './listeners/index';
 export * from './apis/index';
@@ -138,6 +141,11 @@ export class HulibotCore {
   apis: StableNTApiWrapper;
   // runtime info, not readonly
   selfInfo: SelfInfo;
+  // 最近一次收到消息的时间。用来判断 status=20 到底是真的掉线，
+  // 还是只是客户端状态展示变化（隐身/后台）——后者下消息仍在正常涌入。
+  lastRecvAt: number = 0;
+  // status=20 的宽限期定时器
+  private selfOfflineTimer: ReturnType<typeof setTimeout> | null = null;
   util: NodeQQNTWrapperUtil;
   configLoader: HulibotConfigLoader;
   /** 数据库 passphrase，由 OidbSvcTrpcTcp.0xcde_2 包获取 */
@@ -267,6 +275,7 @@ export class HulibotCore {
       this.event.emit('KickedOffLine', tips);
     };
     msgListener.onRecvMsg = (msgs) => {
+      this.lastRecvAt = Date.now();
       msgs.forEach(msg => this.context.logger.logMessage(msg, this.selfInfo));
     };
     msgListener.onAddSendMsg = (msg) => {
@@ -284,15 +293,26 @@ export class HulibotCore {
     };
     profileListener.onSelfStatusChanged = (Info: SelfStatusInfo) => {
       if (Info.status === 20) {
-        // 静默离线：服务端判定会话失效，但不会下发 KickedOffLine 通知。
-        // 仅在 在线 -> 离线 的跳变上广播一次，供上层复用下线恢复链路。
-        const wasOnline = this.selfInfo.online === true;
-        this.selfInfo.online = false;
-        this.context.logger.log('账号状态变更为离线');
-        if (wasOnline) {
-          this.event.emit('SelfOffline', '[SelfOffline] 账号状态变更为离线（未收到 KickedOffLine 通知）');
-        }
+        // status=20 不代表真的掉线：切到隐身、手机端改状态、后台休眠都可能推这个值，
+        // 实际消息仍在正常收发。先给一个宽限期，期间只要收到过消息就当作在线，
+        // 避免把可用的会话误判成离线并把 Worker 重启掉。
+        if (this.selfOfflineTimer) return;
+        const changedAt = Date.now();
+        this.selfOfflineTimer = setTimeout(() => {
+          this.selfOfflineTimer = null;
+          if (this.lastRecvAt > changedAt) return;
+          const wasOnline = this.selfInfo.online === true;
+          this.selfInfo.online = false;
+          this.context.logger.log('账号状态变更为离线');
+          if (wasOnline) {
+            this.event.emit('SelfOffline', '[SelfOffline] 账号状态变更为离线（未收到 KickedOffLine 通知）');
+          }
+        }, OFFLINE_GRACE_MS);
       } else {
+        if (this.selfOfflineTimer) {
+          clearTimeout(this.selfOfflineTimer);
+          this.selfOfflineTimer = null;
+        }
         this.selfInfo.online = true;
       }
     };

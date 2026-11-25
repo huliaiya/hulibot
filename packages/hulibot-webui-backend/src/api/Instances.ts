@@ -267,7 +267,7 @@ async function pickFreePort (start: number): Promise<number> {
  * 只有端口/令牌（webui.json、webui-runtime.json）、通行密钥（passkey.json）
  * 需要各自独立，其余配置全平台共用一套，改一处全部生效。
  */
-const PER_INSTANCE_FILES = new Set(['webui.json', 'webui-runtime.json', 'passkey.json']);
+const PER_INSTANCE_FILES = new Set(['webui.json', 'webui-runtime.json', 'passkey.json', 'login-roster.json']);
 const PER_UIN_RE = /^(hulibot|onebot11|hulibot_protocol)_\d+\.json$/;
 
 function linkSharedConfigs (mainConfigDir: string, targetConfigDir: string): void {

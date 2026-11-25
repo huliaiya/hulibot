@@ -1,6 +1,6 @@
 import { RequestHandler } from 'express';
 import https from 'https';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
@@ -263,6 +263,28 @@ export const setAutoLoginAccountHandler: RequestHandler = async (req, res) => {
   if (uin && !/^\d{5,12}$/.test(uin)) {
     return sendError(res, 'QQ 号格式不正确');
   }
+
+  // 检查这个号是否已绑到别的实例，避免两个实例绑同一个号互踢
+  if (uin) {
+    try {
+      const configDir = webUiPathWrapper.configPath;
+      const baseDir = resolve(configDir, '..');
+      for (const entry of readdirSync(baseDir)) {
+        if (!/^hulibot(-[a-z0-9][a-z0-9-]*)?$/.test(entry)) continue;
+        const otherCfgPath = resolve(baseDir, entry, 'config', 'webui.json');
+        if (!existsSync(otherCfgPath)) continue;
+        // 跳过自己
+        if (resolve(baseDir, entry) === resolve(configDir, '..')) continue;
+        try {
+          const otherCfg = JSON.parse(readFileSync(otherCfgPath, 'utf-8'));
+          if (String(otherCfg.autoLoginAccount || '') === uin) {
+            return sendError(res, `该 QQ 号已绑定到实例 ${entry}，请先在那个实例上解除绑定`);
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
   await WebUiConfig.UpdateAutoLoginAccount(uin);
   return sendSuccess(res, null);
 };
