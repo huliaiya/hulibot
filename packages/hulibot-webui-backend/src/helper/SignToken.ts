@@ -1,12 +1,41 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import store from 'hulibot-common/src/store';
 import type { WebUiCredentialJson, WebUiCredentialInnerJson } from '@/hulibot-webui-backend/src/types';
+
+// 签名密钥持久化到工作目录，避免重启后所有已保存的凭证失效
+function resolveSecretFile (): string {
+  const workdir = process.env['HULIBOT_WORKDIR'] || path.join(os.homedir(), '.hulibot');
+  return path.join(workdir, 'config', 'webui-secret.json');
+}
+
+function loadOrCreateSecret (): string {
+  const fromEnv = process.env['HULIBOT_WEBUI_JWT_SECRET_KEY'];
+  if (fromEnv) return fromEnv;
+  const file = resolveSecretFile();
+  try {
+    if (fs.existsSync(file)) {
+      const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      if (data && typeof data.secret === 'string' && data.secret.length >= 16) return data.secret;
+    }
+  } catch (_e) {}
+  const secret = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ secret }), { mode: 0o600 });
+  } catch (_e) {}
+  return secret;
+}
+
 export class AuthHelper {
-  private static readonly secretKey = process.env['HULIBOT_WEBUI_JWT_SECRET_KEY'] || Math.random().toString(36).slice(2);
-  private static readonly MAX_CREDENTIAL_VALID_SECONDS = 3600;
+  private static cachedSecret: string | null = null;
+  private static readonly MAX_CREDENTIAL_VALID_SECONDS = 30 * 24 * 3600;
 
   public static getSecretKey (): string {
-    return AuthHelper.secretKey;
+    if (!AuthHelper.cachedSecret) AuthHelper.cachedSecret = loadOrCreateSecret();
+    return AuthHelper.cachedSecret;
   }
 
   /**
@@ -21,7 +50,7 @@ export class AuthHelper {
       HashEncoded: hash,
     };
     const jsonString = JSON.stringify(innerJson);
-    const hmac = crypto.createHmac('sha256', AuthHelper.secretKey).update(jsonString, 'utf8').digest('hex');
+    const hmac = crypto.createHmac('sha256', AuthHelper.getSecretKey()).update(jsonString, 'utf8').digest('hex');
     return { Data: innerJson, Hmac: hmac };
   }
 
@@ -34,7 +63,7 @@ export class AuthHelper {
     try {
       const jsonString = JSON.stringify(credentialJson.Data);
       const calculatedHmac = crypto
-        .createHmac('sha256', AuthHelper.secretKey)
+        .createHmac('sha256', AuthHelper.getSecretKey())
         .update(jsonString, 'utf8')
         .digest('hex');
       return calculatedHmac === credentialJson.Hmac;
@@ -75,10 +104,10 @@ export class AuthHelper {
      */
   public static revokeCredential (credentialJson: WebUiCredentialJson): void {
     const jsonString = JSON.stringify(credentialJson.Data);
-    const hmac = crypto.createHmac('sha256', AuthHelper.secretKey).update(jsonString, 'utf8').digest('hex');
+    const hmac = crypto.createHmac('sha256', AuthHelper.getSecretKey()).update(jsonString, 'utf8').digest('hex');
 
-    // 将已注销的凭证添加到黑名单中，有效期1小时
-    store.set(`revoked:${hmac}`, true, 3600);
+    // 黑名单有效期与凭证有效期一致，避免注销后凭证复活
+    store.set(`revoked:${hmac}`, true, AuthHelper.MAX_CREDENTIAL_VALID_SECONDS);
   }
 
   /**
@@ -88,7 +117,7 @@ export class AuthHelper {
      */
   public static isCredentialRevoked (credentialJson: WebUiCredentialJson): boolean {
     const jsonString = JSON.stringify(credentialJson.Data);
-    const hmac = crypto.createHmac('sha256', AuthHelper.secretKey).update(jsonString, 'utf8').digest('hex');
+    const hmac = crypto.createHmac('sha256', AuthHelper.getSecretKey()).update(jsonString, 'utf8').digest('hex');
 
     return store.exists(`revoked:${hmac}`) > 0;
   }
