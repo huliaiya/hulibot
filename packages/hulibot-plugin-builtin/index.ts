@@ -205,6 +205,9 @@ const QZONE_BUILTIN_COMMENTS = [
 let qzoneLastRunAt = 0;
 let qzoneRunning = false;
 let qqSignLastDate = '';
+let qzonePostLastAt = 0;
+let qzonePostLastDate = '';
+let qzonePostRunning = false;
 let qqSignRunning = false;
 
 function bknHash (key) {
@@ -812,6 +815,82 @@ function startQqSignLoop (ctx) {
   }, 60000);
 }
 
+// ==================== QQ 空间自动发说说 ====================
+// 走 Qzone 网页的发布接口，尾巴由服务端决定；via 为实验字段，不保证生效
+const QZONE_PUBLISH_URL = 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_publish_v6';
+
+async function qzonePublishOnce (ctx) {
+  const text = String(currentConfig.qzonePostText || '').trim();
+  if (!text) throw new Error('说说内容为空，先在配置里填写');
+  const auth = await qzoneAuth(ctx);
+  const params = {
+    syn_tweet_verson: '1',
+    paramstr: '1',
+    who: '1',
+    con: text,
+    feedversion: '1',
+    ver: '1',
+    ugc_right: '1',
+    to_sign: '0',
+    hostuin: String(auth.uin),
+    code_version: '1',
+    format: 'json',
+    qzreferrer: 'https://user.qzone.qq.com/' + auth.uin,
+    plat: 'qzone',
+    source: 'ic'
+  };
+  const via = String(currentConfig.qzonePostVia || '').trim();
+  if (via) params.via = via;
+  const text2 = await fetch(QZONE_PUBLISH_URL + '?g_tk=' + auth.gtk, {
+    method: 'POST',
+    headers: {
+      Cookie: auth.cookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Referer: 'https://user.qzone.qq.com/' + auth.uin
+    },
+    body: new URLSearchParams(params).toString(),
+    signal: AbortSignal.timeout(20000)
+  }).then((r) => r.text());
+  let json = null;
+  try {
+    json = JSON.parse(text2);
+  } catch (e) {
+    throw new Error('说说响应非 JSON: ' + text2.slice(0, 120));
+  }
+  const code = Number(json && json.code);
+  if (code !== 0) throw new Error('发说说失败 code=' + code + ' ' + (json.message || ''));
+  const data = (json && json.data) || {};
+  ctx.logger.info('[说说] 已发布 tid=' + (data.tid || data.feedid || '?') + (data.feedskey ? '' : ''));
+  return data;
+}
+
+function startQzonePostLoop (ctx) {
+  setInterval(() => {
+    if (currentConfig.qzonePostEnabled !== true) return;
+    if (qzonePostRunning) return;
+    const mode = String(currentConfig.qzonePostMode || 'interval');
+    if (mode === 'daily') {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(currentConfig.qzonePostTime || '00:00').trim());
+      const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 0;
+      const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+      const at = new Date();
+      at.setHours(hour, minute, 0, 0);
+      if (Date.now() < at.getTime()) return;
+      const key = qqSignDayKey();
+      if (qzonePostLastDate === key) return;
+      qzonePostLastDate = key;
+    } else {
+      const intervalMin = Math.max(1, Number(currentConfig.qzonePostIntervalMin) || 10);
+      if (Date.now() - qzonePostLastAt < intervalMin * 60000) return;
+      qzonePostLastAt = Date.now();
+    }
+    qzonePostRunning = true;
+    qzonePublishOnce(ctx)
+      .catch((e) => ctx.logger.warn('[说说] 发布失败: ' + ((e && e.message) || e)))
+      .finally(() => { qzonePostRunning = false; });
+  }, 60000);
+}
+
 // 日志上限 2MB，超过就只保留最后 256KB，避免长期运行把磁盘写满
 function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
   try {
@@ -1230,6 +1309,7 @@ function installRedPacketProbe(ctx) {
   // QQ 空间秒赞心跳
   startQzoneLikeLoop(ctx);
   startQqSignLoop(ctx);
+  startQzonePostLoop(ctx);
 
   // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
   try {
@@ -1292,7 +1372,14 @@ let currentConfig = {
   qzoneCommentImageUrls: "",
   // QQ 每日打卡
   qqSignAutoEnabled: false,
-  qqSignAutoTime: "00:00"
+  qqSignAutoTime: "00:00",
+  // QQ 空间自动发说说
+  qzonePostEnabled: false,
+  qzonePostMode: "interval",
+  qzonePostIntervalMin: 10,
+  qzonePostTime: "00:00",
+  qzonePostText: "",
+  qzonePostVia: ""
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -1342,7 +1429,17 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 每日打卡</h3><p>调用 ti.qq.com 的 H5 打卡接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到下面设置的时间自动打卡一次"),
-    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点")
+    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
+    ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
+    ctx.HulibotConfig.select("qzonePostMode", "发布模式", "interval", [
+      { label: "按间隔", value: "interval" },
+      { label: "每天定时", value: "daily" }
+    ], "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
+    ctx.HulibotConfig.number("qzonePostIntervalMin", "间隔（分钟）", 10, "按间隔模式下生效"),
+    ctx.HulibotConfig.text("qzonePostTime", "每天时间", "00:00", "每天定时模式下生效，HH:mm"),
+    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容"),
+    ctx.HulibotConfig.text("qzonePostVia", "尾巴参数（实验）", "", "部分场景可自定义来源，留空默认；不保证生效")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -1433,6 +1530,40 @@ Path: ${ctx.pluginPath}`
       }
     });
   });
+  ctx.router.getNoAuth("/qzone/myfeeds", async (_req, res) => {
+    try {
+      const auth = await qzoneAuth(ctx);
+      const data = await qzoneRpc(auth, 'trpc.qzone.feeds_reader.FeedsReader', 'GetFriendFeeds', '0x97e5', '0', { refresh_id: auth.uin + '_' + Date.now() });
+      const feeds = Array.isArray(data.feeds) ? data.feeds : [];
+      const out = [];
+      for (const entry of feeds) {
+        const f = entry && entry.feed;
+        if (!f) continue;
+        const u = (f.cell_user_info && f.cell_user_info.user) || {};
+        if (String(u.uin) !== String(auth.uin)) continue;
+        const c = f.cell_common || {};
+        out.push({
+          tid: c.cur_like_key || '',
+          time: Number(c.time) || 0,
+          summary: String(c.summary || c.content || '').slice(0, 80),
+          keys: Object.keys(c).slice(0, 12)
+        });
+      }
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/qzone/post/run", async (_req, res) => {
+    try {
+      const data = await qzonePublishOnce(ctx);
+      res.json({ code: 0, data });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
     try {
       const r = await qqSignTick(ctx, { force: true });

@@ -46,6 +46,8 @@ const MorePage = () => {
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
   const [signResult, setSignResult] = useState('');
+  const [postRunning, setPostRunning] = useState(false);
+  const [postResult, setPostResult] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [config, setConfig] = useState<MoreConfig | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -130,6 +132,22 @@ const MorePage = () => {
       toast.error('执行失败: ' + (e as Error).message);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const runPost = async () => {
+    try {
+      setPostRunning(true);
+      setPostResult('');
+      const resp = await fetch(`${RUN_BASE}/qzone/post/run`, { method: 'GET' });
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '发布失败');
+      setPostResult('已发布');
+      toast.success('已发布一条说说');
+    } catch (e) {
+      toast.error('发布失败: ' + (e as Error).message);
+    } finally {
+      setPostRunning(false);
     }
   };
 
@@ -340,6 +358,92 @@ const MorePage = () => {
           )}
           {images.length === 0 && (
             <p className='text-xs text-default-400'>还没有上传图片，评论将只有文字。</p>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 空间自动发说说</h3>
+          <p className='text-sm text-default-500'>
+            按间隔或每天固定时间发一条说说，开关与模式修改后立即保存。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用自动发说说'
+            description='开启后按下方模式发布'
+            value={config.qzonePostEnabled === true}
+            onValueChange={(v) => patchAndSave({ qzonePostEnabled: v })}
+          />
+
+          <Select
+            label='发布模式'
+            selectedKeys={[String(config.qzonePostMode ?? 'interval')]}
+            onSelectionChange={(keys) => {
+              const v = Array.from(keys)[0];
+              if (v) patchAndSave({ qzonePostMode: String(v) });
+            }}
+            description='按间隔：每 N 分钟发一次；每天定时：到点发一次'
+          >
+            <SelectItem key='interval'>按间隔</SelectItem>
+            <SelectItem key='daily'>每天定时</SelectItem>
+          </Select>
+
+          {(config.qzonePostMode ?? 'interval') === 'interval'
+            ? (
+              <Input
+                type='number'
+                label='间隔（分钟）'
+                value={String(config.qzonePostIntervalMin ?? 10)}
+                onValueChange={(v) => update('qzonePostIntervalMin', Number(v) || 10)}
+                onBlur={() => patchAndSave({ qzonePostIntervalMin: Number(config.qzonePostIntervalMin ?? 10) || 10 })}
+                description='最小 1 分钟，修改后失焦保存'
+              />
+            )
+            : (
+              <Input
+                label='每天时间'
+                placeholder='HH:mm'
+                value={String(config.qzonePostTime ?? '00:00')}
+                onValueChange={(v) => update('qzonePostTime', v)}
+                onBlur={() => patchAndSave({ qzonePostTime: String(config.qzonePostTime ?? '00:00') })}
+                description='24 小时制，00:00 表示每天凌晨零点，修改后失焦保存'
+              />
+            )}
+
+          <Textarea
+            label='说说内容'
+            placeholder='要发布的内容'
+            value={String(config.qzonePostText ?? '')}
+            onValueChange={(v) => update('qzonePostText', v)}
+            onBlur={() => patchAndSave({ qzonePostText: String(config.qzonePostText ?? '') })}
+            description='内容留空时不会发布，修改后失焦保存'
+            minRows={3}
+          />
+
+          <Input
+            label='尾巴参数（实验）'
+            placeholder='留空使用默认'
+            value={String(config.qzonePostVia ?? '')}
+            onValueChange={(v) => update('qzonePostVia', v)}
+            onBlur={() => patchAndSave({ qzonePostVia: String(config.qzonePostVia ?? '') })}
+            description='仅影响通过本插件发布的说说，能不能在尾巴上显示取决于服务端'
+          />
+
+          <Button
+            radius='full'
+            size='sm'
+            color='primary'
+            variant='flat'
+            isLoading={postRunning}
+            onPress={runPost}
+          >
+            立即发一条
+          </Button>
+
+          {postResult && (
+            <p className='text-xs text-default-500'>{postResult}</p>
           )}
         </CardBody>
       </Card>
