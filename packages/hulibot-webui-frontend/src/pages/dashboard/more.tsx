@@ -254,12 +254,14 @@ const MorePage = () => {
           )}
 
           {(config.qzoneCommentMode ?? 'text') === 'text' && (
-            <Input
+            <Textarea
               label='评论内容'
+              placeholder={'每行一条，例如：\n赞一个\n说得好\n路过捧场'}
               value={String(config.qzoneCommentText ?? '')}
               onValueChange={(v) => update('qzoneCommentText', v)}
               onBlur={() => patchAndSave({ qzoneCommentText: String(config.qzoneCommentText ?? '') })}
-              description='自动评论时使用的文本，留空则不会评论；失焦保存'
+              description='一行一条，每次随机选一条；留空则不会评论；失焦保存'
+              minRows={3}
             />
           )}
         </CardBody>
@@ -401,11 +403,11 @@ const MorePage = () => {
 
           <Textarea
             label='说说内容'
-            placeholder='要发布的内容'
+            placeholder={'每行一条，例如：\n今天天气不错\n在忙，晚点回'}
             value={String(config.qzonePostText ?? '')}
             onValueChange={(v) => update('qzonePostText', v)}
             onBlur={() => patchAndSave({ qzonePostText: String(config.qzonePostText ?? '') })}
-            description='内容留空时只发图片；修改后失焦保存'
+            description='一行一条，每次随机选一条发布；留空则只发图片；失焦保存'
             minRows={3}
           />
 

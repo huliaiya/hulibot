@@ -358,7 +358,13 @@ async function resolveCommentText () {
       return null;
     }
   }
-  return String(currentConfig.qzoneCommentText || '').trim() || null;
+  // 固定文本也支持一行一条，评论时随机取一条
+  const lines = String(currentConfig.qzoneCommentText || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  return lines[Math.floor(Math.random() * lines.length)];
 }
 
 // ==================== Qzone 评论与图片 ====================
@@ -911,7 +917,12 @@ async function qzoneDeleteMood (ctx, tid) {
 }
 
 async function qzonePublishOnce (ctx) {
-  const text = String(currentConfig.qzonePostText || '').trim();
+  // 说说内容支持一行一条，每次随机取一条
+  const lines = String(currentConfig.qzonePostText || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const text = lines.length ? lines[Math.floor(Math.random() * lines.length)] : '';
   const imageUrls = String(currentConfig.qzonePostImages || '')
     .split(/\r?\n/)
     .map((s) => s.trim())
@@ -974,7 +985,7 @@ async function qzonePublishOnce (ctx) {
   if (code !== 0) throw new Error('发说说失败 code=' + code + ' ' + (json.message || ''));
   const data = (json && json.data) || {};
   const tid = String(data.tid || json.tid || json.t1_tid || '');
-  ctx.logger.info('[说说] 已发布 tid=' + (tid || '?') + (richval ? ' 带图' : ''));
+  ctx.logger.info('[说说] 已发布 tid=' + (tid || '?') + (richval ? ' 带图' : '') + ' 内容=' + text.slice(0, 40));
 
   if (currentConfig.qzonePostDeleteAfter === true && tid) {
     const list = loadPostPending(ctx);
@@ -1018,7 +1029,9 @@ function startPostCleanupLoop (ctx) {
 function startQzonePostLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qzonePostEnabled !== true) return;
-    if (!String(currentConfig.qzonePostText || '').trim() && !String(currentConfig.qzonePostImages || '').trim()) return;
+    const hasText = String(currentConfig.qzonePostText || '').trim().length > 0;
+    const hasImages = String(currentConfig.qzonePostImages || '').trim().length > 0;
+    if (!hasText && !hasImages) return;
     if (qzonePostRunning) return;
     const mode = String(currentConfig.qzonePostMode || 'interval');
     if (mode === 'daily') {
