@@ -615,8 +615,8 @@ const MorePage = () => {
                     {levelInfo.tasks.map((t) => (
                       <div key={t.title} className='flex items-center justify-between gap-2 text-xs'>
                         <span className='min-w-0 truncate text-default-600'>{t.title}</span>
-                        <span className={t.status === 1 ? 'shrink-0 text-success-600' : 'shrink-0 text-default-400'}>
-                          {t.status === 1 ? '已完成' : t.status === 2 ? '待领取' : '未完成'}
+                        <span className={t.status === 1 || t.status === 3 ? 'shrink-0 text-success-600' : t.status === 2 ? 'shrink-0 text-warning-600' : 'shrink-0 text-default-400'}>
+                          {t.status === 1 ? '已完成' : t.status === 2 ? '待领取' : t.status === 3 ? '已领取' : t.status === 0 ? '未完成' : '状态' + t.status}
                         </span>
                       </div>
                     ))}

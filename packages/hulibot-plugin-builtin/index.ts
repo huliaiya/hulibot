@@ -2007,7 +2007,13 @@ Path: ${ctx.pluginPath}`
         await sleep(1200);
       }
       ctx.logger.info('[等级] 已拉取好友动态流 ' + feedPages + ' 页');
-      res.json({ code: 0, data: { count: visited.length, feedPages, visited } });
+      let claim = null;
+      try {
+        claim = await claimLevelRewards(ctx);
+      } catch (e) {
+        ctx.logger.warn('[等级] 浏览后领取失败: ' + ((e && e.message) || e));
+      }
+      res.json({ code: 0, data: { count: visited.length, feedPages, visited, claim } });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
