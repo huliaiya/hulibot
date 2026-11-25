@@ -839,8 +839,6 @@ async function qzonePublishOnce (ctx) {
     plat: 'qzone',
     source: 'ic'
   };
-  const via = String(currentConfig.qzonePostVia || '').trim();
-  if (via) params.via = via;
   const text2 = await fetch(QZONE_PUBLISH_URL + '?g_tk=' + auth.gtk, {
     method: 'POST',
     headers: {
@@ -867,6 +865,7 @@ async function qzonePublishOnce (ctx) {
 function startQzonePostLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qzonePostEnabled !== true) return;
+    if (!String(currentConfig.qzonePostText || '').trim()) return;
     if (qzonePostRunning) return;
     const mode = String(currentConfig.qzonePostMode || 'interval');
     if (mode === 'daily') {
@@ -1378,8 +1377,7 @@ let currentConfig = {
   qzonePostMode: "interval",
   qzonePostIntervalMin: 10,
   qzonePostTime: "00:00",
-  qzonePostText: "",
-  qzonePostVia: ""
+  qzonePostText: ""
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -1438,8 +1436,7 @@ const plugin_init = async (ctx) => {
     ], "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
     ctx.HulibotConfig.number("qzonePostIntervalMin", "间隔（分钟）", 10, "按间隔模式下生效"),
     ctx.HulibotConfig.text("qzonePostTime", "每天时间", "00:00", "每天定时模式下生效，HH:mm"),
-    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容"),
-    ctx.HulibotConfig.text("qzonePostVia", "尾巴参数（实验）", "", "部分场景可自定义来源，留空默认；不保证生效")
+    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -1530,31 +1527,6 @@ Path: ${ctx.pluginPath}`
       }
     });
   });
-  ctx.router.getNoAuth("/qzone/myfeeds", async (_req, res) => {
-    try {
-      const auth = await qzoneAuth(ctx);
-      const data = await qzoneRpc(auth, 'trpc.qzone.feeds_reader.FeedsReader', 'GetFriendFeeds', '0x97e5', '0', { refresh_id: auth.uin + '_' + Date.now() });
-      const feeds = Array.isArray(data.feeds) ? data.feeds : [];
-      const out = [];
-      for (const entry of feeds) {
-        const f = entry && entry.feed;
-        if (!f) continue;
-        const u = (f.cell_user_info && f.cell_user_info.user) || {};
-        if (String(u.uin) !== String(auth.uin)) continue;
-        const c = f.cell_common || {};
-        out.push({
-          tid: c.cur_like_key || '',
-          time: Number(c.time) || 0,
-          summary: String(c.summary || c.content || '').slice(0, 80),
-          keys: Object.keys(c).slice(0, 12)
-        });
-      }
-      res.json({ code: 0, data: out });
-    } catch (e) {
-      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
-    }
-  });
-
   ctx.router.getNoAuth("/qzone/post/run", async (_req, res) => {
     try {
       const data = await qzonePublishOnce(ctx);

@@ -422,15 +422,6 @@ const MorePage = () => {
             minRows={3}
           />
 
-          <Input
-            label='尾巴参数（实验）'
-            placeholder='留空使用默认'
-            value={String(config.qzonePostVia ?? '')}
-            onValueChange={(v) => update('qzonePostVia', v)}
-            onBlur={() => patchAndSave({ qzonePostVia: String(config.qzonePostVia ?? '') })}
-            description='仅影响通过本插件发布的说说，能不能在尾巴上显示取决于服务端'
-          />
-
           <Button
             radius='full'
             size='sm'
