@@ -2,7 +2,7 @@ import { Button } from '@heroui/button';
 import { Card, CardBody, CardHeader } from '@heroui/card';
 import { Input, Textarea } from '@heroui/input';
 import { Select, SelectItem } from '@heroui/select';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 
 import PageLoading from '@/components/page_loading';
@@ -46,6 +46,7 @@ const MorePage = () => {
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
   const [signResult, setSignResult] = useState('');
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [config, setConfig] = useState<MoreConfig | null>(null);
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
@@ -269,11 +270,12 @@ const MorePage = () => {
         </CardHeader>
         <CardBody className='flex flex-col gap-3'>
           <input
+            ref={fileRef}
             type='file'
             accept='image/*'
             multiple
             aria-label='选择评论图片'
-            className='text-xs text-default-500 file:mr-2 file:rounded-full file:border-0 file:bg-primary-100 file:px-3 file:py-1.5 file:text-primary-700'
+            className='hidden'
             onChange={async (e) => {
               const files = Array.from(e.target.files || []);
               if (!files.length) return;
@@ -305,6 +307,16 @@ const MorePage = () => {
               e.target.value = '';
             }}
           />
+          <Button
+            radius='full'
+            size='sm'
+            color='primary'
+            variant='flat'
+            className='self-start'
+            onPress={() => fileRef.current?.click()}
+          >
+            选择图片并上传
+          </Button>
           {images.length > 0 && (
             <div className='flex flex-wrap gap-2'>
               {images.map((name) => (
