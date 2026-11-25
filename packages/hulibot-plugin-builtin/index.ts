@@ -819,6 +819,60 @@ function writeRunMark (ctx, name, mark) {
   } catch (e) {}
 }
 
+// 浏览好友说说：访问说说页 + 拉取动态流，用于等级加速的「浏览十条」任务
+async function browseFriendFeeds (ctx, limit = 10) {
+  const auth = await qzoneAuth(ctx);
+  const data = await qzoneRpc(
+    auth,
+    'trpc.qzone.feeds_reader.FeedsReader',
+    'GetFriendFeeds',
+    '0x97e5',
+    '0',
+    { refresh_id: auth.uin + '_' + Date.now() }
+  );
+  const feeds = Array.isArray(data.feeds) ? data.feeds : [];
+  const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+  const visited = [];
+  const seen = new Set();
+  for (const entry of feeds) {
+    if (visited.length >= limit) break;
+    const f = entry && entry.feed;
+    if (!f) continue;
+    const u = (f.cell_user_info && f.cell_user_info.user) || {};
+    const authorUin = String(u.uin || '');
+    if (!authorUin || authorUin === auth.uin) continue;
+    const tid = feedTidOf(f);
+    if (!tid) continue;
+    const key = authorUin + ':' + tid;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      await fetch('https://user.qzone.qq.com/' + authorUin + '/mood/' + tid, {
+        headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
+        signal: AbortSignal.timeout(12000)
+      });
+      visited.push({ authorUin, tid });
+    } catch (e) {}
+    await sleep(1200);
+  }
+  let feedPages = 0;
+  for (let p = 1; p <= 3; p++) {
+    try {
+      const url = 'https://user.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/feeds3_html_more'
+        + '?uin=' + auth.uin + '&scope=0&view=1&filter=0&flag=1&applist=all&pagenum=' + p
+        + '&isappinstalled=0&ic1=0&inCharset=utf-8&outCharset=utf-8&format=json&g_tk=' + auth.gtk;
+      await fetch(url, {
+        headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
+        signal: AbortSignal.timeout(12000)
+      }).then((r) => r.text());
+      feedPages++;
+    } catch (e) {}
+    await sleep(1200);
+  }
+  ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说，动态流 ' + feedPages + ' 页');
+  return { count: visited.length, feedPages, visited };
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
@@ -828,7 +882,16 @@ function startQqSignLoop (ctx) {
     if (String(readRunMark(ctx, 'qqsign-last.json').date || '') === today) return;
     qqSignRunning = true;
     qqSignTick(ctx)
-      .then(() => writeRunMark(ctx, 'qqsign-last.json', { date: today }))
+      .then(async () => {
+        writeRunMark(ctx, 'qqsign-last.json', { date: today });
+        if (currentConfig.qqSignBrowseEnabled === true) {
+          try {
+            await browseFriendFeeds(ctx, 10);
+          } catch (e) {
+            ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
+          }
+        }
+      })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
       .finally(() => { qqSignRunning = false; });
   }, 60000);
@@ -1557,6 +1620,7 @@ let currentConfig = {
   // QQ 每日打卡
   qqSignAutoEnabled: false,
   qqSignAutoTime: "00:00",
+  qqSignBrowseEnabled: false,
   levelCmdEnabled: false,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
@@ -1617,6 +1681,7 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
+    ctx.HulibotConfig.boolean("qqSignBrowseEnabled", "每天浏览十条好友说说", false, "开启后每日任务执行完会访问 10 条好友说说，尝试完成「浏览十条」加速任务"),
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
@@ -1777,6 +1842,67 @@ Path: ${ctx.pluginPath}`
           }))
         }
       });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 浏览好友说说：拉动态列表，逐个访问说说页（用于等级加速的「浏览十条」任务）
+  ctx.router.getNoAuth("/qqsign/browse", async (req, res) => {
+    try {
+      const limit = Math.min(20, Math.max(1, Number(req.query.count) || 10));
+      const auth = await qzoneAuth(ctx);
+      const data = await qzoneRpc(
+        auth,
+        'trpc.qzone.feeds_reader.FeedsReader',
+        'GetFriendFeeds',
+        '0x97e5',
+        '0',
+        { refresh_id: auth.uin + '_' + Date.now() }
+      );
+      const feeds = Array.isArray(data.feeds) ? data.feeds : [];
+      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+      const visited = [];
+      const seen = new Set();
+      for (const entry of feeds) {
+        if (visited.length >= limit) break;
+        const f = entry && entry.feed;
+        if (!f) continue;
+        const u = (f.cell_user_info && f.cell_user_info.user) || {};
+        const authorUin = String(u.uin || '');
+        if (!authorUin || authorUin === auth.uin) continue;
+        const tid = feedTidOf(f);
+        if (!tid) continue;
+        const key = authorUin + ':' + tid;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        try {
+          await fetch('https://user.qzone.qq.com/' + authorUin + '/mood/' + tid, {
+            headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
+            signal: AbortSignal.timeout(12000)
+          });
+          visited.push({ authorUin, tid });
+        } catch (e) {}
+        await sleep(1200);
+      }
+      ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说');
+      // 额外拉取好友动态流（网页端进空间时实际请求的接口）
+      let feedPages = 0;
+      for (let p = 1; p <= 3; p++) {
+        try {
+          const url = 'https://user.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/feeds3_html_more'
+            + '?uin=' + auth.uin + '&scope=0&view=1&filter=0&flag=1&applist=all&pagenum=' + p
+            + '&isappinstalled=0&ic1=0&inCharset=utf-8&outCharset=utf-8&format=json&g_tk=' + auth.gtk;
+          await fetch(url, {
+            headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
+            signal: AbortSignal.timeout(12000)
+          }).then((r) => r.text());
+          feedPages++;
+        } catch (e) {}
+        await sleep(1200);
+      }
+      ctx.logger.info('[等级] 已拉取好友动态流 ' + feedPages + ' 页');
+      res.json({ code: 0, data: { count: visited.length, feedPages, visited } });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
