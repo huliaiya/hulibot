@@ -1722,6 +1722,206 @@ Path: ${ctx.pluginPath}`
     }
   });
 
+  // 诊断：查看指定域名的 cookie 键与长度（不回显值）
+  ctx.router.getNoAuth("/cookie-probe", async (req, res) => {
+    try {
+      const domains = String(req.query.domain || 'qzone.qq.com').split(',');
+      const out = {};
+      for (const d of domains) {
+        const dm = d.trim();
+        if (!dm) continue;
+        try {
+          const cookies = await ctx.core.apis.UserApi.getCookies(dm);
+          const lens = {};
+          for (const [k, v] of Object.entries(cookies || {})) lens[k] = String(v || '').length;
+          out[dm] = { keys: Object.keys(cookies || {}), lens };
+        } catch (e) {
+          out[dm] = { error: String((e && e.message) || e) };
+        }
+      }
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 诊断：用当前账号 cookie 调 QQ 音乐接口，看是否被认
+  ctx.router.getNoAuth("/probe-music", async (_req, res) => {
+    try {
+      const cookies = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+      const uin = String(cookies.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+      const cookie = Object.entries(cookies).map(([k, v]) => k + '=' + v).join('; ');
+      const body = {
+        comm: { ct: '19', cv: '1859', uin },
+        req: { module: 'music.recommend.RecommendFeed', method: 'get_recommend_feed', param: {} }
+      };
+      const text = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          'Content-Type': 'application/json',
+          Referer: 'https://y.qq.com/',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36'
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000)
+      }).then((r) => r.text());
+      const listenBody = {
+        comm: { ct: '19', cv: '1859', uin },
+        req: { module: 'music.recommend.RecommendFeed', method: 'listen_song', param: { songId: 0, playTime: 3600 } }
+      };
+      const listenText = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          'Content-Type': 'application/json',
+          Referer: 'https://y.qq.com/',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36'
+        },
+        body: JSON.stringify(listenBody),
+        signal: AbortSignal.timeout(15000)
+      }).then((r) => r.text());
+      res.json({ code: 0, data: { uin, feedHead: text.slice(0, 160), listenHead: listenText.slice(0, 300) } });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 诊断：按照 hffgg567/qq-auto 的做法逐项试跑等级加速任务
+  ctx.router.getNoAuth("/probe-qqauto", async (_req, res) => {
+    const out = {};
+    try {
+      const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+      let ti = {};
+      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+      const uin = String(zone.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+      const pskey = String(ti.p_skey || zone.p_skey || '');
+      const gtk = bknHash(pskey || String(zone.skey || ''));
+      const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
+      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+      out.uin = uin;
+      out.hasPskey = !!pskey;
+
+      // 1) 等级信息
+      try {
+        const t = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
+          headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
+          signal: AbortSignal.timeout(15000)
+        }).then((r) => r.text());
+        const m = t.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
+        if (!m) {
+          out.level = { found: false, len: t.length, head: t.slice(0, 100) };
+        } else {
+          try {
+            const d = JSON.parse(m[1]);
+            const lp = (d.levelInfo || {}).levelProgress || {};
+            const oi = (d.levelInfo || {}).oriInfo || {};
+            out.level = {
+              nick: (d.qqLevelInfo || {}).sNickName,
+              level: oi.oriLevel,
+              rank: oi.oriRank,
+              days: lp.curLevelDays,
+              totalDays: lp.curLevelTotalDays,
+              tasks: (d.taskList || []).map((x) => ({ t: x.title, s: x.status, d: x.finishedAccelerateDays })).slice(0, 15)
+            };
+          } catch (e) { out.level = { parseError: String((e && e.message) || e) }; }
+        }
+      } catch (e) { out.level = { error: String((e && e.message) || e) }; }
+
+      // 2) 在线加速上报
+      try {
+        const r1 = await fetch('https://proxy.vac.qq.com/cgi-bin/srfentry.fcgi?g_tk=' + gtk + '&uin=' + uin + '&ua=MQQBrowser', {
+          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
+        });
+        const t1 = await r1.text();
+        out.online = { srfentry: { http: r1.status, head: t1.slice(0, 160) } };
+        const r2 = await fetch('https://ti.qq.com/qqlevel/reportOnlineTime?g_tk=' + gtk + '&uin=' + uin, {
+          method: 'POST', headers: { Cookie: cookieStr, 'User-Agent': ua, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ onlineTime: 120 }), signal: AbortSignal.timeout(15000)
+        });
+        out.online.report = { http: r2.status, head: (await r2.text()).slice(0, 160) };
+      } catch (e) { out.online = { error: String((e && e.message) || e) }; }
+
+      // 3) QQ 音乐听歌上报
+      try {
+        const r = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          method: 'POST', headers: { Cookie: cookieStr, 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', 'User-Agent': ua },
+          body: JSON.stringify({ comm: { ct: '19', cv: '1859', uin }, req: { module: 'music.recommend.RecommendFeed', method: 'listen_song', param: { songId: 0, playTime: 3600 } } }),
+          signal: AbortSignal.timeout(15000)
+        });
+        out.music = { http: r.status, head: (await r.text()).slice(0, 200) };
+      } catch (e) { out.music = { error: String((e && e.message) || e) }; }
+
+      // 4) 手游加速
+      try {
+        const r = await fetch('https://game.qq.com/comm-htdocs/mrqz/mrqz_gameLogin.shtml?g_tk=' + gtk + '&uin=' + uin, {
+          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
+        });
+        out.game = { http: r.status, type: r.headers.get('content-type'), head: (await r.text()).slice(0, 120) };
+      } catch (e) { out.game = { error: String((e && e.message) || e) }; }
+
+      // 5) 会员签到
+      try {
+        const r = await fetch('https://proxy.vac.qq.com/cgi-bin/srfentry.fcgi?g_tk=' + gtk + '&uin=' + uin + '&cmd=sign&acttype=2', {
+          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
+        });
+        out.vip = { http: r.status, head: (await r.text()).slice(0, 200) };
+      } catch (e) { out.vip = { error: String((e && e.message) || e) }; }
+
+      // 6) 空间签到
+      try {
+        const r = await fetch('https://mobile.qzone.qq.com/fcgi-bin/fcg_addsign?g_tk=' + gtk + '&uin=' + uin + '&sign_type=1', {
+          headers: { Cookie: cookieStr, 'User-Agent': ua, Referer: 'https://mobile.qzone.qq.com/' }, signal: AbortSignal.timeout(15000)
+        });
+        out.qzoneSign = { http: r.status, head: (await r.text()).slice(0, 200) };
+      } catch (e) { out.qzoneSign = { error: String((e && e.message) || e) }; }
+
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e), data: out });
+    }
+  });
+
+  // 等级信息：解析 ti.qq.com 页面里的 __INITIAL_STATE__
+  ctx.router.getNoAuth("/qqsign/level", async (_req, res) => {
+    try {
+      const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+      let ti = {};
+      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+      const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
+      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+      const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
+        headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
+        signal: AbortSignal.timeout(15000)
+      }).then((r) => r.text());
+      const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
+      if (!m) {
+        res.json({ code: -1, message: '未解析到等级数据' });
+        return;
+      }
+      const d = JSON.parse(m[1]);
+      const lp = (d.levelInfo || {}).levelProgress || {};
+      const oi = (d.levelInfo || {}).oriInfo || {};
+      res.json({
+        code: 0,
+        data: {
+          nick: (d.qqLevelInfo || {}).sNickName || '',
+          level: Number(oi.oriLevel) || 0,
+          rank: Number(oi.oriRank) || 0,
+          days: Number(lp.curLevelDays) || 0,
+          totalDays: Number(lp.curLevelTotalDays) || 0,
+          tasks: (d.taskList || []).map((x) => ({
+            title: String(x.title || ''),
+            status: Number(x.status) || 0,
+            days: Number(x.finishedAccelerateDays) || 0
+          }))
+        }
+      });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/health", (_req, res) => {
     res.json({
       code: 0,

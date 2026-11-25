@@ -53,6 +53,8 @@ const MorePage = () => {
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
   const [images, setImages] = useState<string[]>([]);
+  const [levelInfo, setLevelInfo] = useState<{ level?: number; rank?: number; days?: number; totalDays?: number; nick?: string; tasks?: { title: string; status: number; days: number }[] } | null>(null);
+  const [levelLoading, setLevelLoading] = useState(false);
 
   const loadConfig = async () => {
     try {
@@ -134,8 +136,7 @@ const MorePage = () => {
     }
   };
 
-  const runSign = async () => {
-    try {
+  const runSign = async () => {    try {
       setSignRunning(true);
       setSignResult('');
       const resp = await fetch(`${RUN_BASE}/qqsign/run`, { method: 'GET' });
@@ -551,6 +552,52 @@ const MorePage = () => {
 
       {view === 'sign' && (
         <>
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>当前等级</h3>
+          <p className='text-sm text-default-500'>
+            数据来自 ti.qq.com，每次进入本页刷新一次。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-3'>
+          {levelInfo
+            ? (
+              <>
+                <div className='grid grid-cols-2 gap-2 text-sm text-default-700'>
+                  <span>等级：LV{levelInfo.level ?? '-'}</span>
+                  <span>好友排名：第 {levelInfo.rank ?? '-'} 名</span>
+                  <span className='col-span-2'>加速天数：{levelInfo.days ?? 0}/{levelInfo.totalDays ?? 0}</span>
+                </div>
+                {levelInfo.tasks && levelInfo.tasks.length > 0 && (
+                  <div className='flex flex-col gap-1'>
+                    {levelInfo.tasks.map((t) => (
+                      <div key={t.title} className='flex items-center justify-between gap-2 text-xs'>
+                        <span className='min-w-0 truncate text-default-600'>{t.title}</span>
+                        <span className={t.status === 1 ? 'shrink-0 text-success-600' : 'shrink-0 text-default-400'}>
+                          {t.status === 1 ? '已完成' : t.status === 2 ? '进行中' : '未完成'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )
+            : (
+              <p className='text-sm text-default-500'>暂无数据，点下方刷新试试。</p>
+            )}
+          <Button
+            radius='full'
+            size='sm'
+            variant='flat'
+            className='self-start'
+            isLoading={levelLoading}
+            onPress={fetchLevel}
+          >
+            刷新等级
+          </Button>
+        </CardBody>
+      </Card>
+
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>QQ 等级加速</h3>
