@@ -1539,6 +1539,7 @@ let currentConfig = {
   // QQ 每日打卡
   qqSignAutoEnabled: false,
   qqSignAutoTime: "00:00",
+  levelCmdEnabled: false,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
   qzonePostMode: "interval",
@@ -1598,6 +1599,7 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
+    ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
     ctx.HulibotConfig.select("qzonePostMode", "发布模式", "interval", [
@@ -1719,166 +1721,6 @@ Path: ${ctx.pluginPath}`
       res.json({ code: 0, data: r });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
-    }
-  });
-
-  // 诊断：查看指定域名的 cookie 键与长度（不回显值）
-  ctx.router.getNoAuth("/cookie-probe", async (req, res) => {
-    try {
-      const domains = String(req.query.domain || 'qzone.qq.com').split(',');
-      const out = {};
-      for (const d of domains) {
-        const dm = d.trim();
-        if (!dm) continue;
-        try {
-          const cookies = await ctx.core.apis.UserApi.getCookies(dm);
-          const lens = {};
-          for (const [k, v] of Object.entries(cookies || {})) lens[k] = String(v || '').length;
-          out[dm] = { keys: Object.keys(cookies || {}), lens };
-        } catch (e) {
-          out[dm] = { error: String((e && e.message) || e) };
-        }
-      }
-      res.json({ code: 0, data: out });
-    } catch (e) {
-      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
-    }
-  });
-
-  // 诊断：用当前账号 cookie 调 QQ 音乐接口，看是否被认
-  ctx.router.getNoAuth("/probe-music", async (_req, res) => {
-    try {
-      const cookies = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
-      const uin = String(cookies.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
-      const cookie = Object.entries(cookies).map(([k, v]) => k + '=' + v).join('; ');
-      const body = {
-        comm: { ct: '19', cv: '1859', uin },
-        req: { module: 'music.recommend.RecommendFeed', method: 'get_recommend_feed', param: {} }
-      };
-      const text = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-        method: 'POST',
-        headers: {
-          Cookie: cookie,
-          'Content-Type': 'application/json',
-          Referer: 'https://y.qq.com/',
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36'
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15000)
-      }).then((r) => r.text());
-      const listenBody = {
-        comm: { ct: '19', cv: '1859', uin },
-        req: { module: 'music.recommend.RecommendFeed', method: 'listen_song', param: { songId: 0, playTime: 3600 } }
-      };
-      const listenText = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-        method: 'POST',
-        headers: {
-          Cookie: cookie,
-          'Content-Type': 'application/json',
-          Referer: 'https://y.qq.com/',
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36'
-        },
-        body: JSON.stringify(listenBody),
-        signal: AbortSignal.timeout(15000)
-      }).then((r) => r.text());
-      res.json({ code: 0, data: { uin, feedHead: text.slice(0, 160), listenHead: listenText.slice(0, 300) } });
-    } catch (e) {
-      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
-    }
-  });
-
-  // 诊断：按照 hffgg567/qq-auto 的做法逐项试跑等级加速任务
-  ctx.router.getNoAuth("/probe-qqauto", async (_req, res) => {
-    const out = {};
-    try {
-      const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
-      let ti = {};
-      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
-      const uin = String(zone.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
-      const pskey = String(ti.p_skey || zone.p_skey || '');
-      const gtk = bknHash(pskey || String(zone.skey || ''));
-      const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
-      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
-      out.uin = uin;
-      out.hasPskey = !!pskey;
-
-      // 1) 等级信息
-      try {
-        const t = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
-          headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
-          signal: AbortSignal.timeout(15000)
-        }).then((r) => r.text());
-        const m = t.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
-        if (!m) {
-          out.level = { found: false, len: t.length, head: t.slice(0, 100) };
-        } else {
-          try {
-            const d = JSON.parse(m[1]);
-            const lp = (d.levelInfo || {}).levelProgress || {};
-            const oi = (d.levelInfo || {}).oriInfo || {};
-            out.level = {
-              nick: (d.qqLevelInfo || {}).sNickName,
-              level: oi.oriLevel,
-              rank: oi.oriRank,
-              days: lp.curLevelDays,
-              totalDays: lp.curLevelTotalDays,
-              tasks: (d.taskList || []).map((x) => ({ t: x.title, s: x.status, d: x.finishedAccelerateDays })).slice(0, 15)
-            };
-          } catch (e) { out.level = { parseError: String((e && e.message) || e) }; }
-        }
-      } catch (e) { out.level = { error: String((e && e.message) || e) }; }
-
-      // 2) 在线加速上报
-      try {
-        const r1 = await fetch('https://proxy.vac.qq.com/cgi-bin/srfentry.fcgi?g_tk=' + gtk + '&uin=' + uin + '&ua=MQQBrowser', {
-          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
-        });
-        const t1 = await r1.text();
-        out.online = { srfentry: { http: r1.status, head: t1.slice(0, 160) } };
-        const r2 = await fetch('https://ti.qq.com/qqlevel/reportOnlineTime?g_tk=' + gtk + '&uin=' + uin, {
-          method: 'POST', headers: { Cookie: cookieStr, 'User-Agent': ua, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ onlineTime: 120 }), signal: AbortSignal.timeout(15000)
-        });
-        out.online.report = { http: r2.status, head: (await r2.text()).slice(0, 160) };
-      } catch (e) { out.online = { error: String((e && e.message) || e) }; }
-
-      // 3) QQ 音乐听歌上报
-      try {
-        const r = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-          method: 'POST', headers: { Cookie: cookieStr, 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', 'User-Agent': ua },
-          body: JSON.stringify({ comm: { ct: '19', cv: '1859', uin }, req: { module: 'music.recommend.RecommendFeed', method: 'listen_song', param: { songId: 0, playTime: 3600 } } }),
-          signal: AbortSignal.timeout(15000)
-        });
-        out.music = { http: r.status, head: (await r.text()).slice(0, 200) };
-      } catch (e) { out.music = { error: String((e && e.message) || e) }; }
-
-      // 4) 手游加速
-      try {
-        const r = await fetch('https://game.qq.com/comm-htdocs/mrqz/mrqz_gameLogin.shtml?g_tk=' + gtk + '&uin=' + uin, {
-          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
-        });
-        out.game = { http: r.status, type: r.headers.get('content-type'), head: (await r.text()).slice(0, 120) };
-      } catch (e) { out.game = { error: String((e && e.message) || e) }; }
-
-      // 5) 会员签到
-      try {
-        const r = await fetch('https://proxy.vac.qq.com/cgi-bin/srfentry.fcgi?g_tk=' + gtk + '&uin=' + uin + '&cmd=sign&acttype=2', {
-          headers: { Cookie: cookieStr, 'User-Agent': ua }, signal: AbortSignal.timeout(15000)
-        });
-        out.vip = { http: r.status, head: (await r.text()).slice(0, 200) };
-      } catch (e) { out.vip = { error: String((e && e.message) || e) }; }
-
-      // 6) 空间签到
-      try {
-        const r = await fetch('https://mobile.qzone.qq.com/fcgi-bin/fcg_addsign?g_tk=' + gtk + '&uin=' + uin + '&sign_type=1', {
-          headers: { Cookie: cookieStr, 'User-Agent': ua, Referer: 'https://mobile.qzone.qq.com/' }, signal: AbortSignal.timeout(15000)
-        });
-        out.qzoneSign = { http: r.status, head: (await r.text()).slice(0, 200) };
-      } catch (e) { out.qzoneSign = { error: String((e && e.message) || e) }; }
-
-      res.json({ code: 0, data: out });
-    } catch (e) {
-      res.status(500).json({ code: -1, message: String((e && e.message) || e), data: out });
     }
   });
 
@@ -2457,6 +2299,44 @@ const plugin_onmessage = async (_ctx, event) => {
   // ===== 临时诊断：红包重试命令 =====
   if (event.post_type === EventType.MESSAGE && String(event.raw_message || '').trim().startsWith('#grab')) {
     await handleGrabCommand(_ctx, event);
+    return;
+  }
+
+  // ===== #我的等级：查询发送者自己的 QQ 等级 =====
+  if (
+    currentConfig.levelCmdEnabled === true &&
+    event.post_type === EventType.MESSAGE &&
+    event.message_type === 'group' &&
+    String(event.raw_message || '').trim() === '#我的等级'
+  ) {
+    try {
+      const uin = String((event.sender && event.sender.user_id) || event.user_id || '').replace(/\D/g, '');
+      if (!uin) {
+        await sendMessage(_ctx.actions, event, '取不到你的 QQ 号', _ctx.adapterName, _ctx.pluginManager.config);
+        return;
+      }
+      const info = await _ctx.core.apis.UserApi.getUserDetailInfoByUin(uin);
+      const lv = info && info.detail && info.detail.commonExt && info.detail.commonExt.qqLevel;
+      if (!lv) {
+        await sendMessage(_ctx.actions, event, '查询失败：资料不可见（可能对方设置了隐私）', _ctx.adapterName, _ctx.pluginManager.config);
+        return;
+      }
+      const crown = Number(lv.crownNum) || 0;
+      const sun = Number(lv.sunNum) || 0;
+      const moon = Number(lv.moonNum) || 0;
+      const star = Number(lv.starNum) || 0;
+      const penguin = Number(lv.penguinNum) || 0;
+      const level = penguin * 256 + crown * 64 + sun * 16 + moon * 4 + star;
+      const nick = (info.detail.simpleInfo && info.detail.simpleInfo.coreInfo && info.detail.simpleInfo.coreInfo.nick) || (event.sender && event.sender.nickname) || uin;
+      const icons = '🐧'.repeat(Math.min(penguin, 4)) + '👑'.repeat(Math.min(crown, 4)) + '☀️'.repeat(Math.min(sun, 4)) + '🌙'.repeat(Math.min(moon, 4)) + '⭐'.repeat(Math.min(star, 4));
+      const msg = nick + ' 的 QQ 等级：LV' + level + (icons ? '\n' + icons : '');
+      await sendMessage(_ctx.actions, event, msg, _ctx.adapterName, _ctx.pluginManager.config);
+    } catch (e) {
+      logger?.warn('查询等级失败', e);
+      try {
+        await sendMessage(_ctx.actions, event, '查询等级失败：' + ((e && e.message) || e), _ctx.adapterName, _ctx.pluginManager.config);
+      } catch (_) {}
+    }
     return;
   }
 
