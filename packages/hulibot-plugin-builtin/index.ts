@@ -204,9 +204,6 @@ const QZONE_BUILTIN_COMMENTS = [
 
 let qzoneLastRunAt = 0;
 let qzoneRunning = false;
-let qqSignLastDate = '';
-let qzonePostLastAt = 0;
-let qzonePostLastDate = '';
 let qzonePostRunning = false;
 let qqSignRunning = false;
 
@@ -806,16 +803,32 @@ function qqSignDayKey () {
   return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
 }
 
+// 将「今天已执行」落盘，避免重启后重复执行
+function readRunMark (ctx, name) {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(ctx.dataPath, name), 'utf-8'));
+    return d && typeof d === 'object' ? d : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeRunMark (ctx, name, mark) {
+  try {
+    fs.writeFileSync(path.join(ctx.dataPath, name), JSON.stringify(mark));
+  } catch (e) {}
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
     if (qqSignRunning) return;
     if (Date.now() < qqSignScheduledAt()) return;
     const today = qqSignDayKey();
-    if (qqSignLastDate === today) return;
-    qqSignLastDate = today;
+    if (String(readRunMark(ctx, 'qqsign-last.json').date || '') === today) return;
     qqSignRunning = true;
     qqSignTick(ctx)
+      .then(() => writeRunMark(ctx, 'qqsign-last.json', { date: today }))
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
       .finally(() => { qqSignRunning = false; });
   }, 60000);
@@ -1034,6 +1047,8 @@ function startQzonePostLoop (ctx) {
     if (!hasText && !hasImages) return;
     if (qzonePostRunning) return;
     const mode = String(currentConfig.qzonePostMode || 'interval');
+    const markName = 'qzone-post-last.json';
+    const mark = readRunMark(ctx, markName);
     if (mode === 'daily') {
       const m = /^(\d{1,2}):(\d{2})$/.exec(String(currentConfig.qzonePostTime || '00:00').trim());
       const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 0;
@@ -1041,16 +1056,19 @@ function startQzonePostLoop (ctx) {
       const at = new Date();
       at.setHours(hour, minute, 0, 0);
       if (Date.now() < at.getTime()) return;
-      const key = qqSignDayKey();
-      if (qzonePostLastDate === key) return;
-      qzonePostLastDate = key;
+      if (String(mark.date || '') === qqSignDayKey()) return;
     } else {
       const intervalMin = Math.max(1, Number(currentConfig.qzonePostIntervalMin) || 10);
-      if (Date.now() - qzonePostLastAt < intervalMin * 60000) return;
-      qzonePostLastAt = Date.now();
+      if (mark.ts && Date.now() - Number(mark.ts) < intervalMin * 60000) return;
     }
     qzonePostRunning = true;
     qzonePublishOnce(ctx)
+      .then(() => {
+        writeRunMark(ctx, markName, {
+          date: mode === 'daily' ? qqSignDayKey() : '',
+          ts: Date.now()
+        });
+      })
       .catch((e) => ctx.logger.warn('[说说] 发布失败: ' + ((e && e.message) || e)))
       .finally(() => { qzonePostRunning = false; });
   }, 60000);
