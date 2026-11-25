@@ -873,6 +873,71 @@ async function browseFriendFeeds (ctx, limit = 10) {
   return { count: visited.length, feedPages, visited };
 }
 
+// 领取已完成待领取的等级任务（接口来自抓包）
+async function claimLevelRewards (ctx, options = {}) {
+  const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+  let ti = {};
+  try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+  const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
+  const uin = String(zone.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  const pskey = String(zone.p_skey || ti.p_skey || '');
+  const gtk = bknHash(pskey || String(zone.skey || ''));
+  const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+  const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
+    headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
+    signal: AbortSignal.timeout(15000)
+  }).then((r) => r.text());
+  const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
+  if (!m) throw new Error('未解析到等级数据');
+  const d = JSON.parse(m[1]);
+  const pending = (d.taskList || []).filter((x) => x.awardRuleId && (Number(x.status) === 2 || (options.force && Number(x.status) === 3)));
+  const claimed = [];
+  const failed = [];
+  for (const t of pending) {
+    const subActId = String(t.awardRuleId);
+    const taskId = Number(t.businessTaskId || t.uniqueTaskId || 0);
+    try {
+      const res = await fetch('https://act.qzone.qq.com/v2/vip/tx/trpc/subact/ExecAct?g_tk=' + gtk, {
+        method: 'POST',
+        headers: {
+          Cookie: 'uin=' + uin + '; p_uin=' + uin + '; p_skey=' + pskey,
+          'Content-Type': 'application/json',
+          Referer: 'https://ti.qq.com/qqlevel/index',
+          Origin: 'https://ti.qq.com',
+          'User-Agent': ua
+        },
+        body: JSON.stringify({
+          ActReqData: JSON.stringify({
+            sub_act_id: subActId,
+            task_id: taskId,
+            uid: uin,
+            unique_task_id: Number(t.uniqueTaskId || taskId),
+            business_task_id: Number(t.businessTaskId || taskId)
+          }),
+          SubActId: subActId,
+          ReportInfo: JSON.stringify({ enteranceId: 'cty' })
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = JSON.parse(text);
+      } catch (e) {
+        throw new Error('响应非 JSON: ' + text.slice(0, 120));
+      }
+      if (Number(json.Code) !== 0) throw new Error('Code=' + json.Code + ' ' + (json.Msg || '') + ' ' + text.slice(0, 100));
+      claimed.push(String(t.title || ''));
+      ctx.logger.info('[等级] 已领取 ' + t.title);
+    } catch (e) {
+      failed.push(String(t.title || '') + ':' + ((e && e.message) || e));
+      ctx.logger.warn('[等级] 领取失败 ' + t.title + '：' + ((e && e.message) || e));
+    }
+    await sleep(1000);
+  }
+  return { pending: pending.length, claimed, failed };
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
@@ -890,6 +955,12 @@ function startQqSignLoop (ctx) {
           } catch (e) {
             ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
           }
+        }
+        try {
+          const r = await claimLevelRewards(ctx);
+          if (r.pending) ctx.logger.info('[等级] 领取结果 ' + JSON.stringify(r));
+        } catch (e) {
+          ctx.logger.warn('[等级] 领取加速失败: ' + ((e && e.message) || e));
         }
       })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
@@ -1809,6 +1880,15 @@ Path: ${ctx.pluginPath}`
 
   // 等级信息：解析 ti.qq.com 页面里的 __INITIAL_STATE__
   // 临时：返回任务的原始字段，用于确认「浏览十条」状态含义
+  ctx.router.getNoAuth("/qqsign/claim", async (req, res) => {
+    try {
+      const r = await claimLevelRewards(ctx, { force: String(req.query.force || '') === '1' });
+      res.json({ code: 0, data: r });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/qqsign/level-raw", async (_req, res) => {
     try {
       const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
@@ -1860,7 +1940,10 @@ Path: ${ctx.pluginPath}`
           tasks: (d.taskList || []).map((x) => ({
             title: String(x.title || ''),
             status: Number(x.status) || 0,
-            days: Number(x.finishedAccelerateDays) || 0
+            days: Number(x.finishedAccelerateDays) || 0,
+            awardRuleId: String(x.awardRuleId || ''),
+            businessTaskId: String(x.businessTaskId || ''),
+            uniqueTaskId: String(x.uniqueTaskId || '')
           }))
         }
       });

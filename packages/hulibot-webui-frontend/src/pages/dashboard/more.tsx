@@ -55,6 +55,7 @@ const MorePage = () => {
   const [images, setImages] = useState<string[]>([]);
   const [levelInfo, setLevelInfo] = useState<{ level?: number; rank?: number; days?: number; totalDays?: number; nick?: string; tasks?: { title: string; status: number; days: number }[] } | null>(null);
   const [levelLoading, setLevelLoading] = useState(false);
+  const [claimRunning, setClaimRunning] = useState(false);
 
   const loadConfig = async () => {
     try {
@@ -147,6 +148,28 @@ const MorePage = () => {
       toast.error('获取等级失败: ' + (e as Error).message);
     } finally {
       setLevelLoading(false);
+    }
+  };
+
+  const claimRewards = async () => {
+    try {
+      setClaimRunning(true);
+      const resp = await fetch(`${RUN_BASE}/qqsign/claim`);
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '领取失败');
+      const d = data.data || {};
+      if (!d.pending) {
+        toast('没有待领取的任务');
+      } else if (d.claimed && d.claimed.length) {
+        toast.success('已领取：' + d.claimed.join('、'));
+      } else {
+        toast.error('领取失败：' + (d.failed || []).join('；'));
+      }
+      await fetchLevel();
+    } catch (e) {
+      toast.error('领取失败: ' + (e as Error).message);
+    } finally {
+      setClaimRunning(false);
     }
   };
 
@@ -604,16 +627,27 @@ const MorePage = () => {
             : (
               <p className='text-sm text-default-500'>暂无数据，点下方刷新试试。</p>
             )}
-          <Button
-            radius='full'
-            size='sm'
-            variant='flat'
-            className='self-start'
-            isLoading={levelLoading}
-            onPress={fetchLevel}
-          >
-            刷新等级
-          </Button>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              radius='full'
+              size='sm'
+              variant='flat'
+              isLoading={levelLoading}
+              onPress={fetchLevel}
+            >
+              刷新等级
+            </Button>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              isLoading={claimRunning}
+              onPress={claimRewards}
+            >
+              领取加速
+            </Button>
+          </div>
 
           <SwitchCard
             label='每天浏览十条好友说说'
