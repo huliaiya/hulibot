@@ -41,6 +41,7 @@ interface RunResult {
 }
 
 const MorePage = () => {
+  const [view, setView] = useState<'home' | 'qzone' | 'sign'>('home');
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
@@ -176,6 +177,62 @@ const MorePage = () => {
     <div className='p-2 md:p-4 flex flex-col gap-4'>
       <title>更多功能 - hulibot WebUI</title>
 
+      {view !== 'home' && (
+        <Button
+          radius='full'
+          size='sm'
+          variant='flat'
+          className='self-start'
+          onPress={() => setView('home')}
+        >
+          ← 返回
+        </Button>
+      )}
+
+      {view === 'home' && (
+        <>
+          <Card className='w-full'>
+            <CardBody className='flex flex-row items-center justify-between gap-3'>
+              <div className='flex min-w-0 flex-col gap-1'>
+                <span className='text-base font-semibold text-default-700'>QQ 空间</span>
+                <span className='text-sm text-default-500'>秒赞、自动评论、自动发说说</span>
+              </div>
+              <Button
+                radius='full'
+                size='sm'
+                color='primary'
+                variant='flat'
+                className='shrink-0'
+                onPress={() => setView('qzone')}
+              >
+                进入
+              </Button>
+            </CardBody>
+          </Card>
+
+          <Card className='w-full'>
+            <CardBody className='flex flex-row items-center justify-between gap-3'>
+              <div className='flex min-w-0 flex-col gap-1'>
+                <span className='text-base font-semibold text-default-700'>QQ 每日打卡</span>
+                <span className='text-sm text-default-500'>日签卡、晚安卡、收集卡</span>
+              </div>
+              <Button
+                radius='full'
+                size='sm'
+                color='primary'
+                variant='flat'
+                className='shrink-0'
+                onPress={() => setView('sign')}
+              >
+                进入
+              </Button>
+            </CardBody>
+          </Card>
+        </>
+      )}
+
+      {view === 'qzone' && (
+        <>
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>QQ 空间秒赞</h3>
@@ -489,10 +546,14 @@ const MorePage = () => {
         </CardBody>
       </Card>
 
+        </>
+      )}
+
+      {view === 'sign' && (
+        <>
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>
-          <p className='text-sm text-default-500'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>          <p className='text-sm text-default-500'>
             调用 ti.qq.com 的打卡接口，完成日签卡、晚安卡、收集卡。每天到设定时间执行一次，开关与时间对所有实例生效。
           </p>
         </CardHeader>
@@ -531,6 +592,8 @@ const MorePage = () => {
           <p className='text-xs text-default-400'>开关与时间修改后自动保存，不需要再点上方按钮。</p>
         </CardBody>
       </Card>
+        </>
+      )}
     </div>
   );
 };
