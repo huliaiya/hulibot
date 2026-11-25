@@ -1,6 +1,7 @@
 import { Button } from '@heroui/button';
 import { Card, CardBody, CardHeader } from '@heroui/card';
-import { Input } from '@heroui/input';
+import { Input, Textarea } from '@heroui/input';
+import { Select, SelectItem } from '@heroui/select';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 
@@ -10,7 +11,18 @@ import SwitchCard from '@/components/switch_card';
 import { serverRequest } from '@/utils/request';
 
 const API_BASE = '/Plugin/ext/hulibot-plugin-builtin';
-const RUN_URL = '/plugin/hulibot-plugin-builtin/api/qzone/run';
+const RUN_BASE = '/plugin/hulibot-plugin-builtin/api';
+const RUN_URL = `${RUN_BASE}/qzone/run`;
+
+const fetchImages = async (): Promise<string[]> => {
+  try {
+    const resp = await fetch(`${RUN_BASE}/qzone/images`);
+    const data = await resp.json();
+    return (data.data || []) as string[];
+  } catch {
+    return [];
+  }
+};
 
 interface MoreConfig {
   qzoneLikeEnabled?: boolean;
@@ -35,6 +47,7 @@ const MorePage = () => {
   const [config, setConfig] = useState<MoreConfig | null>(null);
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
+  const [images, setImages] = useState<string[]>([]);
 
   const loadConfig = async () => {
     try {
@@ -61,6 +74,7 @@ const MorePage = () => {
 
   useEffect(() => {
     loadConfig();
+    fetchImages().then(setImages);
   }, []);
 
   const update = <K extends keyof MoreConfig>(key: K, value: MoreConfig[K]) => {
@@ -160,12 +174,111 @@ const MorePage = () => {
             onValueChange={(v) => update('qzoneCommentEnabled', v)}
           />
 
-          <Input
-            label='评论内容'
-            value={String(config.qzoneCommentText ?? '')}
-            onValueChange={(v) => update('qzoneCommentText', v)}
-            description='自动评论时使用的文本，留空则不会评论'
+          <Select
+            label='评论内容来源'
+            selectedKeys={[String(config.qzoneCommentMode ?? 'text')]}
+            onSelectionChange={(keys) => {
+              const v = Array.from(keys)[0];
+              if (v) update('qzoneCommentMode', String(v));
+            }}
+            description='固定文本 / 一言接口随机取一条 / 本地一言库随机取一条'
+          >
+            <SelectItem key='text'>固定文本</SelectItem>
+            <SelectItem key='hitokoto'>一言接口</SelectItem>
+            <SelectItem key='local'>本地一言库</SelectItem>
+          </Select>
+
+          {(config.qzoneCommentMode ?? 'text') === 'hitokoto' && (
+            <Input
+              label='一言接口地址'
+              value={String(config.qzoneHitokotoUrl ?? 'https://v1.hitokoto.cn/?c=a&encode=json')}
+              onValueChange={(v) => update('qzoneHitokotoUrl', v)}
+              description='返回 JSON 且包含 hitokoto 字段的接口，例如 v1.hitokoto.cn'
+            />
+          )}
+
+          {(config.qzoneCommentMode ?? 'text') === 'local' && (
+            <Textarea
+              label='本地一言库'
+              placeholder='每行一条，例如：\n支持一下\n路过捧场\n说得好'
+              value={String(config.qzoneLocalComments ?? '')}
+              onValueChange={(v) => update('qzoneLocalComments', v)}
+              description='评论时随机取一行'
+              minRows={4}
+            />
+          )}
+
+          {(config.qzoneCommentMode ?? 'text') === 'text' && (
+            <Input
+              label='评论内容'
+              value={String(config.qzoneCommentText ?? '')}
+              onValueChange={(v) => update('qzoneCommentText', v)}
+              description='自动评论时使用的文本，留空则不会评论'
+            />
+          )}
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>评论图片</h3>
+          <p className='text-sm text-default-500'>
+            上传本地图片，评论时随机带一张。不上传也可以，评论就是纯文字。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-3'>
+          <input
+            type='file'
+            accept='image/*'
+            multiple
+            aria-label='选择评论图片'
+            className='text-xs text-default-500 file:mr-2 file:rounded-full file:border-0 file:bg-primary-100 file:px-3 file:py-1.5 file:text-primary-700'
+            onChange={async (e) => {
+              const files = Array.from(e.target.files || []);
+              if (!files.length) return;
+              let uploadedCount = 0;
+              for (const file of files) {
+                const base64 = await new Promise((resolve) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+                  reader.readAsDataURL(file);
+                });
+                try {
+                  const resp = await fetch(`${RUN_BASE}/qzone/upload`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: file.name, base64 })
+                  });
+                  const data = await resp.json();
+                  if (data.code === 0) uploadedCount++;
+                } catch {
+                  // 单个上传失败继续下一个
+                }
+              }
+              if (uploadedCount) {
+                toast.success(`已上传 ${uploadedCount} 张图片`);
+                setImages(await fetchImages());
+              } else {
+                toast.error('图片上传失败');
+              }
+              e.target.value = '';
+            }}
           />
+          {images.length > 0 && (
+            <div className='flex flex-wrap gap-2'>
+              {images.map((name) => (
+                <span
+                  key={name}
+                  className='rounded-md bg-default-100/70 px-2 py-1 text-[11px] text-default-500 dark:bg-default-100/10'
+                >
+                  {name}
+                </span>
+              ))}
+            </div>
+          )}
+          {images.length === 0 && (
+            <p className='text-xs text-default-400'>还没有上传图片，评论将只有文字。</p>
+          )}
         </CardBody>
       </Card>
 

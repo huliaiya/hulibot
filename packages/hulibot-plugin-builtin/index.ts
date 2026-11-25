@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+import crypto from 'crypto';
 
 // ===== 临时诊断：红包 walletElement 探针 =====
 // 目的是拿到红包消息的原始字段，确认后删除。
@@ -266,6 +268,208 @@ function saveQzoneCommented (ctx, map) {
   } catch (e) {}
 }
 
+/** 从说说的 union_id 里提取 tid，H5 评论接口需要 */
+function feedTidOf (feed) {
+  const common = (feed && feed.cell_common) || {};
+  const union = common.union_id || null;
+  if (!union) return null;
+  if (Array.isArray(union.ext_ids)) {
+    const ext = union.ext_ids.map(x => x && typeof x === 'object' ? x : {}).find(
+      (item) => item && item.ext_id_type === 5
+    );
+    if (ext) {
+      const tid = String(ext.str || '') || (typeof ext.unsigned_numeric === 'number' ? String(ext.unsigned_numeric) : '')
+        || (typeof ext.numeric === 'number' ? String(ext.numeric) : '');
+      if (tid) return tid;
+    }
+  }
+  if (common.feed_sub_type !== 1 && common.app_id !== 311) return null;
+  return typeof union.ugc_id === 'string' && union.ugc_id.trim() ? union.ugc_id : null;
+}
+
+/** 评论内容解析：text / hitokoto / local 三种来源 */
+async function resolveCommentText () {
+  const mode = String(currentConfig.qzoneCommentMode || 'text');
+  if (mode === 'local') {
+    const list = String(currentConfig.qzoneLocalComments || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!list.length) return null;
+    return list[Math.floor(Math.random() * list.length)];
+  }
+  if (mode === 'hitokoto') {
+    const url = String(currentConfig.qzoneHitokotoUrl || 'https://v1.hitokoto.cn/?c=a&encode=json');
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const data = await resp.json();
+      return String(data.hitokoto || '').trim() || null;
+    } catch (e) {
+      return null;
+    }
+  }
+  return String(currentConfig.qzoneCommentText || '').trim() || null;
+}
+
+// ==================== Qzone 评论与图片 ====================
+
+const QZONE_IMAGE_DIR = 'qzone-images';
+
+function qzoneImageDir (ctx) {
+  return path.join(ctx.dataPath, QZONE_IMAGE_DIR);
+}
+
+function qzoneImageList (ctx) {
+  const dir = qzoneImageDir(ctx);
+  try {
+    return fs.readdirSync(dir)
+      .filter((f) => /\.(jpe?g|png|gif|webp)$/i.test(f))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function buildUploadBody (account, skey, pskey, gtk, base64) {
+  const backUrls = 'http://upbak.photo.qzone.qq.com/cgi-bin/upload/cgi_upload_image,http://119.147.64.75/cgi-bin/upload/cgi_upload_image'
+    + '&url=https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=' + gtk;
+  return {
+    filename: 'filename',
+    uin: account,
+    skey,
+    zzpaneluin: account,
+    p_uin: account,
+    p_skey: pskey,
+    uploadtype: '1',
+    albumtype: '7',
+    exttype: '0',
+    refer: 'mood',
+    output_type: 'jsonhtml',
+    charset: 'utf-8',
+    output_charset: 'utf-8',
+    upload_hd: '1',
+    hd_width: '2048',
+    hd_height: '10000',
+    hd_quality: '96',
+    backUrls,
+    base64: '1',
+    jsonhtml_callback: 'callback',
+    picfile: base64,
+    qzreferrer: 'https://user.qzone.qq.com/' + account + '/main'
+  };
+}
+
+/** 把本地图片上传到 Qzone，返回评论用的 richval 字符串 */
+async function uploadQzoneImage (ctx, source) {
+  const auth = await qzoneAuth(ctx);
+  let local;
+  let temporary = false;
+  if (source.startsWith('base64://')) {
+    const data = source.slice('base64://'.length);
+    const dir = path.join(os.tmpdir(), 'hulibot-qzone');
+    fs.mkdirSync(dir, { recursive: true });
+    local = { path: path.join(dir, crypto.randomUUID() + '.img'), temporary: true };
+    fs.writeFileSync(local.path, Buffer.from(data, 'base64'));
+  } else {
+    local = { path: source, temporary: false };
+  }
+  try {
+    const base64 = fs.readFileSync(local.path).toString('base64');
+    const body = new URLSearchParams(buildUploadBody(
+      auth.uin,
+      toStr(auth.skey),
+      toStr(auth.pskey),
+      auth.gtk,
+      base64
+    )).toString();
+    const text = await fetch('https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=' + auth.gtk, {
+      method: 'POST',
+      headers: { Cookie: auth.cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: AbortSignal.timeout(30000)
+    }).then((r) => r.text());
+    // 返回可能是 jsonp 包裹，提取 JSON
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    const parsed = JSON.parse(text.slice(start, end + 1));
+    const data = (parsed && parsed.data) || {};
+    const albumid = String(data.albumid || '');
+    const lloc = String(data.lloc || '');
+    const type = String(data.type || '');
+    const height = String(data.height || '');
+    const width = String(data.width || '');
+    if (!albumid || !lloc) throw new Error('上传响应缺少相册信息: ' + text.slice(0, 120));
+    return ',' + albumid + ',' + lloc + ',' + lloc + ',' + type + ',' + height + ',' + width + ',,' + height + ',' + width;
+  } finally {
+    if (temporary) {
+      try { fs.rmSync(local.path, { force: true }); } catch {}
+    }
+  }
+}
+
+/** 空间评论（H5 接口，支持带图） */
+async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
+  const body = {
+    uin: auth.uin,
+    hostUin: targetUin,
+    inCharset: 'utf-8',
+    outCharset: 'utf-8',
+    topicId: targetUin + '_' + tid + '__1',
+    content,
+    richtype: richval ? '1' : '',
+    richval: richval || '',
+    format: 'json',
+    ref: 'feeds',
+    feedsType: '100',
+    private: '0',
+    paramstr: '1',
+    plat: 'qzone',
+    source: 'ic',
+    platformid: '52',
+    qzreferrer: 'https://user.qzone.qq.com/' + auth.uin
+  };
+  const text = await fetch('https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds', {
+    method: 'POST',
+    headers: {
+      Cookie: auth.cookie,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: 'https://user.qzone.qq.com',
+      Referer: 'https://user.qzone.qq.com/' + targetUin
+    },
+    body: new URLSearchParams(body).toString(),
+    signal: AbortSignal.timeout(15000)
+  }).then((r) => r.text());
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // 响应可能非纯 JSON，回读评论确认
+  }
+  if (parsed) {
+    const commentId = String(parsed.commentid || parsed.commentId || (parsed.data && parsed.data.commentid) || '');
+    if (parsed.code === 0 && commentId) return { comment_id: commentId };
+    if (parsed.code !== 0 && parsed.code !== undefined) {
+      throw new Error('QQ 空间评论失败 code=' + parsed.code + ' ' + (parsed.message || parsed.errMsg || ''));
+    }
+  }
+  // 接口没回 commentid 时，回读评论列表确认已提交
+  try {
+    const detail = await qzoneRpc(auth, 'trpc.qzone.feeds_reader.FeedsReader', 'GetComment', '0x9bfd', '1', {
+      host_uin: String(targetUin),
+      tid: String(tid),
+      page_start: 0,
+      req_num: 20
+    });
+    const comments = detail.comment_list || detail.comments || [];
+    const mine = comments.filter((x) => String((x.user || {}).uin || x.uin || '') === auth.uin);
+    const found = mine[mine.length - 1];
+    if (found) return { comment_id: String(found.comment_id || found.id || '') };
+  } catch {
+    // 回读失败不影响已提交的评论
+  }
+  return { comment_id: '' };
+}
+
 /** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
 async function qzoneLikeTick (ctx, options = {}) {
   const auth = await qzoneAuth(ctx);
@@ -303,6 +507,7 @@ async function qzoneLikeTick (ctx, options = {}) {
     const common = feed.cell_common || {};
     const likeKey = String(common.cur_like_key || '').trim();
     const unionId = common.union_id;
+    const tid = feedTidOf(feed);
     const author = (feed.cell_user_info && feed.cell_user_info.user) || {};
     const authorUin = String(author.uin || '');
     const timeSec = Number(common.time) || 0;
@@ -312,7 +517,7 @@ async function qzoneLikeTick (ctx, options = {}) {
     if (timeSec && timeSec * 1000 < now - maxAgeMs) { result.skipped++; continue; }
 
     const needLike = likeEnabled && !liked[likeKey];
-    const needComment = commentEnabled && !!commentText && !commented[likeKey];
+    const needComment = commentEnabled && !commented[likeKey];
     if (!needLike && !needComment) { result.skipped++; continue; }
 
     if (needLike) {
@@ -332,27 +537,22 @@ async function qzoneLikeTick (ctx, options = {}) {
 
     if (needComment) {
       try {
-        const body = {
-          union_id: unionId,
-          comment: {
-            user: { uin: auth.uin, uid: String(self.uid || ''), nick: String(self.nick || '') },
-            content: [{
-              content: commentText,
-              media_items: [],
-              name: '',
-              type: 0,
-              uid: '',
-              uin: '',
-              url: '',
-              who: 0
-            }]
-          }
-        };
-        if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
-        await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'AddComment', '0x9676', '1', body);
+        if (!tid) throw new Error('无法解析说说 tid');
+        // 评论内容：固定文本 / 一言接口 / 本地一言库，按配置取
+        const text = await resolveCommentText();
+        // 带图评论：从上传目录随机取一张，上传到 Qzone 换 richval
+        let richval = '';
+        const images = qzoneImageList(ctx);
+        if (images.length) {
+          const pick = images[Math.floor(Math.random() * images.length)];
+          richval = await uploadQzoneImage(ctx, path.join(qzoneImageDir(ctx), pick));
+        }
+        if (!text && !richval) throw new Error('评论内容与图片均为空');
+
+        const commentId = await qzoneCommentH5(ctx, auth, authorUin, tid, text || '', richval || '');
         commented[likeKey] = now;
         result.commented++;
-        ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + ' 内容=' + commentText);
+        ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + (commentId ? ' commentId=' + commentId : ''));
       } catch (e) {
         result.failed++;
         ctx.logger.warn('[空间] 评论失败: ' + ((e && e.message) || e));
@@ -853,7 +1053,12 @@ let currentConfig = {
   qzoneLikeEnabled: false,
   qzoneLikeIntervalMin: 10,
   qzoneCommentEnabled: false,
-  qzoneCommentText: "赞一个"
+  qzoneCommentText: "赞一个",
+  // 评论内容来源：text 固定文本 / hitokoto 一言接口 / local 本地一言库
+  qzoneCommentMode: "text",
+  qzoneHitokotoUrl: "https://v1.hitokoto.cn/?c=a&encode=json",
+  qzoneLocalComments: "",
+  qzoneCommentImages: []
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -892,7 +1097,14 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.boolean("qzoneLikeEnabled", "启用空间秒赞", false, "开启后按间隔检查好友动态并点赞"),
     ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上"),
     ctx.HulibotConfig.boolean("qzoneCommentEnabled", "启用空间评论", false, "开启后给新说说自动评论"),
-    ctx.HulibotConfig.text("qzoneCommentText", "评论内容", "赞一个", "自动评论时使用的文本")
+    ctx.HulibotConfig.text("qzoneCommentText", "评论内容", "赞一个", "自动评论时使用的文本"),
+    ctx.HulibotConfig.select("qzoneCommentMode", "评论内容来源", "text", [
+      { label: "固定文本", value: "text" },
+      { label: "一言接口", value: "hitokoto" },
+      { label: "本地一言库", value: "local" }
+    ], "每条评论随机取一条或从接口拉取"),
+    ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
+    ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -1098,6 +1310,45 @@ Path: ${ctx.pluginPath}`
         limit: Number.isFinite(limit) && limit > 0 ? limit : undefined
       });
       res.json({ code: 0, data: result });
+    } catch (e) {
+      res.json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 上传评论用图片（base64）
+  ctx.router.getNoAuth("/qzone/upload", async (req, res) => {
+    try {
+      const name = String(req.body?.name || '').replace(/[\\/]/g, '');
+      const data = String(req.body?.base64 || '');
+      if (!name || !data) {
+        res.json({ code: -1, message: 'name 和 base64 不能为空' });
+        return;
+      }
+      const dir = qzoneImageDir(ctx);
+      fs.mkdirSync(dir, { recursive: true });
+      const safeName = Date.now() + '-' + (name || 'image.png');
+      fs.writeFileSync(path.join(dir, safeName), Buffer.from(data, 'base64'));
+      res.json({ code: 0, data: { name: safeName } });
+    } catch (e) {
+      res.json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 列出已上传的评论图片
+  ctx.router.getNoAuth("/qzone/images", (_req, res) => {
+    res.json({ code: 0, data: qzoneImageList(ctx) });
+  });
+
+  // 删除已上传的图片
+  ctx.router.getNoAuth("/qzone/images/delete", async (req, res) => {
+    try {
+      const name = String(req.body?.name || '');
+      if (!name || /[\\/]/.test(name)) {
+        res.json({ code: -1, message: 'name 不能为空' });
+        return;
+      }
+      fs.rmSync(path.join(qzoneImageDir(ctx), name), { force: true });
+      res.json({ code: 0 });
     } catch (e) {
       res.json({ code: -1, message: String((e && e.message) || e) });
     }
