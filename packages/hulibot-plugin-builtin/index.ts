@@ -406,6 +406,22 @@ function buildUploadBody (account, skey, pskey, gtk, base64) {
   };
 }
 
+async function fetchImageAsBase64 (raw) {
+  const u = new URL(raw);
+  if (!/^https?:$/.test(u.protocol)) throw new Error('只支持 http/https 图片链接');
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]' || host === '::1') {
+    throw new Error('不允许内网地址');
+  }
+  const resp = await fetch(u.href, { signal: AbortSignal.timeout(20000) });
+  if (!resp.ok) throw new Error('图片下载失败 HTTP ' + resp.status);
+  const type = String(resp.headers.get('content-type') || '');
+  if (!type.startsWith('image/')) throw new Error('链接不是图片（' + (type || '未知类型') + '）');
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (!buf.length || buf.length > 10 * 1024 * 1024) throw new Error('图片大小需在 10MB 内');
+  return 'base64://' + buf.toString('base64');
+}
+
 /** 把本地图片上传到 Qzone，返回评论用的 richval 字符串 */
 async function uploadQzoneImage (ctx, source) {
   const auth = await qzoneAuth(ctx);
@@ -593,12 +609,22 @@ async function qzoneLikeTick (ctx, options = {}) {
         if (!tid) throw new Error('无法解析说说 tid');
         // 评论内容：固定文本 / 一言接口 / 本地一言库，按配置取
         const text = await resolveCommentText();
-        // 带图评论：从上传目录随机取一张，上传到 Qzone 换 richval
+        // 带图评论：本地已上传图片 + 配置的图片链接（评论时实时下载，不落盘）
         let richval = '';
-        const images = qzoneImageList(ctx);
-        if (images.length) {
-          const pick = images[Math.floor(Math.random() * images.length)];
-          richval = await uploadQzoneImage(ctx, path.join(qzoneImageDir(ctx), pick));
+        const fileImages = qzoneImageList(ctx);
+        const urlImages = String(currentConfig.qzoneCommentImageUrls || '')
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const pool = [
+          ...fileImages.map((name) => ({ kind: 'file', value: name })),
+          ...urlImages.map((u) => ({ kind: 'url', value: u }))
+        ];
+        if (pool.length) {
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          richval = pick.kind === 'file'
+            ? await uploadQzoneImage(ctx, path.join(qzoneImageDir(ctx), pick.value))
+            : await uploadQzoneImage(ctx, await fetchImageAsBase64(pick.value));
         }
         if (!text && !richval) throw new Error('评论内容与图片均为空');
 
@@ -1263,6 +1289,7 @@ let currentConfig = {
   qzoneHitokotoUrl: "https://v1.hitokoto.cn/?c=a&encode=json",
   qzoneLocalComments: "",
   qzoneCommentImages: [],
+  qzoneCommentImageUrls: "",
   // QQ 每日打卡
   qqSignAutoEnabled: false,
   qqSignAutoTime: "00:00"
@@ -1312,6 +1339,7 @@ const plugin_init = async (ctx) => {
     ], "每条评论随机取一条或从接口拉取"),
     ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
     ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
+    ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 每日打卡</h3><p>调用 ti.qq.com 的 H5 打卡接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到下面设置的时间自动打卡一次"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点")
