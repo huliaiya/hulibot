@@ -204,7 +204,7 @@ const QZONE_BUILTIN_COMMENTS = [
 
 let qzoneLastRunAt = 0;
 let qzoneRunning = false;
-let qqSignLastRunAt = 0;
+let qqSignLastDate = '';
 let qqSignRunning = false;
 
 function bknHash (key) {
@@ -756,14 +756,30 @@ async function qqSignTick (ctx, options = {}) {
   return out;
 }
 
+// 每天到点跑一次：HH:mm 可配，跑过的日期记在内存里，重启当天可能重跑一次（接口会返回已打过，无害）
+function qqSignScheduledAt () {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(currentConfig.qqSignAutoTime || '00:00').trim());
+  const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 0;
+  const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+  const at = new Date();
+  at.setHours(hour, minute, 0, 0);
+  return at.getTime();
+}
+
+function qqSignDayKey () {
+  const d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
-    const intervalMin = Math.max(10, Number(currentConfig.qqSignAutoIntervalMin) || 30);
-    if (Date.now() - qqSignLastRunAt < intervalMin * 60000) return;
     if (qqSignRunning) return;
+    if (Date.now() < qqSignScheduledAt()) return;
+    const today = qqSignDayKey();
+    if (qqSignLastDate === today) return;
+    qqSignLastDate = today;
     qqSignRunning = true;
-    qqSignLastRunAt = Date.now();
     qqSignTick(ctx)
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
       .finally(() => { qqSignRunning = false; });
@@ -1249,7 +1265,7 @@ let currentConfig = {
   qzoneCommentImages: [],
   // QQ 每日打卡
   qqSignAutoEnabled: false,
-  qqSignAutoIntervalMin: 30
+  qqSignAutoTime: "00:00"
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -1297,8 +1313,8 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
     ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 每日打卡</h3><p>调用 ti.qq.com 的 H5 打卡接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
-    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后按下方间隔检查并补打当天的卡"),
-    ctx.HulibotConfig.number("qqSignAutoIntervalMin", "打卡检查间隔（分钟）", 30, "最短 10 分钟")
+    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到下面设置的时间自动打卡一次"),
+    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {

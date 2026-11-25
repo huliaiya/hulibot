@@ -246,46 +246,6 @@ const MorePage = () => {
 
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>
-          <p className='text-sm text-default-500'>
-            调用 ti.qq.com 的打卡接口，完成日签卡、晚安卡、收集卡。开关与间隔对所有实例生效，各实例按自己的账号执行。
-          </p>
-        </CardHeader>
-        <CardBody className='flex flex-col gap-4'>
-          <SwitchCard
-            label='启用自动打卡'
-            description='开启后按下方间隔检查，未打的卡自动补打'
-            value={config.qqSignAutoEnabled === true}
-            onValueChange={(v) => update('qqSignAutoEnabled', v)}
-          />
-
-          <Input
-            type='number'
-            label='检查间隔（分钟）'
-            value={String(config.qqSignAutoIntervalMin ?? 30)}
-            onValueChange={(v) => update('qqSignAutoIntervalMin', Number(v) || 30)}
-            description='最短 10 分钟。晚安卡有时要晚些才开放，间隔别太短'
-          />
-
-          <Button
-            radius='full'
-            size='sm'
-            color='primary'
-            variant='flat'
-            isLoading={signRunning}
-            onPress={runSign}
-          >
-            立即打卡
-          </Button>
-
-          {signResult && (
-            <p className='text-xs text-default-500'>{signResult}</p>
-          )}
-        </CardBody>
-      </Card>
-
-      <Card className='w-full'>
-        <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>评论图片</h3>
           <p className='text-sm text-default-500'>
             上传本地图片，评论时随机带一张。不上传也可以，评论就是纯文字。
@@ -383,6 +343,48 @@ const MorePage = () => {
             <p>· 自己的说说会跳过；每次动作之间间隔 1.5 秒，避免请求过密。</p>
             <p>· 需要当前账号已登录；未登录时无法取到 QQ 空间凭证。</p>
           </div>
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>
+          <p className='text-sm text-default-500'>
+            调用 ti.qq.com 的打卡接口，完成日签卡、晚安卡、收集卡。每天到设定时间执行一次，开关与时间对所有实例生效。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用自动打卡'
+            description='开启后每天到设定时间自动打一次卡'
+            value={config.qqSignAutoEnabled === true}
+            onValueChange={(v) => update('qqSignAutoEnabled', v)}
+          />
+
+          <Input
+            label='每天执行时间'
+            placeholder='HH:mm'
+            value={String(config.qqSignAutoTime ?? '00:00')}
+            onValueChange={(v) => update('qqSignAutoTime', v)}
+            description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点'
+          />
+
+          <Button
+            radius='full'
+            size='sm'
+            color='primary'
+            variant='flat'
+            isLoading={signRunning}
+            onPress={runSign}
+          >
+            立即打卡
+          </Button>
+
+          {signResult && (
+            <p className='text-xs text-default-500'>{signResult}</p>
+          )}
+
+          <p className='text-xs text-default-400'>修改后点上方「保存」生效。</p>
         </CardBody>
       </Card>
     </div>
