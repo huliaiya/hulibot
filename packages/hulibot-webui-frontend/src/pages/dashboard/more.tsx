@@ -136,7 +136,26 @@ const MorePage = () => {
     }
   };
 
-  const runSign = async () => {    try {
+  const fetchLevel = async () => {
+    try {
+      setLevelLoading(true);
+      const resp = await fetch(`${RUN_BASE}/qqsign/level`);
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '获取失败');
+      setLevelInfo(data.data || {});
+    } catch (e) {
+      toast.error('获取等级失败: ' + (e as Error).message);
+    } finally {
+      setLevelLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (view === 'sign') fetchLevel();
+  }, [view]);
+
+  const runSign = async () => {
+    try {
       setSignRunning(true);
       setSignResult('');
       const resp = await fetch(`${RUN_BASE}/qqsign/run`, { method: 'GET' });
