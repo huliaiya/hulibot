@@ -239,6 +239,33 @@ function saveQzoneLiked (ctx, map) {
   } catch (e) {}
 }
 
+function qzoneCommentedFile (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '');
+  if (!uin) return null;
+  return path.join(ctx.dataPath, 'qzone-commented-' + uin + '.json');
+}
+
+function loadQzoneCommented (ctx) {
+  const p = qzoneCommentedFile(ctx);
+  if (!p) return {};
+  try {
+    const obj = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveQzoneCommented (ctx, map) {
+  const p = qzoneCommentedFile(ctx);
+  if (!p) return;
+  try {
+    const keys = Object.keys(map).sort();
+    while (keys.length > 2000) delete map[keys.shift()];
+    fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
+  } catch (e) {}
+}
+
 /** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
 async function qzoneLikeTick (ctx, options = {}) {
   const auth = await qzoneAuth(ctx);
@@ -252,15 +279,25 @@ async function qzoneLikeTick (ctx, options = {}) {
   );
   const feeds = Array.isArray(data.feeds) ? data.feeds : [];
   const liked = loadQzoneLiked(ctx);
+  const commented = loadQzoneCommented(ctx);
+  const likeEnabled = currentConfig.qzoneLikeEnabled === true;
+  const commentEnabled = currentConfig.qzoneCommentEnabled === true;
+  const commentText = String(currentConfig.qzoneCommentText || '').trim();
+  const self = ctx.core.selfInfo || {};
   const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
-  // 只处理最近几个周期内发出的说说，避免刚开启时把历史动态全赞一遍
+  // 只处理最近几个周期内发出的说说，避免刚开启时把历史动态全翻出来
   const maxAgeMs = options.maxAgeMs || Math.max(30 * 60 * 1000, intervalMin * 60000 * 3);
-  const maxLikes = options.limit || 0;
+  const maxActions = options.limit || 0;
   const now = Date.now();
-  const result = { total: feeds.length, liked: 0, skipped: 0, failed: 0 };
+  const result = { total: feeds.length, liked: 0, commented: 0, skipped: 0, failed: 0 };
+
+  if (!likeEnabled && !commentEnabled) {
+    result.skipped = feeds.length;
+    return result;
+  }
 
   for (const entry of feeds) {
-    if (maxLikes && result.liked >= maxLikes) break;
+    if (maxActions && result.liked + result.commented >= maxActions) break;
     const feed = entry && entry.feed;
     if (!feed) continue;
     const common = feed.cell_common || {};
@@ -273,31 +310,67 @@ async function qzoneLikeTick (ctx, options = {}) {
     if (!likeKey || !unionId) { result.skipped++; continue; }
     if (authorUin && authorUin === auth.uin) { result.skipped++; continue; }
     if (timeSec && timeSec * 1000 < now - maxAgeMs) { result.skipped++; continue; }
-    if (liked[likeKey]) { result.skipped++; continue; }
 
-    try {
-      const body = { like_key: likeKey, union_id: unionId, like_type: 1 };
-      if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
-      await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'DoLike', '0x9699', '1', body);
-      liked[likeKey] = now;
-      result.liked++;
-      ctx.logger.info('[秒赞] 已点赞 作者=' + (authorUin || '?') + ' 时间=' + timeSec);
-    } catch (e) {
-      result.failed++;
-      ctx.logger.warn('[秒赞] 点赞失败: ' + ((e && e.message) || e));
+    const needLike = likeEnabled && !liked[likeKey];
+    const needComment = commentEnabled && !!commentText && !commented[likeKey];
+    if (!needLike && !needComment) { result.skipped++; continue; }
+
+    if (needLike) {
+      try {
+        const body = { like_key: likeKey, union_id: unionId, like_type: 1 };
+        if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
+        await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'DoLike', '0x9699', '1', body);
+        liked[likeKey] = now;
+        result.liked++;
+        ctx.logger.info('[空间] 已点赞 作者=' + (authorUin || '?') + ' 时间=' + timeSec);
+      } catch (e) {
+        result.failed++;
+        ctx.logger.warn('[空间] 点赞失败: ' + ((e && e.message) || e));
+      }
+      await sleep(1500);
     }
-    // 两次点赞之间留间隔，避免请求过密
-    await sleep(1500);
+
+    if (needComment) {
+      try {
+        const body = {
+          union_id: unionId,
+          comment: {
+            user: { uin: auth.uin, uid: String(self.uid || ''), nick: String(self.nick || '') },
+            content: [{
+              content: commentText,
+              media_items: [],
+              name: '',
+              type: 0,
+              uid: '',
+              uin: '',
+              url: '',
+              who: 0
+            }]
+          }
+        };
+        if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
+        await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'AddComment', '0x9676', '1', body);
+        commented[likeKey] = now;
+        result.commented++;
+        ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + ' 内容=' + commentText);
+      } catch (e) {
+        result.failed++;
+        ctx.logger.warn('[空间] 评论失败: ' + ((e && e.message) || e));
+      }
+      await sleep(1500);
+    }
   }
 
   saveQzoneLiked(ctx, liked);
+  saveQzoneCommented(ctx, commented);
   return result;
 }
 
 /** 30 秒心跳：开关和间隔都读 currentConfig，配置热加载后自动生效 */
 function startQzoneLikeLoop (ctx) {
   setInterval(() => {
-    if (currentConfig.qzoneLikeEnabled !== true) return;
+    const anyEnabled = currentConfig.qzoneLikeEnabled === true || currentConfig.qzoneCommentEnabled === true;
+    if (!anyEnabled) return;
     const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
     if (Date.now() - qzoneLastRunAt < intervalMin * 60000) return;
     if (qzoneRunning) return;
@@ -776,9 +849,11 @@ let currentConfig = {
   grabReplyText: "🎉 抢到红包啦",
   notifyEnabled: false,
   notifyUins: "",
-  // QQ 空间秒赞
+  // QQ 空间秒赞 / 评论
   qzoneLikeEnabled: false,
-  qzoneLikeIntervalMin: 10
+  qzoneLikeIntervalMin: 10,
+  qzoneCommentEnabled: false,
+  qzoneCommentText: "赞一个"
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -813,9 +888,11 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包通知</h3><p>抢到红包后，把结果私聊发给指定的 QQ 号。</p>'),
     ctx.HulibotConfig.boolean("notifyEnabled", "启用抢包通知", false, "开启后抢到红包会给下方 QQ 发私聊"),
     ctx.HulibotConfig.text("notifyUins", "通知QQ号", "", "多个号用逗号或空格分隔"),
-    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间秒赞</h3><p>定时检查好友动态，给新发的说说点赞。</p>'),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间</h3><p>定时检查好友动态，自动点赞和评论。</p>'),
     ctx.HulibotConfig.boolean("qzoneLikeEnabled", "启用空间秒赞", false, "开启后按间隔检查好友动态并点赞"),
-    ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上")
+    ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上"),
+    ctx.HulibotConfig.boolean("qzoneCommentEnabled", "启用空间评论", false, "开启后给新说说自动评论"),
+    ctx.HulibotConfig.text("qzoneCommentText", "评论内容", "赞一个", "自动评论时使用的文本")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {

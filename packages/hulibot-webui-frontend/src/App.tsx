@@ -29,7 +29,7 @@ const PluginPage = lazy(() => import('@/pages/dashboard/plugin'));
 const PluginStorePage = lazy(() => import('@/pages/dashboard/plugin_store'));
 const ExtensionPage = lazy(() => import('@/pages/dashboard/extension'));
 const RedPacketPage = lazy(() => import('@/pages/dashboard/red_packet'));
-const QzoneLikePage = lazy(() => import('@/pages/dashboard/qzone_like'));
+const MorePage = lazy(() => import('@/pages/dashboard/more'));
 const InstancesPage = lazy(() => import('@/pages/dashboard/instances'));
 
 function App () {
@@ -86,7 +86,7 @@ function AppRoutes () {
         <Route path='plugin_store' element={<PluginStorePage />} />
         <Route path='extension' element={<ExtensionPage />} />
         <Route path='red_packet' element={<RedPacketPage />} />
-        <Route path='qzone_like' element={<QzoneLikePage />} />
+        <Route path='more' element={<MorePage />} />
         <Route path='instances' element={<InstancesPage />} />
         <Route path='about' element={<AboutPage />} />
       </Route>

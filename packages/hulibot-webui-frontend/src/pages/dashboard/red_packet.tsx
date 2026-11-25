@@ -266,9 +266,9 @@ const RedPacketPage = () => {
         <CardBody className='flex flex-col gap-3'>
           <div className='flex items-center justify-between gap-3 rounded-xl border border-default-200/60 px-4 py-3 dark:border-default-100/10'>
             <div className='flex min-w-0 flex-col gap-1'>
-              <span className='text-sm font-medium'>QQ 空间秒赞</span>
+              <span className='text-sm font-medium'>QQ 空间秒赞 / 评论</span>
               <span className='text-xs text-default-500'>
-                定时检查好友动态，自动给新发的说说点赞
+                定时检查好友动态，自动点赞和评论
               </span>
             </div>
             <Button
@@ -277,7 +277,7 @@ const RedPacketPage = () => {
               color='primary'
               variant='flat'
               className='shrink-0'
-              onPress={() => navigate('/qzone_like')}
+              onPress={() => navigate('/more')}
             >
               打开
             </Button>

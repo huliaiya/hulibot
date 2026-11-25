@@ -12,6 +12,7 @@ import {
   LuStore,
   LuPuzzle,
   LuUsers,
+  LuSparkles,
 } from 'react-icons/lu';
 
 const RedPacketIcon = ({ className }: { className?: string; }) => (
@@ -93,6 +94,11 @@ export const siteConfig = {
       label: '红包设置',
       icon: <RedPacketIcon className='w-5 h-5' />,
       href: '/red_packet',
+    },
+    {
+      label: '更多功能',
+      icon: <LuSparkles className='w-5 h-5' />,
+      href: '/more',
     },
     {
       label: '机器人实例',

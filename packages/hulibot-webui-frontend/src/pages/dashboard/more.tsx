@@ -3,7 +3,6 @@ import { Card, CardBody, CardHeader } from '@heroui/card';
 import { Input } from '@heroui/input';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { useNavigate } from 'react-router-dom';
 
 import PageLoading from '@/components/page_loading';
 import SwitchCard from '@/components/switch_card';
@@ -13,25 +12,27 @@ import { serverRequest } from '@/utils/request';
 const API_BASE = '/Plugin/ext/hulibot-plugin-builtin';
 const RUN_URL = '/plugin/hulibot-plugin-builtin/api/qzone/run';
 
-interface QzoneConfig {
+interface MoreConfig {
   qzoneLikeEnabled?: boolean;
   qzoneLikeIntervalMin?: number;
+  qzoneCommentEnabled?: boolean;
+  qzoneCommentText?: string;
   [key: string]: unknown;
 }
 
 interface RunResult {
   total?: number;
   liked?: number;
+  commented?: number;
   skipped?: number;
   failed?: number;
 }
 
-const QzoneLikePage = () => {
-  const navigate = useNavigate();
+const MorePage = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
-  const [config, setConfig] = useState<QzoneConfig | null>(null);
+  const [config, setConfig] = useState<MoreConfig | null>(null);
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
 
@@ -41,7 +42,7 @@ const QzoneLikePage = () => {
       setLoadError('');
       const { data } = await serverRequest.get<{
         code: number;
-        data: QzoneConfig;
+        data: MoreConfig;
         message?: string;
       }>(`${API_BASE}/config`);
       if (data.code !== 0) throw new Error(data.message || '获取配置失败');
@@ -62,7 +63,7 @@ const QzoneLikePage = () => {
     loadConfig();
   }, []);
 
-  const update = <K extends keyof QzoneConfig>(key: K, value: QzoneConfig[K]) => {
+  const update = <K extends keyof MoreConfig>(key: K, value: MoreConfig[K]) => {
     setConfig(prev => (prev ? { ...prev, [key]: value } : prev));
   };
 
@@ -106,14 +107,9 @@ const QzoneLikePage = () => {
         <Card className='w-full'>
           <CardBody className='flex flex-col items-start gap-3'>
             <p className='text-default-500'>{loadError || '无法读取配置。'}</p>
-            <div className='flex gap-2'>
-              <Button radius='full' variant='flat' onPress={loadConfig}>
-                重新加载
-              </Button>
-              <Button radius='full' variant='light' onPress={() => navigate('/red_packet')}>
-                返回红包设置
-              </Button>
-            </div>
+            <Button radius='full' variant='flat' onPress={loadConfig}>
+              重新加载
+            </Button>
           </CardBody>
         </Card>
       </div>
@@ -122,13 +118,13 @@ const QzoneLikePage = () => {
 
   return (
     <div className='p-2 md:p-4 flex flex-col gap-4'>
-      <title>空间秒赞 - hulibot WebUI</title>
+      <title>更多功能 - hulibot WebUI</title>
 
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>QQ 空间秒赞</h3>
           <p className='text-sm text-default-500'>
-            定时检查好友动态，给新发布的说说点赞。开关与间隔对所有实例生效，每个实例各自执行。
+            定时检查好友动态，给新发布的说说点赞。开关与间隔对所有实例生效，各实例按自己的账号执行。
           </p>
         </CardHeader>
         <CardBody className='flex flex-col gap-4'>
@@ -146,7 +142,35 @@ const QzoneLikePage = () => {
             onValueChange={(v) => update('qzoneLikeIntervalMin', Number(v) || 10)}
             description='最短 1 分钟。建议 10 分钟以上，太频繁容易触发风控'
           />
+        </CardBody>
+      </Card>
 
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 空间评论</h3>
+          <p className='text-sm text-default-500'>
+            给检查到的新说说自动留一条评论，和秒赞共用同一个检查间隔。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用空间评论'
+            description='开启后给新说说自动评论'
+            value={config.qzoneCommentEnabled === true}
+            onValueChange={(v) => update('qzoneCommentEnabled', v)}
+          />
+
+          <Input
+            label='评论内容'
+            value={String(config.qzoneCommentText ?? '')}
+            onValueChange={(v) => update('qzoneCommentText', v)}
+            description='自动评论时使用的文本，留空则不会评论'
+          />
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardBody className='flex flex-col gap-3'>
           <div className='flex flex-wrap items-center gap-2'>
             <Button
               radius='full'
@@ -165,33 +189,26 @@ const QzoneLikePage = () => {
             >
               保存
             </Button>
-            <Button radius='full' variant='light' onPress={() => navigate('/red_packet')}>
-              返回红包设置
-            </Button>
           </div>
 
           {lastResult && (
             <div className='rounded-xl bg-default-100/60 px-4 py-3 text-xs text-default-600 dark:bg-default-100/10'>
               本轮结果：共 {lastResult.total ?? 0} 条动态，点赞 {lastResult.liked ?? 0} 条，
-              跳过 {lastResult.skipped ?? 0} 条，失败 {lastResult.failed ?? 0} 条
+              评论 {lastResult.commented ?? 0} 条，跳过 {lastResult.skipped ?? 0} 条，
+              失败 {lastResult.failed ?? 0} 条
             </div>
           )}
-        </CardBody>
-      </Card>
 
-      <Card className='w-full'>
-        <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-sm font-semibold text-default-700'>规则说明</h3>
-        </CardHeader>
-        <CardBody className='flex flex-col gap-2 text-xs text-default-500'>
-          <p>· 只给最近一小时内新发的说说点赞，刚开启时不会翻旧账。</p>
-          <p>· 同一个说说只点一次，点赞记录按账号保存在本地。</p>
-          <p>· 自己的说说会跳过；每条之间间隔 1.5 秒，避免请求过密。</p>
-          <p>· 需要当前账号已登录；未登录时无法取到 QQ 空间凭证。</p>
+          <div className='flex flex-col gap-1 text-xs text-default-500'>
+            <p>· 只处理最近一小时内新发的说说，刚开启时不会翻旧账。</p>
+            <p>· 同一条说说只点赞、评论各一次，记录按账号保存在本地。</p>
+            <p>· 自己的说说会跳过；每次动作之间间隔 1.5 秒，避免请求过密。</p>
+            <p>· 需要当前账号已登录；未登录时无法取到 QQ 空间凭证。</p>
+          </div>
         </CardBody>
       </Card>
     </div>
   );
 };
 
-export default QzoneLikePage;
+export default MorePage;
