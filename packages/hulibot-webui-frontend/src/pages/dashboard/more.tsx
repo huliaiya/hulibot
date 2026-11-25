@@ -213,8 +213,8 @@ const MorePage = () => {
           <Card className='w-full'>
             <CardBody className='flex flex-row items-center justify-between gap-3'>
               <div className='flex min-w-0 flex-col gap-1'>
-                <span className='text-base font-semibold text-default-700'>QQ 每日打卡</span>
-                <span className='text-sm text-default-500'>日签卡、晚安卡、收集卡</span>
+                <span className='text-base font-semibold text-default-700'>QQ 等级加速</span>
+                <span className='text-sm text-default-500'>日签卡、晚安卡、收集卡等每日任务</span>
               </div>
               <Button
                 radius='full'
@@ -553,8 +553,9 @@ const MorePage = () => {
         <>
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>          <p className='text-sm text-default-500'>
-            调用 ti.qq.com 的打卡接口，完成日签卡、晚安卡、收集卡。每天到设定时间执行一次，开关与时间对所有实例生效。
+          <h3 className='text-lg font-semibold text-default-700'>QQ 等级加速</h3>
+          <p className='text-sm text-default-500'>
+            调用 ti.qq.com 的每日任务接口，完成日签卡、晚安卡、收集卡，为 QQ 等级加速。每天到设定时间执行一次，开关与时间对所有实例生效。
           </p>
         </CardHeader>
         <CardBody className='flex flex-col gap-4'>

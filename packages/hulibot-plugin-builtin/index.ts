@@ -701,7 +701,7 @@ function startQzoneLikeLoop (ctx) {
   }, 30000);
 }
 
-// ==================== QQ 每日打卡 ====================
+// ==================== QQ 等级加速（每日打卡） ====================
 // 参考 ZakoAlice/QQSignAuto：ti.qq.com 的 H5 打卡接口，
 // 票据取内核 getCookies('ti.qq.com') 的 p_skey（skey 兜底），bkn = gtk(p_skey)。
 
@@ -1595,8 +1595,8 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
     ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
     ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
-    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 每日打卡</h3><p>调用 ti.qq.com 的 H5 打卡接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
-    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到下面设置的时间自动打卡一次"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
+    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
