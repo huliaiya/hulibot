@@ -443,8 +443,8 @@ async function uploadQzoneImage (ctx, source) {
     const base64 = fs.readFileSync(local.path).toString('base64');
     const body = new URLSearchParams(buildUploadBody(
       auth.uin,
-      toStr(auth.skey),
-      toStr(auth.pskey),
+      String(auth.skey || ''),
+      String(auth.pskey || ''),
       auth.gtk,
       base64
     )).toString();
@@ -816,13 +816,100 @@ function startQqSignLoop (ctx) {
 }
 
 // ==================== QQ 空间自动发说说 ====================
-// 走 Qzone 网页的发布接口，尾巴由服务端决定；via 为实验字段，不保证生效
+// 走 Qzone 网页的发布 / 删除接口
 const QZONE_PUBLISH_URL = 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_publish_v6';
+
+function qzonePostPendingFile (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '');
+  if (!uin) return null;
+  return path.join(ctx.dataPath, 'qzone-post-pending-' + uin + '.json');
+}
+
+function loadPostPending (ctx) {
+  const p = qzonePostPendingFile(ctx);
+  if (!p) return [];
+  try {
+    const a = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return Array.isArray(a) ? a : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function savePostPending (ctx, list) {
+  const p = qzonePostPendingFile(ctx);
+  if (!p) return;
+  try {
+    fs.writeFileSync(p, JSON.stringify(list));
+  } catch (e) {}
+}
+
+async function qzoneDeleteMood (ctx, tid) {
+  const auth = await qzoneAuth(ctx);
+  const referer = 'https://user.qzone.qq.com/' + auth.uin;
+  const body = new URLSearchParams({
+    uin: String(auth.uin),
+    hostuin: String(auth.uin),
+    tid,
+    t1: tid,
+    format: 'json',
+    qzreferrer: referer
+  }).toString();
+  const urls = [
+    'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
+    'https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
+    'https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const text = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Cookie: auth.cookie,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Referer: referer,
+          Origin: 'https://user.qzone.qq.com'
+        },
+        body,
+        signal: AbortSignal.timeout(20000)
+      }).then((r) => r.text());
+      const json = JSON.parse(text);
+      if (Number(json && json.code) === 0) {
+        if (lastErr) ctx.logger.info('[说说] 删除接口回退成功');
+        return json;
+      }
+      lastErr = new Error('code=' + (json && json.code) + ' ' + (json.message || ''));
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('删除失败');
+}
 
 async function qzonePublishOnce (ctx) {
   const text = String(currentConfig.qzonePostText || '').trim();
-  if (!text) throw new Error('说说内容为空，先在配置里填写');
+  const imageUrls = String(currentConfig.qzonePostImages || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!text && !imageUrls.length) throw new Error('说说内容和图片都为空，先在配置里填写');
   const auth = await qzoneAuth(ctx);
+
+  // 图片先上传到 Qzone 换 richval，多张用 \t 分隔
+  let richval = '';
+  if (imageUrls.length) {
+    const parts = [];
+    for (const u of imageUrls.slice(0, 9)) {
+      try {
+        parts.push(await uploadQzoneImage(ctx, await fetchImageAsBase64(u)));
+      } catch (e) {
+        ctx.logger.warn('[说说] 图片处理失败: ' + ((e && e.message) || e));
+      }
+    }
+    richval = parts.join('\t');
+  }
+
   const params = {
     syn_tweet_verson: '1',
     paramstr: '1',
@@ -830,7 +917,7 @@ async function qzonePublishOnce (ctx) {
     con: text,
     feedversion: '1',
     ver: '1',
-    ugc_right: '1',
+    ugc_right: String(currentConfig.qzonePostRight || '1'),
     to_sign: '0',
     hostuin: String(auth.uin),
     code_version: '1',
@@ -839,6 +926,11 @@ async function qzonePublishOnce (ctx) {
     plat: 'qzone',
     source: 'ic'
   };
+  if (richval) {
+    params.richtype = '1';
+    params.richval = richval;
+    params.subrichtype = '1';
+  }
   const text2 = await fetch(QZONE_PUBLISH_URL + '?g_tk=' + auth.gtk, {
     method: 'POST',
     headers: {
@@ -847,7 +939,7 @@ async function qzonePublishOnce (ctx) {
       Referer: 'https://user.qzone.qq.com/' + auth.uin
     },
     body: new URLSearchParams(params).toString(),
-    signal: AbortSignal.timeout(20000)
+    signal: AbortSignal.timeout(30000)
   }).then((r) => r.text());
   let json = null;
   try {
@@ -858,14 +950,52 @@ async function qzonePublishOnce (ctx) {
   const code = Number(json && json.code);
   if (code !== 0) throw new Error('发说说失败 code=' + code + ' ' + (json.message || ''));
   const data = (json && json.data) || {};
-  ctx.logger.info('[说说] 已发布 tid=' + (data.tid || data.feedid || '?') + (data.feedskey ? '' : ''));
-  return data;
+  const tid = String(data.tid || json.tid || json.t1_tid || '');
+  ctx.logger.info('[说说] 已发布 tid=' + (tid || '?') + (richval ? ' 带图' : ''));
+
+  if (currentConfig.qzonePostDeleteAfter === true && tid) {
+    const list = loadPostPending(ctx);
+    list.push({ tid, deleteAt: Date.now() + 24 * 3600 * 1000 });
+    savePostPending(ctx, list);
+    ctx.logger.info('[说说] 已加入 24 小时后删除队列');
+  }
+  return { ...data, tid };
 }
+
+function startPostCleanupLoop (ctx) {
+  setInterval(async () => {
+    const list = loadPostPending(ctx);
+    if (!list.length) return;
+    const now = Date.now();
+    const rest = [];
+    for (const item of list) {
+      if (!item || !item.tid) continue;
+      if (Number(item.deleteAt) > now) {
+        rest.push(item);
+        continue;
+      }
+      try {
+        await qzoneDeleteMood(ctx, item.tid);
+        ctx.logger.info('[说说] 已按设置删除 tid=' + item.tid);
+      } catch (e) {
+        item.tries = Number(item.tries || 0) + 1;
+        if (item.tries >= 10) {
+          ctx.logger.warn('[说说] 删除连续失败 10 次，放弃 tid=' + item.tid + '：' + ((e && e.message) || e));
+        } else {
+          ctx.logger.warn('[说说] 定时删除失败（第 ' + item.tries + ' 次，将重试）: ' + ((e && e.message) || e));
+          rest.push(item);
+        }
+      }
+    }
+    savePostPending(ctx, rest);
+  }, 60000);
+}
+
 
 function startQzonePostLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qzonePostEnabled !== true) return;
-    if (!String(currentConfig.qzonePostText || '').trim()) return;
+    if (!String(currentConfig.qzonePostText || '').trim() && !String(currentConfig.qzonePostImages || '').trim()) return;
     if (qzonePostRunning) return;
     const mode = String(currentConfig.qzonePostMode || 'interval');
     if (mode === 'daily') {
@@ -1309,6 +1439,7 @@ function installRedPacketProbe(ctx) {
   startQzoneLikeLoop(ctx);
   startQqSignLoop(ctx);
   startQzonePostLoop(ctx);
+  startPostCleanupLoop(ctx);
 
   // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
   try {
@@ -1377,7 +1508,10 @@ let currentConfig = {
   qzonePostMode: "interval",
   qzonePostIntervalMin: 10,
   qzonePostTime: "00:00",
-  qzonePostText: ""
+  qzonePostText: "",
+  qzonePostRight: "1",
+  qzonePostDeleteAfter: false,
+  qzonePostImages: ""
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -1436,7 +1570,14 @@ const plugin_init = async (ctx) => {
     ], "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
     ctx.HulibotConfig.number("qzonePostIntervalMin", "间隔（分钟）", 10, "按间隔模式下生效"),
     ctx.HulibotConfig.text("qzonePostTime", "每天时间", "00:00", "每天定时模式下生效，HH:mm"),
-    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容")
+    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容，可留空只发图"),
+    ctx.HulibotConfig.select("qzonePostRight", "可见范围", "1", [
+      { label: "所有人", value: "1" },
+      { label: "仅QQ好友", value: "4" },
+      { label: "私密（仅自己）", value: "64" }
+    ], "发布时使用的查看权限"),
+    ctx.HulibotConfig.boolean("qzonePostDeleteAfter", "24 小时后自动删除", false, "开启后发布的说说会在 24 小时后自动删除"),
+    ctx.HulibotConfig.text("qzonePostImages", "说说图片链接", "", "每行一条，发布时全部带上；不保存到本地")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {

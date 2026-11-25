@@ -418,8 +418,39 @@ const MorePage = () => {
             value={String(config.qzonePostText ?? '')}
             onValueChange={(v) => update('qzonePostText', v)}
             onBlur={() => patchAndSave({ qzonePostText: String(config.qzonePostText ?? '') })}
-            description='内容留空时不会发布，修改后失焦保存'
+            description='内容留空时只发图片；修改后失焦保存'
             minRows={3}
+          />
+
+          <Textarea
+            label='说说图片链接（一行一个）'
+            placeholder={'https://example.com/a.png\nhttps://api.example.com/random'}
+            value={String(config.qzonePostImages ?? '')}
+            onValueChange={(v) => update('qzonePostImages', v)}
+            onBlur={() => patchAndSave({ qzonePostImages: String(config.qzonePostImages ?? '') })}
+            description='发布时全部带上，不保存到本地；每行一个图片地址'
+            minRows={2}
+          />
+
+          <Select
+            label='可见范围'
+            selectedKeys={[String(config.qzonePostRight ?? '1')]}
+            onSelectionChange={(keys) => {
+              const v = Array.from(keys)[0];
+              if (v) patchAndSave({ qzonePostRight: String(v) });
+            }}
+            description='发布时使用的查看权限'
+          >
+            <SelectItem key='1'>所有人</SelectItem>
+            <SelectItem key='4'>仅 QQ 好友</SelectItem>
+            <SelectItem key='64'>私密（仅自己）</SelectItem>
+          </Select>
+
+          <SwitchCard
+            label='24 小时后自动删除'
+            description='开启后，通过本插件发布的说说会在 24 小时后自动删除'
+            value={config.qzonePostDeleteAfter === true}
+            onValueChange={(v) => patchAndSave({ qzonePostDeleteAfter: v })}
           />
 
           <Button
