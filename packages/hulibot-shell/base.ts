@@ -754,13 +754,16 @@ export async function NCoreInitShell () {
         if (!/^\d{5,12}$/.test(key)) continue;
         const prev = roster[key] as { nick?: string; faceUrl?: string; lastLoginAt?: number } | undefined;
         // 临时消息里的昵称/头像可能为空，不要用空值覆盖已有信息
+        const nextNick = entry.nick || prev?.nick || '';
+        const nextFace = entry.faceUrl || prev?.faceUrl || '';
+        // 内容没变化就不重写文件，这个函数每 30 秒会被调一次
+        if (!prev || prev.nick !== nextNick || prev.faceUrl !== nextFace) changed = true;
         roster[key] = {
           uin: key,
-          nick: entry.nick || prev?.nick || '',
-          faceUrl: entry.faceUrl || prev?.faceUrl || '',
+          nick: nextNick,
+          faceUrl: nextFace,
           lastLoginAt: prev?.lastLoginAt || Date.now()
         };
-        changed = true;
       }
       if (changed) {
         fs.writeFileSync(rosterPath, JSON.stringify(roster, null, 2), 'utf-8');

@@ -2,7 +2,6 @@ import { RequestHandler } from 'express';
 import { existsSync, readdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 import { webUiPathWrapper } from '@/hulibot-webui-backend/index';
-import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 import { sendError, sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
 import compressing from 'compressing';
 import { Readable } from 'node:stream';

@@ -27,7 +27,8 @@ function getHulibotConfigPath (): string {
     const found = readdirSync(webUiPathWrapper.configPath)
       .filter(f => /^hulibot_\d+\.json$/.test(f))
       .sort();
-    if (found.length) return resolve(webUiPathWrapper.configPath, found[0]);
+    const first = found[0];
+    if (first) return resolve(webUiPathWrapper.configPath, first);
   } catch {
     // 目录不存在时忽略
   }

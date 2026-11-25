@@ -440,18 +440,26 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
       JSON.stringify({ port, token, autoLoginAccount: account }, null, 2),
       'utf8'
     );
-    // 同步写一份 hulibot_<uin>.json，让实例页能在未登录时也显示绑定账号
+    // 同步建一份 hulibot_<uin>.json，让实例页能在未登录时也显示绑定账号。
+    // 必须是软链：直接复制一份普通文件会让后面的共享链接逻辑跳过他，
+    // 导致这个账号的配置变成独立副本，改一处不生效。
     if (account) {
       const uinCfgPath = path.join(configDir, `hulibot_${account}.json`);
       if (!fs.existsSync(uinCfgPath)) {
-        const mainUinCfg = path.join(currentWorkdir, 'config', `hulibot_${account}.json`);
-        const source = fs.existsSync(mainUinCfg)
-          ? mainUinCfg
-          : path.join(currentWorkdir, 'config', 'hulibot.json');
-        if (fs.existsSync(source)) {
-          fs.copyFileSync(source, uinCfgPath);
-        } else {
-          fs.writeFileSync(uinCfgPath, JSON.stringify({}, null, 2), 'utf8');
+        const canonicalPath = path.join(currentWorkdir, 'config', 'hulibot.json');
+        try {
+          if (fs.existsSync(canonicalPath)) {
+            fs.symlinkSync(canonicalPath, uinCfgPath);
+          } else {
+            fs.writeFileSync(uinCfgPath, JSON.stringify({}, null, 2), 'utf8');
+          }
+        } catch {
+          // 链接失败时退回普通文件，不阻断创建流程
+          try {
+            fs.writeFileSync(uinCfgPath, JSON.stringify({}, null, 2), 'utf8');
+          } catch {
+            // 忽略
+          }
         }
       }
     }
@@ -636,7 +644,7 @@ async function getInstanceCredential (port: number, token: string): Promise<stri
  */
 export const ProxyInstanceHandler: RequestHandler = async (req, res) => {
   try {
-    const rawName = String(req.params?.name || '').trim();
+    const rawName = String(req.params?.['name'] || '').trim();
     const dirName = normalizeInstanceName(rawName);
     if (!dirName) {
       return sendError(res, '实例名不合法');
@@ -671,7 +679,7 @@ export const ProxyInstanceHandler: RequestHandler = async (req, res) => {
     }
 
     // Express 5 的 *splat 会把剩余路径放进 params.splat（数组或字符串）
-    const splat = req.params?.splat as string | string[] | undefined;
+    const splat = req.params?.['splat'] as string | string[] | undefined;
     const subPath = Array.isArray(splat)
       ? '/' + splat.join('/')
       : '/' + String(splat || '');

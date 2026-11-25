@@ -507,7 +507,7 @@ function installRedPacketProbe(ctx) {
       return rsp.result !== undefined ? Number(rsp.result) : undefined;
     };
     try {
-      const r = await doGrab('raw-object', wallet.pcBody, wallet.stringIndex, wallet.pbReserve);
+      const r = await doGrab('raw-object', wallet.pcBody, wallet.stringIndex, toBuf(wallet.pbReserve));
       if (r.amount && r.amount !== '0') {
         const cost = Date.now() - startAt;
         ctx.logger.info('[红包探针] 🎉 领取成功 ' + (parseInt(r.amount) / 100).toFixed(2) + ' 元（raw-object）');
