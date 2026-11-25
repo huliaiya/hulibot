@@ -59,6 +59,13 @@ const GUIDManager: React.FC<GUIDManagerProps> = ({ showRestart = true, compact =
 
   const isValidGUID = (guid: string) => /^[0-9a-fA-F]{32}$/.test(guid);
   const isValidMAC = (mac: string) => /^[0-9a-fA-F]{2}(-[0-9a-fA-F]{2}){5}$/.test(mac.trim().toLowerCase());
+
+  // 生成随机 MAC：首字节固定 02（本地管理、单播），其余随机
+  const handleRandomMAC = () => {
+    const hex = () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+    const parts = ['02', hex(), hex(), hex(), hex(), hex()];
+    setInputMAC(parts.join('-'));
+  };
   const isValidMachineId = (id: string) => /^[0-9a-fA-F]{16}$/.test(id.trim());
 
   // 前端实时计算 Linux GUID = MD5(machine-id + MAC)
@@ -783,6 +790,9 @@ const GUIDManager: React.FC<GUIDManagerProps> = ({ showRestart = true, compact =
         {/* 编辑 MAC 地址 */}
         <div className='flex flex-col gap-2'>
           <div className='text-sm font-medium text-default-700'>设置 MAC 地址</div>
+          <div className='text-xs text-default-500'>
+            每个实例的数据目录各自保存一份 MAC，设成不同值即可得到不同的设备 GUID
+          </div>
           <div className='flex items-center gap-2'>
             <Input
               size='sm'
@@ -797,6 +807,15 @@ const GUIDManager: React.FC<GUIDManagerProps> = ({ showRestart = true, compact =
               }}
               maxLength={17}
             />
+            <Button
+              size='sm'
+              variant='flat'
+              className='shrink-0'
+              onPress={handleRandomMAC}
+              startContent={<MdRefresh size={16} />}
+            >
+              随机生成
+            </Button>
           </div>
 
           {/* 实时 GUID 预览 */}
