@@ -153,6 +153,163 @@ function buildStatsMessage (ctx) {
   ].join('\n');
 }
 
+// ==================== QQ 空间秒赞 ====================
+// 定时拉取好友动态（GetFriendFeeds），给最近发的新说说点赞（DoLike）。
+// 依赖 QQ 空间网页侧的 p_skey / skey，由内核的 getCookies 提供。
+
+let qzoneLastRunAt = 0;
+let qzoneRunning = false;
+
+function bknHash (key) {
+  let h = 5381;
+  for (let i = 0; i < key.length; i++) h += (h << 5) + key.charCodeAt(i);
+  return h & 0x7fffffff;
+}
+
+async function qzoneAuth (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '');
+  if (!uin) throw new Error('未登录');
+  const cookies = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+  const pskey = String(cookies['p_skey'] || '');
+  const skey = String(cookies['skey'] || '');
+  if (!pskey && !skey) throw new Error('QQ 空间取票失败');
+  const parts = [];
+  for (const [k, v] of Object.entries(cookies || {})) {
+    if (v === undefined || v === null || v === '') continue;
+    parts.push(k + '=' + String(v));
+  }
+  parts.push('uin=o' + uin, 'p_uin=o' + uin);
+  return { uin, cookie: parts.join('; '), gtk: bknHash(pskey || skey) };
+}
+
+async function qzoneRpc (auth, service, method, cmd, type, body) {
+  const url = 'https://h5.qzone.qq.com/http2rpc/gotrpc/v1/' + service + '/' + method + '?g_tk=' + auth.gtk;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      Cookie: auth.cookie,
+      'Content-Type': 'application/json',
+      Origin: 'https://h5.qzone.qq.com',
+      Referer: 'https://h5.qzone.qq.com/pc-qzone/index.html',
+      'x-web-qua': 'V1_HT5_QZ_9.9.32_001_IDC_B',
+      'x-oidb': JSON.stringify({ uint32_command: cmd, uint32_service_type: type })
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000)
+  });
+  const text = await resp.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new Error('QQ 空间响应不是 JSON');
+  }
+  if (!json || json.retcode !== 0) {
+    throw new Error('QQ 空间请求失败 retcode=' + (json && json.retcode) + ' ' + ((json && json.message) || ''));
+  }
+  return (json && json.data) || {};
+}
+
+function qzoneLikedFile (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '');
+  if (!uin) return null;
+  return path.join(ctx.dataPath, 'qzone-liked-' + uin + '.json');
+}
+
+function loadQzoneLiked (ctx) {
+  const p = qzoneLikedFile(ctx);
+  if (!p) return {};
+  try {
+    const obj = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveQzoneLiked (ctx, map) {
+  const p = qzoneLikedFile(ctx);
+  if (!p) return;
+  try {
+    const keys = Object.keys(map).sort();
+    // 只保留最近 2000 条，防止文件无限增长
+    while (keys.length > 2000) delete map[keys.shift()];
+    fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
+  } catch (e) {}
+}
+
+/** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
+async function qzoneLikeTick (ctx, options = {}) {
+  const auth = await qzoneAuth(ctx);
+  const data = await qzoneRpc(
+    auth,
+    'trpc.qzone.feeds_reader.FeedsReader',
+    'GetFriendFeeds',
+    '0x97e5',
+    '0',
+    { refresh_id: auth.uin + '_' + Date.now() }
+  );
+  const feeds = Array.isArray(data.feeds) ? data.feeds : [];
+  const liked = loadQzoneLiked(ctx);
+  const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
+  // 只处理最近几个周期内发出的说说，避免刚开启时把历史动态全赞一遍
+  const maxAgeMs = options.maxAgeMs || Math.max(30 * 60 * 1000, intervalMin * 60000 * 3);
+  const maxLikes = options.limit || 0;
+  const now = Date.now();
+  const result = { total: feeds.length, liked: 0, skipped: 0, failed: 0 };
+
+  for (const entry of feeds) {
+    if (maxLikes && result.liked >= maxLikes) break;
+    const feed = entry && entry.feed;
+    if (!feed) continue;
+    const common = feed.cell_common || {};
+    const likeKey = String(common.cur_like_key || '').trim();
+    const unionId = common.union_id;
+    const author = (feed.cell_user_info && feed.cell_user_info.user) || {};
+    const authorUin = String(author.uin || '');
+    const timeSec = Number(common.time) || 0;
+
+    if (!likeKey || !unionId) { result.skipped++; continue; }
+    if (authorUin && authorUin === auth.uin) { result.skipped++; continue; }
+    if (timeSec && timeSec * 1000 < now - maxAgeMs) { result.skipped++; continue; }
+    if (liked[likeKey]) { result.skipped++; continue; }
+
+    try {
+      const body = { like_key: likeKey, union_id: unionId, like_type: 1 };
+      if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
+      await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'DoLike', '0x9699', '1', body);
+      liked[likeKey] = now;
+      result.liked++;
+      ctx.logger.info('[秒赞] 已点赞 作者=' + (authorUin || '?') + ' 时间=' + timeSec);
+    } catch (e) {
+      result.failed++;
+      ctx.logger.warn('[秒赞] 点赞失败: ' + ((e && e.message) || e));
+    }
+    // 两次点赞之间留间隔，避免请求过密
+    await sleep(1500);
+  }
+
+  saveQzoneLiked(ctx, liked);
+  return result;
+}
+
+/** 30 秒心跳：开关和间隔都读 currentConfig，配置热加载后自动生效 */
+function startQzoneLikeLoop (ctx) {
+  setInterval(() => {
+    if (currentConfig.qzoneLikeEnabled !== true) return;
+    const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
+    if (Date.now() - qzoneLastRunAt < intervalMin * 60000) return;
+    if (qzoneRunning) return;
+    qzoneRunning = true;
+    qzoneLastRunAt = Date.now();
+    qzoneLikeTick(ctx)
+      .then((r) => ctx.logger.info('[秒赞] 本轮完成 ' + JSON.stringify(r)))
+      .catch((e) => ctx.logger.warn('[秒赞] 执行失败: ' + ((e && e.message) || e)))
+      .finally(() => { qzoneRunning = false; });
+  }, 30000);
+}
+
 // 日志上限 2MB，超过就只保留最后 256KB，避免长期运行把磁盘写满
 function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
   try {
@@ -568,6 +725,9 @@ function installRedPacketProbe(ctx) {
     ctx.logger.info('[红包设置] 统计已就绪，累计 ' + s.totalCount + ' 个 / ' + (s.totalFen / 100).toFixed(2) + ' 元');
   } catch (e) {}
 
+  // QQ 空间秒赞心跳
+  startQzoneLikeLoop(ctx);
+
   // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
   try {
     const raw = fs.readFileSync(dumpPath, 'utf-8');
@@ -615,7 +775,10 @@ let currentConfig = {
   grabReply: false,
   grabReplyText: "🎉 抢到红包啦",
   notifyEnabled: false,
-  notifyUins: ""
+  notifyUins: "",
+  // QQ 空间秒赞
+  qzoneLikeEnabled: false,
+  qzoneLikeIntervalMin: 10
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -649,7 +812,10 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.text("grabReplyText", "抢到回复内容", "🎉 抢到红包啦", "可用 {amount} 表示金额（元）"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包通知</h3><p>抢到红包后，把结果私聊发给指定的 QQ 号。</p>'),
     ctx.HulibotConfig.boolean("notifyEnabled", "启用抢包通知", false, "开启后抢到红包会给下方 QQ 发私聊"),
-    ctx.HulibotConfig.text("notifyUins", "通知QQ号", "", "多个号用逗号或空格分隔")
+    ctx.HulibotConfig.text("notifyUins", "通知QQ号", "", "多个号用逗号或空格分隔"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间秒赞</h3><p>定时检查好友动态，给新发的说说点赞。</p>'),
+    ctx.HulibotConfig.boolean("qzoneLikeEnabled", "启用空间秒赞", false, "开启后按间隔检查好友动态并点赞"),
+    ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -762,6 +928,101 @@ Path: ${ctx.pluginPath}`
       res.json({ code: 0, data: r });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  // 临时诊断：验证 QQ 空间取票与好友动态拉取是否可用
+  ctx.router.getNoAuth("/qzone/probe", async (_req, res) => {
+    const out = {};
+    try {
+      const core = ctx.core;
+      const uin = String((core.selfInfo || {}).uin || '');
+      out.uin = uin;
+
+      const cookies = await core.apis.UserApi.getCookies('qzone.qq.com');
+      const pskey = String(cookies['p_skey'] || '');
+      const skey = String(cookies['skey'] || '');
+      out.hasPskey = !!pskey;
+      out.hasSkey = !!skey;
+      out.cookieKeys = Object.keys(cookies || {});
+      if (!pskey && !skey) {
+        res.json({ code: -1, data: out, message: '未取到 p_skey/skey' });
+        return;
+      }
+
+      const bkn = (key) => {
+        let h = 5381;
+        for (let i = 0; i < key.length; i++) h += (h << 5) + key.charCodeAt(i);
+        return h & 0x7fffffff;
+      };
+      // 参考实现是带上全部 cookie，只有 skey/pskey 会被判为未授权
+      const cookieParts = [];
+      for (const [k, v] of Object.entries(cookies || {})) {
+        if (v === undefined || v === null || v === '') continue;
+        cookieParts.push(k + '=' + String(v));
+      }
+      cookieParts.push('uin=o' + uin);
+      cookieParts.push('p_uin=o' + uin);
+      const cookieStr = cookieParts.join('; ');
+      out.cookieLen = cookieStr.length;
+
+      const gtk = bkn(pskey || skey);
+      const url = 'https://h5.qzone.qq.com/http2rpc/gotrpc/v1/trpc.qzone.feeds_reader.FeedsReader/GetFriendFeeds?g_tk=' + gtk;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Cookie: cookieStr,
+          'Content-Type': 'application/json',
+          Origin: 'https://h5.qzone.qq.com',
+          Referer: 'https://h5.qzone.qq.com/pc-qzone/index.html',
+          'x-web-qua': 'V1_HT5_QZ_9.9.32_001_IDC_B',
+          'x-oidb': JSON.stringify({ uint32_command: '0x97e5', uint32_service_type: '0' })
+        },
+        body: JSON.stringify({ refresh_id: uin + '_' + Date.now() }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const text = await resp.text();
+      out.httpStatus = resp.status;
+      out.bodyLen = text.length;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) {
+        out.bodyHead = text.slice(0, 200);
+      }
+      if (parsed) {
+        out.retcode = parsed.retcode;
+        out.message = parsed.message || '';
+        const feeds = parsed.data && parsed.data.feeds;
+        out.feedCount = Array.isArray(feeds) ? feeds.length : -1;
+        if (Array.isArray(feeds) && feeds.length) {
+          const first = feeds[0] && feeds[0].feed;
+          const common = (first && first.cell_common) || {};
+          out.firstHasLikeKey = !!(common.cur_like_key && String(common.cur_like_key).trim());
+          out.firstTime = common.time;
+        }
+      }
+      res.json({ code: 0, data: out });
+    } catch (e) {
+      out.error = String((e && e.message) || e);
+      res.json({ code: -1, data: out, message: out.error });
+    }
+  });
+
+  // 手动触发一轮秒赞（调试用）
+  // 可选参数：maxAgeMin 覆盖时间窗口（分钟），limit 限制最多点赞几条
+  ctx.router.getNoAuth("/qzone/run", async (req, res) => {
+    try {
+      const maxAgeMin = Number(req.query['maxAgeMin']);
+      const limit = Number(req.query['limit']);
+      const result = await qzoneLikeTick(ctx, {
+        maxAgeMs: Number.isFinite(maxAgeMin) && maxAgeMin > 0 ? maxAgeMin * 60000 : undefined,
+        limit: Number.isFinite(limit) && limit > 0 ? limit : undefined
+      });
+      res.json({ code: 0, data: result });
+    } catch (e) {
+      res.json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 

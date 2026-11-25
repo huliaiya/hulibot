@@ -4,6 +4,7 @@ import { Input, Textarea } from '@heroui/input';
 import { Select, SelectItem } from '@heroui/select';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import { useNavigate } from 'react-router-dom';
 
 import PageLoading from '@/components/page_loading';
 import SwitchCard from '@/components/switch_card';
@@ -32,6 +33,7 @@ interface RedPacketConfig {
 const API_BASE = '/Plugin/ext/hulibot-plugin-builtin';
 
 const RedPacketPage = () => {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<RedPacketConfig | null>(null);
@@ -253,6 +255,33 @@ const RedPacketPage = () => {
             description='可填多个，用逗号或空格分隔'
             minRows={2}
           />
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>更多功能</h3>
+          <p className='text-sm text-default-500'>同一账号下的其他自动化能力。</p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-3'>
+          <div className='flex items-center justify-between gap-3 rounded-xl border border-default-200/60 px-4 py-3 dark:border-default-100/10'>
+            <div className='flex min-w-0 flex-col gap-1'>
+              <span className='text-sm font-medium'>QQ 空间秒赞</span>
+              <span className='text-xs text-default-500'>
+                定时检查好友动态，自动给新发的说说点赞
+              </span>
+            </div>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              className='shrink-0'
+              onPress={() => navigate('/qzone_like')}
+            >
+              打开
+            </Button>
+          </div>
         </CardBody>
       </Card>
 
