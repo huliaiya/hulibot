@@ -44,6 +44,8 @@ const MorePage = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [signRunning, setSignRunning] = useState(false);
+  const [signResult, setSignResult] = useState('');
   const [config, setConfig] = useState<MoreConfig | null>(null);
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
@@ -111,6 +113,29 @@ const MorePage = () => {
       toast.error('执行失败: ' + (e as Error).message);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const runSign = async () => {
+    try {
+      setSignRunning(true);
+      setSignResult('');
+      const resp = await fetch(`${RUN_BASE}/qqsign/run`, { method: 'GET' });
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '打卡失败');
+      const d = data.data || {};
+      const parts: string[] = [];
+      if (d.signed && d.signed.length) parts.push('本次打卡：' + d.signed.join('、'));
+      if (d.already && d.already.length) parts.push('已完成：' + d.already.join('、'));
+      if (d.pending && d.pending.length) parts.push('未到时间：' + d.pending.join('、'));
+      if (d.failed && d.failed.length) parts.push('失败：' + d.failed.join('、'));
+      const msg = parts.length ? parts.join('；') : '没有可打的卡';
+      setSignResult(msg);
+      toast.success(msg);
+    } catch (e) {
+      toast.error('打卡失败: ' + (e as Error).message);
+    } finally {
+      setSignRunning(false);
     }
   };
 
@@ -215,6 +240,46 @@ const MorePage = () => {
               onValueChange={(v) => update('qzoneCommentText', v)}
               description='自动评论时使用的文本，留空则不会评论'
             />
+          )}
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 每日打卡</h3>
+          <p className='text-sm text-default-500'>
+            调用 ti.qq.com 的打卡接口，完成日签卡、晚安卡、收集卡。开关与间隔对所有实例生效，各实例按自己的账号执行。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用自动打卡'
+            description='开启后按下方间隔检查，未打的卡自动补打'
+            value={config.qqSignAutoEnabled === true}
+            onValueChange={(v) => update('qqSignAutoEnabled', v)}
+          />
+
+          <Input
+            type='number'
+            label='检查间隔（分钟）'
+            value={String(config.qqSignAutoIntervalMin ?? 30)}
+            onValueChange={(v) => update('qqSignAutoIntervalMin', Number(v) || 30)}
+            description='最短 10 分钟。晚安卡有时要晚些才开放，间隔别太短'
+          />
+
+          <Button
+            radius='full'
+            size='sm'
+            color='primary'
+            variant='flat'
+            isLoading={signRunning}
+            onPress={runSign}
+          >
+            立即打卡
+          </Button>
+
+          {signResult && (
+            <p className='text-xs text-default-500'>{signResult}</p>
           )}
         </CardBody>
       </Card>

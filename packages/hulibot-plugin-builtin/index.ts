@@ -204,6 +204,8 @@ const QZONE_BUILTIN_COMMENTS = [
 
 let qzoneLastRunAt = 0;
 let qzoneRunning = false;
+let qqSignLastRunAt = 0;
+let qqSignRunning = false;
 
 function bknHash (key) {
   let h = 5381;
@@ -664,6 +666,110 @@ function startQzoneLikeLoop (ctx) {
   }, 30000);
 }
 
+// ==================== QQ 每日打卡 ====================
+// 参考 ZakoAlice/QQSignAuto：ti.qq.com 的 H5 打卡接口，
+// 票据取内核 getCookies('ti.qq.com') 的 p_skey（skey 兜底），bkn = gtk(p_skey)。
+
+const QQ_SIGN_BASE = 'https://ti.qq.com/hybrid-h5/api/json/daily_attendance/';
+
+async function qqSignSession (ctx) {
+  const cookies = await ctx.core.apis.UserApi.getCookies('ti.qq.com');
+  const uin = String(cookies.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  const key = String(cookies.p_skey || cookies.skey || '');
+  if (!uin || !key) throw new Error('未取到 ti.qq.com 票据（p_skey/skey）');
+  const cookie = Object.entries(cookies).map(([k, v]) => k + '=' + v).join('; ');
+  return { uin, bkn: bknHash(key), cookie };
+}
+
+async function qqSignPost (s, action, body) {
+  const res = await fetch(QQ_SIGN_BASE + action + '?bkn=' + s.bkn, {
+    method: 'POST',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36',
+      Accept: 'application/json, text/plain, */*',
+      'Content-Type': 'application/json',
+      Referer: 'https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13',
+      Origin: 'https://ti.qq.com',
+      Cookie: s.cookie
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000)
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error('打卡响应非 JSON: ' + text.slice(0, 120));
+  }
+}
+
+function qqSignCards (page) {
+  const node = page && page.data && page.data.vecSignInfo;
+  const vec = Array.isArray(node) ? node : (node && Array.isArray(node.value) ? node.value : []);
+  return vec.map((c) => ({
+    type: Number(c.type) || 0,
+    subType: Number(c.subType) || 0,
+    done: Number(c.signInResult) === 1,
+    title: String((c.signInCover && c.signInCover.title) || c.title || ('类型' + (c.type || '?')))
+  }));
+}
+
+function qqSignFindInt (node, key) {
+  if (!node || typeof node !== 'object') return NaN;
+  if (Object.prototype.hasOwnProperty.call(node, key)) {
+    const n = Number(node[key]);
+    if (Number.isFinite(n)) return n;
+  }
+  for (const v of Object.values(node)) {
+    const n = qqSignFindInt(v, key);
+    if (Number.isFinite(n)) return n;
+  }
+  return NaN;
+}
+
+async function qqSignTick (ctx, options = {}) {
+  if (currentConfig.qqSignAutoEnabled !== true && !options.force) return null;
+  const s = await qqSignSession(ctx);
+  const page = await qqSignPost(s, 'SignInMainPage', { uin: s.uin });
+  const cards = qqSignCards(page);
+  if (!cards.length) throw new Error('未解析到打卡卡片: ' + JSON.stringify(page).slice(0, 160));
+  const out = { uin: s.uin, total: cards.length, signed: [], already: [], pending: [], failed: [] };
+  for (const c of cards) {
+    if (c.done) { out.already.push(c.title); continue; }
+    try {
+      const r = await qqSignPost(s, 'SignIn', { uin: s.uin, type: c.type, subType: c.subType });
+      const code = qqSignFindInt(r, 'retCode');
+      if (!Number.isFinite(code)) {
+        out.failed.push(c.title + ':无retCode');
+        ctx.logger.warn('[打卡] ' + c.title + ' 响应异常: ' + JSON.stringify(r).slice(0, 200));
+      } else if (code === 0) { out.signed.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 完成'); }
+      else if (code === 1) { out.already.push(c.title); }
+      else if (code === 2) { out.pending.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 还没到打卡时间'); }
+      else { out.failed.push(c.title + ':' + code); ctx.logger.warn('[打卡] ' + c.title + ' retCode=' + code); }
+    } catch (e) {
+      out.failed.push(c.title + ':异常');
+      ctx.logger.warn('[打卡] ' + c.title + ' 失败: ' + ((e && e.message) || e));
+    }
+    await sleep(800);
+  }
+  if (out.signed.length) ctx.logger.info('[打卡] 本轮完成: ' + out.signed.join('、'));
+  return out;
+}
+
+function startQqSignLoop (ctx) {
+  setInterval(() => {
+    if (currentConfig.qqSignAutoEnabled !== true) return;
+    const intervalMin = Math.max(10, Number(currentConfig.qqSignAutoIntervalMin) || 30);
+    if (Date.now() - qqSignLastRunAt < intervalMin * 60000) return;
+    if (qqSignRunning) return;
+    qqSignRunning = true;
+    qqSignLastRunAt = Date.now();
+    qqSignTick(ctx)
+      .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
+      .finally(() => { qqSignRunning = false; });
+  }, 60000);
+}
+
 // 日志上限 2MB，超过就只保留最后 256KB，避免长期运行把磁盘写满
 function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
   try {
@@ -1081,6 +1187,7 @@ function installRedPacketProbe(ctx) {
 
   // QQ 空间秒赞心跳
   startQzoneLikeLoop(ctx);
+  startQqSignLoop(ctx);
 
   // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
   try {
@@ -1139,7 +1246,10 @@ let currentConfig = {
   qzoneCommentMode: "text",
   qzoneHitokotoUrl: "https://v1.hitokoto.cn/?c=a&encode=json",
   qzoneLocalComments: "",
-  qzoneCommentImages: []
+  qzoneCommentImages: [],
+  // QQ 每日打卡
+  qqSignAutoEnabled: false,
+  qqSignAutoIntervalMin: 30
 };
 let plugin_config_ui = [];
 const plugin_init = async (ctx) => {
@@ -1185,7 +1295,10 @@ const plugin_init = async (ctx) => {
       { label: "本地一言库", value: "local" }
     ], "每条评论随机取一条或从接口拉取"),
     ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
-    ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔")
+    ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 每日打卡</h3><p>调用 ti.qq.com 的 H5 打卡接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
+    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后按下方间隔检查并补打当天的卡"),
+    ctx.HulibotConfig.number("qqSignAutoIntervalMin", "打卡检查间隔（分钟）", 30, "最短 10 分钟")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -1276,6 +1389,15 @@ Path: ${ctx.pluginPath}`
       }
     });
   });
+  ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
+    try {
+      const r = await qqSignTick(ctx, { force: true });
+      res.json({ code: 0, data: r });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/health", (_req, res) => {
     res.json({
       code: 0,
