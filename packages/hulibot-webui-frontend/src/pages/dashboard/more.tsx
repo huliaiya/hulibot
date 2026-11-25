@@ -83,6 +83,22 @@ const MorePage = () => {
     setConfig(prev => (prev ? { ...prev, [key]: value } : prev));
   };
 
+  const patchAndSave = async (patch: Partial<MoreConfig>) => {
+    if (!config) return;
+    const next = { ...config, ...patch };
+    setConfig(next);
+    try {
+      const { data } = await serverRequest.post<{ code: number; message?: string }>(
+        `${API_BASE}/config`,
+        next
+      );
+      if (data.code !== 0) throw new Error(data.message || '保存失败');
+      toast.success('已保存');
+    } catch (e) {
+      toast.error('保存失败: ' + (e as Error).message);
+    }
+  };
+
   const save = async () => {
     if (!config) return;
     try {
@@ -356,9 +372,9 @@ const MorePage = () => {
         <CardBody className='flex flex-col gap-4'>
           <SwitchCard
             label='启用自动打卡'
-            description='开启后每天到设定时间自动打一次卡'
+            description='开启后每天到设定时间自动打一次卡，切换后立即生效'
             value={config.qqSignAutoEnabled === true}
-            onValueChange={(v) => update('qqSignAutoEnabled', v)}
+            onValueChange={(v) => patchAndSave({ qqSignAutoEnabled: v })}
           />
 
           <Input
@@ -366,7 +382,8 @@ const MorePage = () => {
             placeholder='HH:mm'
             value={String(config.qqSignAutoTime ?? '00:00')}
             onValueChange={(v) => update('qqSignAutoTime', v)}
-            description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点'
+            onBlur={() => patchAndSave({ qqSignAutoTime: String(config.qqSignAutoTime ?? '00:00') })}
+            description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点；修改后失焦即保存'
           />
 
           <Button
@@ -384,7 +401,7 @@ const MorePage = () => {
             <p className='text-xs text-default-500'>{signResult}</p>
           )}
 
-          <p className='text-xs text-default-400'>修改后点上方「保存」生效。</p>
+          <p className='text-xs text-default-400'>开关与时间修改后自动保存，不需要再点上方按钮。</p>
         </CardBody>
       </Card>
     </div>
