@@ -847,39 +847,62 @@ function savePostPending (ctx, list) {
 async function qzoneDeleteMood (ctx, tid) {
   const auth = await qzoneAuth(ctx);
   const referer = 'https://user.qzone.qq.com/' + auth.uin;
-  const body = new URLSearchParams({
-    uin: String(auth.uin),
-    hostuin: String(auth.uin),
-    tid,
-    t1: tid,
-    format: 'json',
-    qzreferrer: referer
-  }).toString();
-  const urls = [
-    'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
-    'https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
-    'https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin
+  const commonHeaders = {
+    Cookie: auth.cookie,
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Referer: referer,
+    Origin: 'https://user.qzone.qq.com'
+  };
+  const candidates = [
+    {
+      url: 'https://mobile.qzone.qq.com/operation/operation_add?g_tk=' + auth.gtk,
+      body: new URLSearchParams({
+        opr_type: 'delugc',
+        res_type: '311',
+        res_id: tid,
+        real_del: '0',
+        res_uin: String(auth.uin),
+        format: 'json'
+      }).toString()
+    },
+    {
+      url: 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
+      body: new URLSearchParams({
+        uin: String(auth.uin),
+        hostuin: String(auth.uin),
+        tid,
+        t1: tid,
+        format: 'json',
+        qzreferrer: referer
+      }).toString()
+    },
+    {
+      url: 'https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
+      body: new URLSearchParams({
+        uin: String(auth.uin),
+        hostuin: String(auth.uin),
+        tid,
+        format: 'json',
+        qzreferrer: referer
+      }).toString()
+    }
   ];
   let lastErr = null;
-  for (const url of urls) {
+  for (const item of candidates) {
     try {
-      const text = await fetch(url, {
+      const text = await fetch(item.url, {
         method: 'POST',
-        headers: {
-          Cookie: auth.cookie,
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Referer: referer,
-          Origin: 'https://user.qzone.qq.com'
-        },
-        body,
+        headers: commonHeaders,
+        body: item.body,
         signal: AbortSignal.timeout(20000)
       }).then((r) => r.text());
       const json = JSON.parse(text);
-      if (Number(json && json.code) === 0) {
-        if (lastErr) ctx.logger.info('[说说] 删除接口回退成功');
+      const code = Number(json && json.code);
+      if (code === 0) {
+        if (lastErr) ctx.logger.info('[说说] 删除接口回退成功: ' + item.url.split('?')[0]);
         return json;
       }
-      lastErr = new Error('code=' + (json && json.code) + ' ' + (json.message || ''));
+      lastErr = new Error('code=' + code + ' ' + (json && (json.message || json.msg)) || '');
     } catch (e) {
       lastErr = e;
     }
