@@ -1670,11 +1670,11 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上"),
     ctx.HulibotConfig.boolean("qzoneCommentEnabled", "启用空间评论", false, "开启后给新说说自动评论"),
     ctx.HulibotConfig.text("qzoneCommentText", "评论内容", "赞一个", "自动评论时使用的文本"),
-    ctx.HulibotConfig.select("qzoneCommentMode", "评论内容来源", "text", [
+    ctx.HulibotConfig.select("qzoneCommentMode", "评论内容来源", [
       { label: "固定文本", value: "text" },
       { label: "一言接口", value: "hitokoto" },
       { label: "本地一言库", value: "local" }
-    ], "每条评论随机取一条或从接口拉取"),
+    ], "text", "每条评论随机取一条或从接口拉取"),
     ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
     ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
     ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
@@ -1685,18 +1685,18 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
-    ctx.HulibotConfig.select("qzonePostMode", "发布模式", "interval", [
+    ctx.HulibotConfig.select("qzonePostMode", "发布模式", [
       { label: "按间隔", value: "interval" },
       { label: "每天定时", value: "daily" }
-    ], "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
+    ], "interval", "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
     ctx.HulibotConfig.number("qzonePostIntervalMin", "间隔（分钟）", 10, "按间隔模式下生效"),
     ctx.HulibotConfig.text("qzonePostTime", "每天时间", "00:00", "每天定时模式下生效，HH:mm"),
     ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容，可留空只发图"),
-    ctx.HulibotConfig.select("qzonePostRight", "可见范围", "1", [
+    ctx.HulibotConfig.select("qzonePostRight", "可见范围", [
       { label: "所有人", value: "1" },
       { label: "仅QQ好友", value: "4" },
       { label: "私密（仅自己）", value: "64" }
-    ], "发布时使用的查看权限"),
+    ], "1", "发布时使用的查看权限"),
     ctx.HulibotConfig.boolean("qzonePostDeleteAfter", "24 小时后自动删除", false, "开启后发布的说说会在 24 小时后自动删除"),
     ctx.HulibotConfig.text("qzonePostImages", "说说图片链接", "", "每行一条，发布时全部带上；不保存到本地")
   );
