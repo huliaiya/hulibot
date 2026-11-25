@@ -473,7 +473,8 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
     platformid: '52',
     qzreferrer: 'https://user.qzone.qq.com/' + auth.uin
   };
-  const text = await fetch('https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds', {
+  const url = 'https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds?g_tk=' + encodeURIComponent(String(auth.gtk || ''));
+  const text = await fetch(url, {
     method: 'POST',
     headers: {
       Cookie: auth.cookie,
@@ -491,11 +492,16 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
     // 响应可能非纯 JSON，回读评论确认
   }
   if (parsed) {
-    const commentId = String(parsed.commentid || parsed.commentId || (parsed.data && parsed.data.commentid) || '');
-    if (parsed.code === 0 && commentId) return { comment_id: commentId };
+    const rawId = parsed.commentid || parsed.commentId || (parsed.data && parsed.data.commentid);
+    const commentId = typeof rawId === 'object' && rawId !== null
+      ? String(rawId.commentid || rawId.id || '')
+      : String(rawId || '');
+    if (parsed.code === 0 && commentId) return { comment_id: commentId, verified: true };
     if (parsed.code !== 0 && parsed.code !== undefined) {
-      throw new Error('QQ 空间评论失败 code=' + parsed.code + ' ' + (parsed.message || parsed.errMsg || ''));
+      throw new Error('QQ 空间评论失败 code=' + parsed.code + ' ' + (parsed.message || parsed.errMsg || text.slice(0, 120)));
     }
+    // code=0 但没有 commentid：无法确认是否真的写入，交给调用方记录警告
+    return { comment_id: '', verified: false, raw: text.slice(0, 160) };
   }
   // 接口没回 commentid 时，回读评论列表确认已提交
   try {
@@ -508,11 +514,11 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
     const comments = detail.comment_list || detail.comments || [];
     const mine = comments.filter((x) => String((x.user || {}).uin || x.uin || '') === auth.uin);
     const found = mine[mine.length - 1];
-    if (found) return { comment_id: String(found.comment_id || found.id || '') };
+    if (found) return { comment_id: String(found.comment_id || found.id || ''), verified: true };
   } catch {
     // 回读失败不影响已提交的评论
   }
-  return { comment_id: '' };
+  return { comment_id: '', verified: false, raw: text.slice(0, 160) };
 }
 
 /** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
@@ -594,10 +600,40 @@ async function qzoneLikeTick (ctx, options = {}) {
         }
         if (!text && !richval) throw new Error('评论内容与图片均为空');
 
-        const commentId = await qzoneCommentH5(ctx, auth, authorUin, tid, text || '', richval || '');
+        // 纯文本走 RPC AddComment（稳定）；带图走 H5，失败时回退纯文本
+        let via = 'rpc';
+        if (richval) {
+          const h5 = await qzoneCommentH5(ctx, auth, authorUin, tid, text || '', richval);
+          if (h5 && h5.comment_id) {
+            via = 'h5';
+          } else {
+            ctx.logger.warn('[空间] 带图评论未生效，回退纯文本 作者=' + (authorUin || '?') + ' 响应=' + String((h5 && h5.raw) || '').replace(/\s+/g, ' '));
+            richval = '';
+          }
+        }
+        if (via === 'rpc') {
+          const body = {
+            union_id: unionId,
+            comment: {
+              user: { uin: auth.uin, uid: String(self.uid || ''), nick: String(self.nick || '') },
+              content: [{
+                content: text || '',
+                media_items: [],
+                name: '',
+                type: 0,
+                uid: '',
+                uin: '',
+                url: '',
+                who: 0
+              }]
+            }
+          };
+          if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
+          await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'AddComment', '0x9676', '1', body);
+        }
         commented[likeKey] = now;
         result.commented++;
-        ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + (commentId ? ' commentId=' + commentId : ''));
+        ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + ' 方式=' + via + ' 内容=' + (text || '（图片）'));
       } catch (e) {
         result.failed++;
         ctx.logger.warn('[空间] 评论失败: ' + ((e && e.message) || e));
