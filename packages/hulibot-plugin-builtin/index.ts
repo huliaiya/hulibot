@@ -1535,7 +1535,7 @@ Path: ${ctx.pluginPath}`
   });
 
   // 上传评论用图片（base64）
-  ctx.router.getNoAuth("/qzone/upload", async (req, res) => {
+  ctx.router.postNoAuth("/qzone/upload", async (req, res) => {
     try {
       const name = String(req.body?.name || '').replace(/[\\/]/g, '');
       const data = String(req.body?.base64 || '');
@@ -1553,13 +1553,58 @@ Path: ${ctx.pluginPath}`
     }
   });
 
+  // 从图片链接添加（不依赖浏览器文件选择器）
+  ctx.router.postNoAuth("/qzone/upload-url", async (req, res) => {
+    try {
+      const raw = String(req.body?.url || '').trim();
+      if (!/^https?:\/\//i.test(raw)) {
+        res.json({ code: -1, message: '只支持 http/https 图片链接' });
+        return;
+      }
+      let host = '';
+      try {
+        host = new URL(raw).hostname.toLowerCase();
+      } catch (e) {
+        res.json({ code: -1, message: '链接格式不正确' });
+        return;
+      }
+      if (host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]' || host === '::1') {
+        res.json({ code: -1, message: '不允许内网地址' });
+        return;
+      }
+      const resp = await fetch(raw, { signal: AbortSignal.timeout(20000) });
+      if (!resp.ok) {
+        res.json({ code: -1, message: '下载失败 HTTP ' + resp.status });
+        return;
+      }
+      const type = String(resp.headers.get('content-type') || '');
+      if (!type.startsWith('image/')) {
+        res.json({ code: -1, message: '链接不是图片（' + (type || '未知类型') + '）' });
+        return;
+      }
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (!buf.length || buf.length > 10 * 1024 * 1024) {
+        res.json({ code: -1, message: '图片大小需在 10MB 内' });
+        return;
+      }
+      const ext = (type.split('/')[1] || 'jpg').split(';')[0].replace(/[^a-z0-9]/gi, '') || 'jpg';
+      const dir = qzoneImageDir(ctx);
+      fs.mkdirSync(dir, { recursive: true });
+      const safeName = Date.now() + '-url.' + ext;
+      fs.writeFileSync(path.join(dir, safeName), buf);
+      res.json({ code: 0, data: { name: safeName } });
+    } catch (e) {
+      res.json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   // 列出已上传的评论图片
   ctx.router.getNoAuth("/qzone/images", (_req, res) => {
     res.json({ code: 0, data: qzoneImageList(ctx) });
   });
 
   // 删除已上传的图片
-  ctx.router.getNoAuth("/qzone/images/delete", async (req, res) => {
+  ctx.router.postNoAuth("/qzone/images/delete", async (req, res) => {
     try {
       const name = String(req.body?.name || '');
       if (!name || /[\\/]/.test(name)) {

@@ -51,6 +51,7 @@ const MorePage = () => {
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
   const [images, setImages] = useState<string[]>([]);
+  const [imageUrl, setImageUrl] = useState('');
 
   const loadConfig = async () => {
     try {
@@ -130,6 +131,25 @@ const MorePage = () => {
       toast.error('执行失败: ' + (e as Error).message);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const addByUrl = async () => {
+    const url = imageUrl.trim();
+    if (!url) return;
+    try {
+      const resp = await fetch(`${RUN_BASE}/qzone/upload-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url })
+      });
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '添加失败');
+      toast.success('已添加图片');
+      setImageUrl('');
+      setImages(await fetchImages());
+    } catch (e) {
+      toast.error('添加失败: ' + (e as Error).message);
     }
   };
 
@@ -317,6 +337,25 @@ const MorePage = () => {
           >
             选择图片并上传
           </Button>
+
+          <div className='flex items-end gap-2'>
+            <Input
+              label='图片链接'
+              placeholder='https://example.com/a.png'
+              value={imageUrl}
+              onValueChange={setImageUrl}
+              description='浏览器不支持选文件时，贴图片地址，服务端下载后保存'
+            />
+            <Button
+              radius='full'
+              size='sm'
+              variant='flat'
+              className='shrink-0'
+              onPress={addByUrl}
+            >
+              添加
+            </Button>
+          </div>
           {images.length > 0 && (
             <div className='flex flex-wrap gap-2'>
               {images.map((name) => (
