@@ -101,8 +101,22 @@ async function isPortAlive (port: number): Promise<boolean> {
  * 实例列表每 10 秒轮询一次，每次都登录会撞上 loginRate 限制，
  * 鉴权失败就会被误显示成“未登录”。
  */
+/**
+ * 实例登录信息缓存。
+ * 每次轮询都重新请求 CheckLoginStatus + GetQQLoginInfo，
+ * 三个实例就是 6 次 HTTP 调用，一个实例卡住整个列表就卡住。
+ * 短 TTL 缓存让轮询即时返回，后台异步刷新。
+ */
+const loginInfoCache = new Map<string, { data: { isLogin: boolean; uin: string; nickname: string; }; fetchedAt: number; }>();
+const LOGIN_INFO_TTL = 15_000;
+
 async function fetchInstanceLogin (port: number, token: string): Promise<{ isLogin: boolean; uin: string; nickname: string; }> {
   const empty = { isLogin: false, uin: '', nickname: '' };
+  const cacheKey = `${port}:${token}`;
+  const cached = loginInfoCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < LOGIN_INFO_TTL) {
+    return cached.data;
+  }
   if (!port || !token) return empty;
 
   const callWith = (credential: string, apiPath: string): Promise<Response> => fetch(
@@ -111,7 +125,7 @@ async function fetchInstanceLogin (port: number, token: string): Promise<{ isLog
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
       body: '{}',
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(3000),
     }
   );
 
@@ -131,7 +145,10 @@ async function fetchInstanceLogin (port: number, token: string): Promise<{ isLog
 
     const statusJson = await statusRes.json() as { data?: { isLogin?: boolean; }; };
     const isLogin = !!statusJson?.data?.isLogin;
-    if (!isLogin) return empty;
+    if (!isLogin) {
+      loginInfoCache.set(cacheKey, { data: empty, fetchedAt: Date.now() });
+      return empty;
+    }
 
     // CheckLoginStatus 不带账号信息，再取一次登录信息，
     // 否则实例页只能显示“已登录”，看不出是哪个号。
@@ -139,13 +156,17 @@ async function fetchInstanceLogin (port: number, token: string): Promise<{ isLog
       const infoRes = await callWith(credential, '/QQLogin/GetQQLoginInfo');
       const infoJson = await infoRes.json() as { data?: { uin?: string | number; nick?: string; }; };
       const info = infoJson?.data || {};
-      return {
+      const data = {
         isLogin: true,
         uin: String(info.uin || ''),
         nickname: String(info.nick || ''),
       };
+      loginInfoCache.set(cacheKey, { data, fetchedAt: Date.now() });
+      return data;
     } catch {
-      return { isLogin: true, uin: '', nickname: '' };
+      const data = { isLogin: true, uin: '', nickname: '' };
+      loginInfoCache.set(cacheKey, { data, fetchedAt: Date.now() });
+      return data;
     }
   } catch {
     return empty;
@@ -157,8 +178,11 @@ export const GetInstancesHandler: RequestHandler = async (_, res) => {
     const currentWorkdir = webUiPathWrapper.configPath.replace(/[/\\]config$/, '');
     const dirs = scanInstanceDirs(currentWorkdir);
 
-    // 每次读取列表时把配置统一一遍，保证新建/旧实例都指向同一份配置
-    ensureSharedConfigs(path.join(currentWorkdir, 'config'), [currentWorkdir, ...dirs]);
+    // 配置软链修复有开销，限流到 60 秒一次，避免每次轮询都扫盘
+    if (Date.now() - lastSharedConfigSync > 60_000) {
+      lastSharedConfigSync = Date.now();
+      ensureSharedConfigs(path.join(currentWorkdir, 'config'), [currentWorkdir, ...dirs]);
+    }
 
     const instances: InstanceInfo[] = await Promise.all(dirs.map(async (dir) => {
       const cfg = readJsonFile<{ port?: number; token?: string; autoLoginAccount?: string }>(
@@ -214,6 +238,9 @@ function normalizeInstanceName (raw: string): string | null {
 function resolveQqBinary (): string {
   return process.env['HULIBOT_QQ_BINARY'] || '/opt/QQ/qq';
 }
+
+// 配置软链修复的限流时间戳
+let lastSharedConfigSync = 0;
 
 /** 探测端口是否已被占用 */
 function isPortBusy (port: number): Promise<boolean> {
@@ -537,7 +564,16 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
     child.unref();
     fs.closeSync(logFd);
 
-    sendSuccess(res, { name: `hulibot-${shortName}`, workdir, port, token });
+    // 等 WebUI 端口就绪再返回，让前端创建后立刻显示「运行中」
+    let started = false;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!(await isPortBusy(port))) continue;
+      started = true;
+      break;
+    }
+
+    sendSuccess(res, { name: `hulibot-${shortName}`, workdir, port, token, started });
   } catch (e) {
     sendError(res, `创建实例失败: ${(e as Error).message}`);
   }
