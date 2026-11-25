@@ -593,7 +593,7 @@ const MorePage = () => {
                       <div key={t.title} className='flex items-center justify-between gap-2 text-xs'>
                         <span className='min-w-0 truncate text-default-600'>{t.title}</span>
                         <span className={t.status === 1 ? 'shrink-0 text-success-600' : 'shrink-0 text-default-400'}>
-                          {t.status === 1 ? '已完成' : t.status === 2 ? '进行中' : '未完成'}
+                          {t.status === 1 ? '已完成' : t.status === 2 ? '待领取' : '未完成'}
                         </span>
                       </div>
                     ))}

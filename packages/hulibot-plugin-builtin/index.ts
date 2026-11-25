@@ -1808,6 +1808,28 @@ Path: ${ctx.pluginPath}`
   });
 
   // 等级信息：解析 ti.qq.com 页面里的 __INITIAL_STATE__
+  // 临时：返回任务的原始字段，用于确认「浏览十条」状态含义
+  ctx.router.getNoAuth("/qqsign/level-raw", async (_req, res) => {
+    try {
+      const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+      let ti = {};
+      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+      const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
+      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
+      const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
+        headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
+        signal: AbortSignal.timeout(15000)
+      }).then((r) => r.text());
+      const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
+      if (!m) { res.json({ code: -1, message: '未解析到数据' }); return; }
+      const d = JSON.parse(m[1]);
+      const tasks = (d.taskList || []).filter((x) => String(x.title || '').includes('浏览'));
+      res.json({ code: 0, data: { tasks, levelInfo: d.levelInfo || {} } });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/qqsign/level", async (_req, res) => {
     try {
       const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
