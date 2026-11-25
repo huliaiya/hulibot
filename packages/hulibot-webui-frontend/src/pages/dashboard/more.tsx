@@ -42,7 +42,6 @@ interface RunResult {
 
 const MorePage = () => {
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
   const [signResult, setSignResult] = useState('');
@@ -99,23 +98,6 @@ const MorePage = () => {
       toast.success('已保存');
     } catch (e) {
       toast.error('保存失败: ' + (e as Error).message);
-    }
-  };
-
-  const save = async () => {
-    if (!config) return;
-    try {
-      setSaving(true);
-      const { data } = await serverRequest.post<{
-        code: number;
-        message?: string;
-      }>(`${API_BASE}/config`, config);
-      if (data.code !== 0) throw new Error(data.message || '保存失败');
-      toast.success('保存成功，立即生效');
-    } catch (e) {
-      toast.error('保存失败: ' + (e as Error).message);
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -206,7 +188,7 @@ const MorePage = () => {
             label='启用空间秒赞'
             description='开启后按下方间隔自动检查并点赞'
             value={config.qzoneLikeEnabled === true}
-            onValueChange={(v) => update('qzoneLikeEnabled', v)}
+            onValueChange={(v) => patchAndSave({ qzoneLikeEnabled: v })}
           />
 
           <Input
@@ -214,7 +196,8 @@ const MorePage = () => {
             label='检查间隔（分钟）'
             value={String(config.qzoneLikeIntervalMin ?? 10)}
             onValueChange={(v) => update('qzoneLikeIntervalMin', Number(v) || 10)}
-            description='最短 1 分钟。建议 10 分钟以上，太频繁容易触发风控'
+            onBlur={() => patchAndSave({ qzoneLikeIntervalMin: Number(config.qzoneLikeIntervalMin ?? 10) || 10 })}
+            description='最短 1 分钟。建议 10 分钟以上，太频繁容易触发风控；失焦保存'
           />
         </CardBody>
       </Card>
@@ -231,7 +214,7 @@ const MorePage = () => {
             label='启用空间评论'
             description='开启后给新说说自动评论'
             value={config.qzoneCommentEnabled === true}
-            onValueChange={(v) => update('qzoneCommentEnabled', v)}
+            onValueChange={(v) => patchAndSave({ qzoneCommentEnabled: v })}
           />
 
           <Select
@@ -239,7 +222,7 @@ const MorePage = () => {
             selectedKeys={[String(config.qzoneCommentMode ?? 'text')]}
             onSelectionChange={(keys) => {
               const v = Array.from(keys)[0];
-              if (v) update('qzoneCommentMode', String(v));
+              if (v) patchAndSave({ qzoneCommentMode: String(v) });
             }}
             description='固定文本 / 一言接口随机取一条 / 本地一言库随机取一条'
           >
@@ -253,7 +236,8 @@ const MorePage = () => {
               label='一言接口地址'
               value={String(config.qzoneHitokotoUrl ?? 'https://v1.hitokoto.cn/?c=a&encode=json')}
               onValueChange={(v) => update('qzoneHitokotoUrl', v)}
-              description='返回 JSON 且包含 hitokoto 字段的接口，例如 v1.hitokoto.cn'
+              onBlur={() => patchAndSave({ qzoneHitokotoUrl: String(config.qzoneHitokotoUrl ?? '') })}
+              description='返回 JSON 且包含 hitokoto 字段的接口，例如 v1.hitokoto.cn；失焦保存'
             />
           )}
 
@@ -263,7 +247,8 @@ const MorePage = () => {
               placeholder='每行一条，例如：\n支持一下\n路过捧场\n说得好\n（留空使用内置一言库）'
               value={String(config.qzoneLocalComments ?? '')}
               onValueChange={(v) => update('qzoneLocalComments', v)}
-              description='评论时随机取一行；留空则使用内置一言库（古诗 / 科技语录）'
+              onBlur={() => patchAndSave({ qzoneLocalComments: String(config.qzoneLocalComments ?? '') })}
+              description='评论时随机取一行；留空则使用内置一言库（古诗 / 科技语录）；失焦保存'
               minRows={4}
             />
           )}
@@ -273,7 +258,8 @@ const MorePage = () => {
               label='评论内容'
               value={String(config.qzoneCommentText ?? '')}
               onValueChange={(v) => update('qzoneCommentText', v)}
-              description='自动评论时使用的文本，留空则不会评论'
+              onBlur={() => patchAndSave({ qzoneCommentText: String(config.qzoneCommentText ?? '') })}
+              description='自动评论时使用的文本，留空则不会评论；失焦保存'
             />
           )}
         </CardBody>
@@ -341,7 +327,8 @@ const MorePage = () => {
             placeholder={'https://example.com/a.png\nhttps://api.example.com/random'}
             value={String(config.qzoneCommentImageUrls ?? '')}
             onValueChange={(v) => update('qzoneCommentImageUrls', v)}
-            description='不保存图片，每次评论时实时下载；适合随机图片接口。本地已上传的图片会一起参与随机'
+            onBlur={() => patchAndSave({ qzoneCommentImageUrls: String(config.qzoneCommentImageUrls ?? '') })}
+            description='不保存图片，每次评论时实时下载；适合随机图片接口。本地已上传的图片会一起参与随机；失焦保存'
             minRows={3}
           />
           {images.length > 0 && (
@@ -480,15 +467,6 @@ const MorePage = () => {
               onPress={runOnce}
             >
               立即执行一次
-            </Button>
-            <Button
-              color='primary'
-              radius='full'
-              className='font-medium shadow-md shadow-primary/20'
-              isLoading={saving}
-              onPress={save}
-            >
-              保存
             </Button>
           </div>
 
