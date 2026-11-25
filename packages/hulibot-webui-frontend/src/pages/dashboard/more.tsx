@@ -200,10 +200,10 @@ const MorePage = () => {
           {(config.qzoneCommentMode ?? 'text') === 'local' && (
             <Textarea
               label='本地一言库'
-              placeholder='每行一条，例如：\n支持一下\n路过捧场\n说得好'
+              placeholder='每行一条，例如：\n支持一下\n路过捧场\n说得好\n（留空使用内置一言库）'
               value={String(config.qzoneLocalComments ?? '')}
               onValueChange={(v) => update('qzoneLocalComments', v)}
-              description='评论时随机取一行'
+              description='评论时随机取一行；留空则使用内置一言库（古诗 / 科技语录）'
               minRows={4}
             />
           )}

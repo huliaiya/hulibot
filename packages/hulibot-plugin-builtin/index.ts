@@ -155,6 +155,49 @@ function buildStatsMessage (ctx) {
   ].join('\n');
 }
 
+// 内置一言库：用户没配置本地一言时使用。
+// 混合古诗名句与科技语录，避免评论重复。
+const QZONE_BUILTIN_COMMENTS = [
+  // 古诗词
+  '落霞与孤鹜齐飞，秋水共长天一色',
+  '会当凌绝顶，一览众山小',
+  '海内存知己，天涯若比邻',
+  '长风破浪会有时，直挂云帆济沧海',
+  '天生我材必有用，千金散尽还复来',
+  '仰天大笑出门去，我辈岂是蓬蒿人',
+  '采菊东篱下，悠然见南山',
+  '大鹏一日同风起，扶摇直上九万里',
+  '莫愁前路无知己，天下谁人不识君',
+  '沉舟侧畔千帆过，病树前头万木春',
+  '纸上得来终觉浅，绝知此事要躬行',
+  '问渠那得清如许？为有源头活水来',
+  '不畏浮云遮望眼，自缘身在最高层',
+  '山重水复疑无路，柳暗花明又一村',
+  '小荷才露尖尖角，早有蜻蜓立上头',
+  '接天莲叶无穷碧，映日荷花别样红',
+  '春江潮水连海平，海上明月共潮生',
+  '人生得意须尽欢，莫使金樽空对月',
+  '抽刀断水水更流，举杯消愁愁更愁',
+  '俱怀逸兴壮思飞，欲上青天揽明月',
+  // 科技 / 编程
+  'Talk is cheap. Show me the code.',
+  '代码是最好的文档',
+  '简洁是可靠的前提',
+  '过早的优化是万恶之源',
+  '任何足够先进的科技都与魔法无异',
+  '站在巨人的肩膀上，才能看得更远',
+  '技术的边界，就是想象力的边界',
+  '每一行代码，都是与世界对话的方式',
+  '好的架构让复杂的事情变简单',
+  '理解问题比解决问题更重要',
+  // 文艺 / 生活
+  '愿你走出半生，归来仍是少年',
+  '生活明朗，万物可爱',
+  '慢慢来，比较快',
+  '星光不问赶路人，时光不负有心人',
+  '保持热爱，奔赴山海'
+];
+
 // ==================== QQ 空间秒赞 ====================
 // 定时拉取好友动态（GetFriendFeeds），给最近发的新说说点赞（DoLike）。
 // 依赖 QQ 空间网页侧的 p_skey / skey，由内核的 getCookies 提供。
@@ -291,10 +334,12 @@ function feedTidOf (feed) {
 async function resolveCommentText () {
   const mode = String(currentConfig.qzoneCommentMode || 'text');
   if (mode === 'local') {
-    const list = String(currentConfig.qzoneLocalComments || '')
+    // 用户配置的本地一言库优先；没配置时用内置一言库
+    const userList = String(currentConfig.qzoneLocalComments || '')
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const list = userList.length ? userList : QZONE_BUILTIN_COMMENTS;
     if (!list.length) return null;
     return list[Math.floor(Math.random() * list.length)];
   }
