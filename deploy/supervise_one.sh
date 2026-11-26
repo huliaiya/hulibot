@@ -1,6 +1,9 @@
 #!/bin/bash
 # 单实例守护：Xvfb 不在就起，QQ 不在就拉起，日志超 200MB 截断
 cd /opt/QQ || exit 1
+# 单实例锁：防止重复启动守护
+exec 9>/tmp/hulibot-supervise.lock
+flock -n 9 || exit 0
 pgrep -f 'Xvfb :99' >/dev/null 2>&1 || {
   rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
   Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > /opt/QQ/xvfb.out 2>&1 &
@@ -10,6 +13,7 @@ if ! pgrep -f "dbus-daemon --session --address=unix:path=/tmp/dbus-session.sock"
   dbus-daemon --session --address=unix:path=/tmp/dbus-session.sock --fork > /dev/null 2>&1
 fi
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session.sock
+mkdir -p /opt/hulibot
 sleep 2
 while true; do
   # 独立控制面板（1314），不依赖实例进程
@@ -21,12 +25,17 @@ while true; do
     echo "[supervise $(date '+%F %T')] start qq" >> /opt/hulibot/qq.out
     # 每次启动随机一个空闲端口，面板靠 webui-runtime.json 自动发现
     python3 - <<'PY'
-import json, random, socket
+import json, os, random, socket
 p = '/opt/hulibot/config/webui.json'
+os.makedirs(os.path.dirname(p), exist_ok=True)
 try:
     d = json.load(open(p))
 except Exception:
     d = {}
+if not d.get('token'):
+    d['token'] = 'hulibot123'
+if not d.get('host'):
+    d['host'] = '::'
 for _ in range(40):
     port = random.randint(20000, 29999)
     s = socket.socket()

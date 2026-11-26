@@ -332,14 +332,26 @@ function instancePort() {
 
 function proxyToInstance(req, res, port) {
   const headers = { ...req.headers, host: '127.0.0.1:' + port };
+  delete headers.cookie;
   const p = http.request(
     { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
     (pr) => {
-      res.writeHead(pr.statusCode || 502, pr.headers);
+      if (!res.headersSent) res.writeHead(pr.statusCode || 502, pr.headers);
       pr.pipe(res);
+      pr.on('error', () => {
+        try {
+          res.end();
+        } catch (e) {}
+      });
     }
   );
   p.on('error', () => {
+    if (res.headersSent) {
+      try {
+        res.end();
+      } catch (e) {}
+      return;
+    }
     res.writeHead(502, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: -1, message: 'instance not reachable' }));
   });
@@ -392,13 +404,29 @@ setInterval(async () => {
 }, 60000);
 
 const server = http.createServer((req, res) => {
+  try {
+    handle(req, res);
+  } catch (e) {
+    console.log('[panel] handler error: ' + ((e && e.message) || e));
+    try {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -1, message: 'internal error' }));
+      } else {
+        res.end();
+      }
+    } catch (e2) {}
+  }
+});
+
+function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
   if (url.pathname === '/login') {
     if (url.searchParams.get('token') === panelToken()) {
       res.writeHead(302, {
         'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
-        Location: '/'
+        Location: '/panel'
       });
       res.end();
       return;
@@ -408,7 +436,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const PANEL_API = new Set(['/api/instances', '/api/restart', '/api/start']);
+  const PANEL_API = new Set(['/api/instances', '/api/restart']);
   const panelRoute = url.pathname === '/panel' || PANEL_API.has(url.pathname);
   if (panelRoute && !isAuthed(req)) {
     if (url.searchParams.get('token') === panelToken()) {
@@ -445,23 +473,15 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/api/restart' && req.method === 'POST') {
-    const pid = qqPid();
-    if (pid) {
+    const pids = sh("pgrep -f '^\\./qq --no-sandbox'").split('\n').filter(Boolean);
+    for (const p of pids) {
       try {
-        process.kill(pid, 'SIGTERM');
+        process.kill(Number(p), 'SIGTERM');
       } catch (e) {}
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ code: 0, data: { killed: pid } }));
+    res.end(JSON.stringify({ code: 0, data: { killed: pids.length } }));
     return;
-  }
-  if (url.pathname === '/go') {
-    const port = Number(url.searchParams.get('port'));
-    if (port) {
-      res.writeHead(302, { Location: `http://${req.headers.host?.split(':')[0] || '127.0.0.1'}:${port}/webui/?token=${instanceToken()}` });
-      res.end();
-      return;
-    }
   }
   if (url.pathname === '/api/Log/GetLogList' || url.pathname === '/api/Log/GetLog') {
     const port = instancePort();
@@ -530,12 +550,17 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/api/start' && req.method === 'POST') {
+    if (!isAuthed(req) && instancePort()) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
+      return;
+    }
     const started = startSupervisor();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: 0, data: { started } }));
     return;
   }
-  if (url.pathname.startsWith('/api/') && url.pathname !== '/api/instances' && url.pathname !== '/api/restart') {
+  if (url.pathname.startsWith('/api/')) {
     const port = instancePort();
     if (!port) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -553,10 +578,13 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (!url.searchParams.get('token')) {
-      const sep = req.url.includes('?') ? '&' : '?';
-      res.writeHead(302, { Location: req.url + sep + 'token=' + encodeURIComponent(instanceToken()) });
-      res.end();
-      return;
+      const tok = instanceToken();
+      if (tok) {
+        const sep = req.url.includes('?') ? '&' : '?';
+        res.writeHead(302, { Location: req.url + sep + 'token=' + encodeURIComponent(tok) });
+        res.end();
+        return;
+      }
     }
     proxyToInstance(req, res, port);
     return;
@@ -573,7 +601,7 @@ const server = http.createServer((req, res) => {
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(page());
-});
+}
 
 server.on('upgrade', (req, socket, head) => {
   const port = instancePort();
