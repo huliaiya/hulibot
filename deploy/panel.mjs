@@ -149,6 +149,7 @@ button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 1
 <button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button></div>
 ${rows || '<div class="card">未发现实例。点上方「启动 QQ」拉起后，在实例面板里新增实例并登录。</div>'}
 <div class="meta">定时任务：${sched.enabled ? '已启用' : '未启用'} · ${sched.time} ${sched.panelScheduled ? '（由面板调度）' : '（插件内部调度）'} · 今日${sched.markedToday ? '已执行' : '未执行'}</div>
+<div class="meta">实例 token：<code>${instanceToken()}</code> · <a href="/webui/?token=${instanceToken()}">直接登录</a></div>
 <div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
 </body></html>`;
 }
