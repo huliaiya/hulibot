@@ -392,14 +392,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const PANEL_API = new Set([
-    '/api/instances',
-    '/api/restart',
-    '/api/start',
-    '/api/Instances/Remove',
-    '/api/Log/GetLogList',
-    '/api/Log/GetLog'
-  ]);
+  const PANEL_API = new Set(['/api/instances', '/api/restart', '/api/start']);
   const panelRoute = url.pathname === '/panel' || PANEL_API.has(url.pathname);
   if (panelRoute && !isAuthed(req)) {
     if (url.searchParams.get('token') === panelToken()) {
@@ -485,18 +478,38 @@ const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
-      let name = '';
-      try {
-        name = JSON.parse(body || '{}').name || '';
-      } catch (e) {}
-      const r = removeInstance(name);
-      if (r.error) {
-        res.writeHead(r.status || 500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: -1, message: r.error }));
+      const go = () => {
+        let name = '';
+        try {
+          name = JSON.parse(body || '{}').name || '';
+        } catch (e) {}
+        const r = removeInstance(name);
+        if (r.error) {
+          res.writeHead(r.status || 500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: -1, message: r.error }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, data: r, message: 'removed' }));
+      };
+      if (isAuthed(req)) {
+        go();
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: 0, data: r, message: 'removed' }));
+      const port = instancePort();
+      if (!port) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
+        return;
+      }
+      checkAuth(req, port, (ok) => {
+        if (!ok) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
+          return;
+        }
+        go();
+      });
     });
     return;
   }
