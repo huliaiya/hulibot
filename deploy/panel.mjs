@@ -96,12 +96,32 @@ ${rows || '<div class="card">未发现实例</div>'}
 }
 
 function instancePort() {
+  const names = [];
   try {
-    const rt = JSON.parse(fs.readFileSync('/opt/hulibot/config/webui-runtime.json', 'utf-8'));
-    return Number(rt.port) || 0;
+    for (const n of fs.readdirSync(ROOT)) {
+      if (n === 'hulibot' || n.startsWith('hulibot-')) names.push(n);
+    }
   } catch (e) {
     return 0;
   }
+  names.sort((a, b) => (a === 'hulibot' ? -1 : b === 'hulibot' ? 1 : a.localeCompare(b)));
+  for (const name of names) {
+    try {
+      const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
+      const port = Number(rt.port) || 0;
+      const pid = Number(rt.pid) || 0;
+      if (!port) continue;
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+        } catch (e) {
+          continue;
+        }
+      }
+      return port;
+    } catch (e) {}
+  }
+  return 0;
 }
 
 function proxyToInstance(req, res, port) {
