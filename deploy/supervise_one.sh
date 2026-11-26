@@ -13,8 +13,8 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session.sock
 sleep 2
 while true; do
   # 独立控制面板（1314），不依赖实例进程
-  if ! pgrep -f "^node /opt/panel/panel.mjs" >/dev/null 2>&1; then
-    nohup node /opt/panel/panel.mjs >> /opt/panel/panel.log 2>&1 &
+  if ! pgrep -f "^bash /opt/panel/run.sh" >/dev/null 2>&1 && ! pgrep -f "^node /opt/panel/panel.mjs" >/dev/null 2>&1; then
+    setsid bash /opt/panel/run.sh >> /opt/panel/run.out 2>&1 &
     sleep 2
   fi
   if ! pgrep -f "\./qq --no-sandbox" >/dev/null 2>&1; then

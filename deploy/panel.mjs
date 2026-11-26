@@ -285,6 +285,22 @@ function removeInstance(name) {
   return { stopped, killed, movedTo: target };
 }
 
+function noInstancePage() {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>hulibot</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e3e6ea;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{text-align:center;max-width:320px;padding:24px}
+h1{font-size:17px;margin:0 0 8px;font-weight:600}
+p{font-size:13px;color:#8b94a3;margin:0 0 20px;line-height:1.6}
+button{padding:10px 18px;border:0;border-radius:8px;background:#2f6fed;color:#fff;font-size:14px;cursor:pointer}
+a{display:block;margin-top:14px;color:#6aa8ff;font-size:13px;text-decoration:none}
+</style></head><body><div class="box">
+<h1>实例已停止</h1>
+<p>当前没有运行中的实例。<br>启动后会自动初始化为空环境。</p>
+<button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button>
+<a href="/panel">打开控制面板</a>
+</div></body></html>`;
+}
+
 function instancePort() {
   const names = [];
   try {
@@ -532,8 +548,8 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith('/webui')) {
     const port = instancePort();
     if (!port) {
-      res.writeHead(302, { Location: '/panel' });
-      res.end();
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(noInstancePage());
       return;
     }
     if (!url.searchParams.get('token')) {
