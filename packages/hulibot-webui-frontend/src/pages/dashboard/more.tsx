@@ -619,9 +619,52 @@ const MorePage = () => {
         <>
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>QQ 等级加速</h3>
+          <p className='text-sm text-default-500'>
+            调用 ti.qq.com 的每日任务接口，完成日签卡、晚安卡、收集卡，为 QQ 等级加速。每天到设定时间执行一次，开关与时间对所有实例生效。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用自动打卡'
+            description='开启后每天到设定时间自动打一次卡，切换后立即生效'
+            value={config.qqSignAutoEnabled === true}
+            onValueChange={(v) => patchAndSave({ qqSignAutoEnabled: v })}
+          />
+
+          <Input
+            label='每天执行时间'
+            placeholder='HH:mm'
+            value={String(config.qqSignAutoTime ?? '00:00')}
+            onValueChange={(v) => update('qqSignAutoTime', v)}
+            onBlur={() => patchAndSave({ qqSignAutoTime: String(config.qqSignAutoTime ?? '00:00') })}
+            description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点；修改后失焦即保存'
+          />
+
+          <Button
+            radius='full'
+            size='sm'
+            color='primary'
+            variant='flat'
+            isLoading={signRunning}
+            onPress={runSign}
+          >
+            立即打卡
+          </Button>
+
+          {signResult && (
+            <p className='text-xs text-default-500'>{signResult}</p>
+          )}
+
+          <p className='text-xs text-default-400'>开关与时间修改后自动保存，不需要再点上方按钮。</p>
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>当前等级</h3>
           <p className='text-sm text-default-500'>
-            数据来自 ti.qq.com，每次进入本页刷新一次。
+            数据来自 ti.qq.com，每次进入本页刷新一次；下面的任务按上方设定的时间每天自动执行一次。
           </p>
         </CardHeader>
         <CardBody className='flex flex-col gap-3'>
@@ -695,49 +738,6 @@ const MorePage = () => {
             value={config.levelCmdEnabled === true}
             onValueChange={(v) => patchAndSave({ levelCmdEnabled: v })}
           />
-        </CardBody>
-      </Card>
-
-      <Card className='w-full'>
-        <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-lg font-semibold text-default-700'>QQ 等级加速</h3>
-          <p className='text-sm text-default-500'>
-            调用 ti.qq.com 的每日任务接口，完成日签卡、晚安卡、收集卡，为 QQ 等级加速。每天到设定时间执行一次，开关与时间对所有实例生效。
-          </p>
-        </CardHeader>
-        <CardBody className='flex flex-col gap-4'>
-          <SwitchCard
-            label='启用自动打卡'
-            description='开启后每天到设定时间自动打一次卡，切换后立即生效'
-            value={config.qqSignAutoEnabled === true}
-            onValueChange={(v) => patchAndSave({ qqSignAutoEnabled: v })}
-          />
-
-          <Input
-            label='每天执行时间'
-            placeholder='HH:mm'
-            value={String(config.qqSignAutoTime ?? '00:00')}
-            onValueChange={(v) => update('qqSignAutoTime', v)}
-            onBlur={() => patchAndSave({ qqSignAutoTime: String(config.qqSignAutoTime ?? '00:00') })}
-            description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点；修改后失焦即保存'
-          />
-
-          <Button
-            radius='full'
-            size='sm'
-            color='primary'
-            variant='flat'
-            isLoading={signRunning}
-            onPress={runSign}
-          >
-            立即打卡
-          </Button>
-
-          {signResult && (
-            <p className='text-xs text-default-500'>{signResult}</p>
-          )}
-
-          <p className='text-xs text-default-400'>开关与时间修改后自动保存，不需要再点上方按钮。</p>
         </CardBody>
       </Card>
         </>
