@@ -92,6 +92,7 @@ button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 1
 <button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button>
 <button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button></div>
 ${rows || '<div class="card">未发现实例。点上方「启动 QQ」拉起后，在实例面板里新增实例并登录。</div>'}
+<div class="meta">定时任务：${sched.enabled ? '已启用' : '未启用'} · ${sched.time} ${sched.panelScheduled ? '（由面板调度）' : '（插件内部调度）'} · 今日${sched.markedToday ? '已执行' : '未执行'}</div>
 <div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
 </body></html>`;
 }
@@ -272,6 +273,51 @@ function proxyToInstance(req, res, port) {
   });
   req.pipe(p);
 }
+
+function httpGetJson(port, reqPath) {
+  return new Promise((resolve) => {
+    const p = http.request({ host: '127.0.0.1', port, path: reqPath, method: 'GET' }, (r) => {
+      let d = '';
+      r.on('data', (c) => (d += c));
+      r.on('end', () => {
+        try {
+          resolve(JSON.parse(d));
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    });
+    p.on('error', () => resolve(null));
+    p.setTimeout(20000, () => {
+      p.destroy();
+      resolve(null);
+    });
+    p.end();
+  });
+}
+
+let sched = { enabled: false, time: '00:00', panelScheduled: false, markedToday: false, today: '' };
+let lastTrigger = 0;
+
+setInterval(async () => {
+  const port = instancePort();
+  if (port) {
+    const r = await httpGetJson(port, '/plugin/hulibot-plugin-builtin/api/qqsign/schedule');
+    if (r && r.code === 0 && r.data) sched = r.data;
+  }
+  if (!sched.enabled || !sched.panelScheduled) return;
+  const parts = String(sched.time || '00:00').split(':');
+  const dueMin = (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+  const now = new Date();
+  if (now.getHours() * 60 + now.getMinutes() < dueMin) return;
+  if (sched.markedToday) return;
+  if (Date.now() - lastTrigger < 5 * 60 * 1000) return;
+  const p2 = instancePort();
+  if (!p2) return;
+  lastTrigger = Date.now();
+  console.log('[scheduler] trigger run at ' + now.toTimeString().slice(0, 5));
+  await httpGetJson(p2, '/plugin/hulibot-plugin-builtin/api/qqsign/run');
+}, 60000);
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
