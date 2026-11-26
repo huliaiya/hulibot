@@ -95,6 +95,66 @@ ${rows || '<div class="card">未发现实例</div>'}
 </body></html>`;
 }
 
+function instanceDirs() {
+  const out = [];
+  try {
+    for (const n of fs.readdirSync(ROOT)) {
+      if (n === 'hulibot' || n.startsWith('hulibot-')) out.push(path.join(ROOT, n));
+    }
+  } catch (e) {}
+  return out;
+}
+
+function mergedLogList() {
+  const ids = new Set();
+  for (const dir of instanceDirs()) {
+    const logDir = path.join(dir, 'logs');
+    let files = [];
+    try {
+      files = fs.readdirSync(logDir);
+    } catch (e) {
+      continue;
+    }
+    for (const f of files) {
+      if (f.endsWith('.log')) ids.add(f.slice(0, -4));
+    }
+  }
+  return Array.from(ids).sort();
+}
+
+function findLog(id) {
+  if (!/^[0-9A-Za-z_.-]+$/.test(id)) return null;
+  for (const dir of instanceDirs()) {
+    const f = path.join(dir, 'logs', id + '.log');
+    try {
+      return fs.readFileSync(f, 'utf-8');
+    } catch (e) {}
+  }
+  return null;
+}
+
+function checkAuth(req, port, cb) {
+  const headers = { ...req.headers, host: '127.0.0.1:' + port };
+  delete headers['content-length'];
+  const p = http.request(
+    { host: '127.0.0.1', port, path: '/api/Instances/GetInstances', method: 'POST', headers },
+    (r) => {
+      let d = '';
+      r.on('data', (c) => (d += c));
+      r.on('end', () => {
+        try {
+          const j = JSON.parse(d);
+          cb(r.statusCode === 200 && j && j.code === 0);
+        } catch (e) {
+          cb(false);
+        }
+      });
+    }
+  );
+  p.on('error', () => cb(false));
+  p.end('{}');
+}
+
 function instancePort() {
   const names = [];
   try {
@@ -165,6 +225,33 @@ const server = http.createServer((req, res) => {
       res.end();
       return;
     }
+  }
+  if (url.pathname === '/api/Log/GetLogList' || url.pathname === '/api/Log/GetLog') {
+    const port = instancePort();
+    if (!port) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'no instance' }));
+      return;
+    }
+    checkAuth(req, port, (ok) => {
+      if (!ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
+        return;
+      }
+      if (url.pathname === '/api/Log/GetLogList') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, data: mergedLogList(), message: '' }));
+        return;
+      }
+      const id = url.searchParams.get('id') || '';
+      const text = findLog(id);
+      res.writeHead(text === null ? 404 : 200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(text === null
+        ? { code: -1, data: '', message: 'log not found' }
+        : { code: 0, data: text, message: '' }));
+    });
+    return;
   }
   if (url.pathname.startsWith('/api/') && url.pathname !== '/api/instances' && url.pathname !== '/api/restart') {
     const port = instancePort();
