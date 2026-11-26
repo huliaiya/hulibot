@@ -91,7 +91,7 @@ button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 1
 <div class="bar"><span class="meta">QQ 主进程 PID：${qpid || '未运行'} · 守护：${supervisorPid() || '未运行'}</span>
 <button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button>
 <button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button></div>
-${rows || '<div class="card">未发现实例</div>'}
+${rows || '<div class="card">未发现实例。点上方「启动 QQ」拉起后，在实例面板里新增实例并登录。</div>'}
 <div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
 </body></html>`;
 }
@@ -361,7 +361,17 @@ const server = http.createServer((req, res) => {
     proxyToInstance(req, res, port);
     return;
   }
-  if (url.pathname.startsWith('/plugin/') || url.pathname.startsWith('/webui')) {
+  if (url.pathname.startsWith('/webui')) {
+    const port = instancePort();
+    if (!port) {
+      res.writeHead(302, { Location: '/' });
+      res.end();
+      return;
+    }
+    proxyToInstance(req, res, port);
+    return;
+  }
+  if (url.pathname.startsWith('/plugin/')) {
     const port = instancePort();
     if (!port) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
