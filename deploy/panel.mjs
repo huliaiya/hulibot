@@ -1,0 +1,174 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execSync } from 'node:child_process';
+
+const PORT = Number(process.env.PANEL_PORT || 1314);
+const ROOT = '/opt';
+const TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
+
+function listInstances() {
+  const out = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(ROOT);
+  } catch (e) {
+    return out;
+  }
+  for (const name of names) {
+    if (name !== 'hulibot' && !name.startsWith('hulibot-')) continue;
+    const dir = path.join(ROOT, name);
+    let port = 0;
+    let pid = 0;
+    let login = '';
+    try {
+      const rt = JSON.parse(fs.readFileSync(path.join(dir, 'config/webui-runtime.json'), 'utf-8'));
+      port = Number(rt.port) || 0;
+      pid = Number(rt.pid) || 0;
+    } catch (e) {}
+    try {
+      const roster = JSON.parse(fs.readFileSync(path.join(dir, 'config/login-roster.json'), 'utf-8'));
+      const keys = Object.keys(roster || {});
+      if (keys.length) {
+        const last = keys.sort((a, b) => (roster[b].lastLoginAt || 0) - (roster[a].lastLoginAt || 0))[0];
+        login = (roster[last].nick || '') + ' (' + last + ')';
+      }
+    } catch (e) {}
+    let alive = false;
+    if (pid) {
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch (e) {}
+    }
+    out.push({ name, dir, port, pid, alive, login });
+  }
+  return out;
+}
+
+function qqPid() {
+  try {
+    const out = execSync("ps -eo pid,args | grep '[.]/qq --no-sandbox' | grep -v 'type=' | grep -v proot | awk '{print $1}'", {
+      encoding: 'utf-8'
+    });
+    const p = out.trim().split('\n').filter(Boolean)[0];
+    return p ? Number(p) : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function page() {
+  const items = listInstances();
+  const rows = items
+    .map((i) => {
+      const link = i.port ? `<a href="/webui/?token=${TOKEN}" target="_blank">打开面板</a>` : '无端口';
+      return `<div class="card">
+        <div class="title">${i.name} <span class="${i.alive ? 'ok' : 'bad'}">${i.alive ? '运行中' : '未运行'}</span></div>
+        <div class="meta">端口 ${i.port || '-'} · PID ${i.pid || '-'} · 账号 ${i.login || '未登录'}</div>
+        <div class="meta">${i.dir}</div>
+        <div class="ops">${link}</div>
+      </div>`;
+    })
+    .join('');
+  const qpid = qqPid();
+  return `<!doctype html><html><head><meta charset="utf-8"><title>控制面板</title>
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:24px}
+h1{font-size:18px;margin:0 0 16px}
+.card{background:#171a21;border:1px solid #262b36;border-radius:12px;padding:16px;margin-bottom:12px}
+.title{font-size:16px;font-weight:600;margin-bottom:6px}
+.meta{font-size:12px;color:#9aa4b2;margin-top:2px}
+.ok{color:#3ecf8e;font-size:12px;margin-left:8px}
+.bad{color:#e05a5a;font-size:12px;margin-left:8px}
+.ops{margin-top:10px;display:flex;gap:10px}
+a{color:#6aa8ff;text-decoration:none;font-size:13px}
+button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}
+.bar{margin-bottom:16px;display:flex;gap:10px;align-items:center}
+</style></head><body>
+<h1>hulibot 控制面板</h1>
+<div class="bar"><span class="meta">QQ 主进程 PID：${qpid || '未运行'}</span>
+<button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button></div>
+${rows || '<div class="card">未发现实例</div>'}
+<div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
+</body></html>`;
+}
+
+function instancePort() {
+  try {
+    const rt = JSON.parse(fs.readFileSync('/opt/hulibot/config/webui-runtime.json', 'utf-8'));
+    return Number(rt.port) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function proxyToInstance(req, res, port) {
+  const headers = { ...req.headers, host: '127.0.0.1:' + port };
+  const p = http.request(
+    { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
+    (pr) => {
+      res.writeHead(pr.statusCode || 502, pr.headers);
+      pr.pipe(res);
+    }
+  );
+  p.on('error', () => {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: -1, message: 'instance not reachable' }));
+  });
+  req.pipe(p);
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/api/instances') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: listInstances() }));
+    return;
+  }
+  if (url.pathname === '/api/restart' && req.method === 'POST') {
+    const pid = qqPid();
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch (e) {}
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { killed: pid } }));
+    return;
+  }
+  if (url.pathname === '/go') {
+    const port = Number(url.searchParams.get('port'));
+    if (port) {
+      res.writeHead(302, { Location: `http://${req.headers.host?.split(':')[0] || '127.0.0.1'}:${port}/webui/?token=${TOKEN}` });
+      res.end();
+      return;
+    }
+  }
+  if (url.pathname.startsWith('/api/') && url.pathname !== '/api/instances' && url.pathname !== '/api/restart') {
+    const port = instancePort();
+    if (!port) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'no instance' }));
+      return;
+    }
+    proxyToInstance(req, res, port);
+    return;
+  }
+  if (url.pathname.startsWith('/plugin/') || url.pathname.startsWith('/webui')) {
+    const port = instancePort();
+    if (!port) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'no instance' }));
+      return;
+    }
+    proxyToInstance(req, res, port);
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(page());
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('panel listening on ' + PORT);
+});
