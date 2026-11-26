@@ -2,7 +2,7 @@ import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 
 const PORT = Number(process.env.PANEL_PORT || 1314);
 const ROOT = '/opt';
@@ -88,8 +88,9 @@ button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 1
 .bar{margin-bottom:16px;display:flex;gap:10px;align-items:center}
 </style></head><body>
 <h1>hulibot 控制面板</h1>
-<div class="bar"><span class="meta">QQ 主进程 PID：${qpid || '未运行'}</span>
-<button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button></div>
+<div class="bar"><span class="meta">QQ 主进程 PID：${qpid || '未运行'} · 守护：${supervisorPid() || '未运行'}</span>
+<button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button>
+<button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button></div>
 ${rows || '<div class="card">未发现实例</div>'}
 <div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
 </body></html>`;
@@ -153,6 +154,78 @@ function checkAuth(req, port, cb) {
   );
   p.on('error', () => cb(false));
   p.end('{}');
+}
+
+function sh(cmd) {
+  try {
+    return execSync(cmd, { encoding: 'utf-8' }).trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function supervisorPid() {
+  const p = sh("pgrep -f '^bash /opt/QQ/supervise_one.sh'").split('\n').filter(Boolean)[0];
+  return p ? Number(p) : 0;
+}
+
+function stopSupervisor() {
+  const pid = supervisorPid();
+  if (pid) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (e) {}
+  }
+  return pid;
+}
+
+function killQQ() {
+  const pids = sh("pgrep -f '^\\./qq --no-sandbox'").split('\n').filter(Boolean);
+  for (const p of pids) {
+    try {
+      process.kill(Number(p), 'SIGTERM');
+    } catch (e) {}
+  }
+  return pids.length;
+}
+
+function startSupervisor() {
+  if (supervisorPid()) return false;
+  const child = spawn('bash', ['/opt/QQ/supervise_one.sh'], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return true;
+}
+
+function instanceAlive(name) {
+  try {
+    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
+    const pid = Number(rt.pid) || 0;
+    if (!pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function removeInstance(name) {
+  if (!/^hulibot(-[a-z0-9-]+)?$/.test(name)) return { error: 'bad name', status: 400 };
+  const dir = path.join(ROOT, name);
+  if (!fs.existsSync(dir)) return { error: 'not found', status: 404 };
+  let stopped = 0;
+  let killed = 0;
+  if (instanceAlive(name)) {
+    stopped = stopSupervisor();
+    killed = killQQ();
+  }
+  const target = path.join('/tmp/hulibot-removed', name + '-' + Date.now());
+  fs.mkdirSync('/tmp/hulibot-removed', { recursive: true });
+  try {
+    fs.renameSync(dir, target);
+  } catch (e) {
+    return { error: String((e && e.message) || e), status: 500 };
+  }
+  return { stopped, killed, movedTo: target };
 }
 
 function instancePort() {
@@ -251,6 +324,31 @@ const server = http.createServer((req, res) => {
         ? { code: -1, data: '', message: 'log not found' }
         : { code: 0, data: text, message: '' }));
     });
+    return;
+  }
+  if (url.pathname === '/api/Instances/Remove' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      let name = '';
+      try {
+        name = JSON.parse(body || '{}').name || '';
+      } catch (e) {}
+      const r = removeInstance(name);
+      if (r.error) {
+        res.writeHead(r.status || 500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -1, message: r.error }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: r, message: 'removed' }));
+    });
+    return;
+  }
+  if (url.pathname === '/api/start' && req.method === 'POST') {
+    const started = startSupervisor();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { started } }));
     return;
   }
   if (url.pathname.startsWith('/api/') && url.pathname !== '/api/instances' && url.pathname !== '/api/restart') {
