@@ -392,7 +392,15 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const panelRoute = url.pathname === '/panel' || url.pathname.startsWith('/api/');
+  const PANEL_API = new Set([
+    '/api/instances',
+    '/api/restart',
+    '/api/start',
+    '/api/Instances/Remove',
+    '/api/Log/GetLogList',
+    '/api/Log/GetLog'
+  ]);
+  const panelRoute = url.pathname === '/panel' || PANEL_API.has(url.pathname);
   if (panelRoute && !isAuthed(req)) {
     if (url.searchParams.get('token') === panelToken()) {
       res.writeHead(302, {
@@ -402,7 +410,7 @@ const server = http.createServer((req, res) => {
       res.end();
       return;
     }
-    if (url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/api/') && PANEL_API.has(url.pathname)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
       return;
