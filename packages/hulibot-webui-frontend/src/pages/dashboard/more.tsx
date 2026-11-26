@@ -56,6 +56,7 @@ const MorePage = () => {
   const [levelInfo, setLevelInfo] = useState<{ level?: number; rank?: number; days?: number; totalDays?: number; nick?: string; tasks?: { title: string; status: number; days: number }[] } | null>(null);
   const [levelLoading, setLevelLoading] = useState(false);
   const [claimRunning, setClaimRunning] = useState(false);
+  const [benefitRunning, setBenefitRunning] = useState(false);
 
   const loadConfig = async () => {
     try {
@@ -148,6 +149,28 @@ const MorePage = () => {
       toast.error('获取等级失败: ' + (e as Error).message);
     } finally {
       setLevelLoading(false);
+    }
+  };
+
+  const claimBenefit = async () => {
+    try {
+      setBenefitRunning(true);
+      const resp = await fetch(`${RUN_BASE}/qqsign/claim-benefit?count=10`);
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '领取失败');
+      const d = data.data || {};
+      if (d.claimed) {
+        toast.success('已领：' + d.claimed.name);
+      } else if (d.tried) {
+        toast.error('领取失败：' + (d.failed || []).join('；'));
+      } else {
+        toast('没有可领的福利券');
+      }
+      await fetchLevel();
+    } catch (e) {
+      toast.error('领券失败: ' + (e as Error).message);
+    } finally {
+      setBenefitRunning(false);
     }
   };
 
@@ -646,6 +669,16 @@ const MorePage = () => {
               onPress={claimRewards}
             >
               领取加速
+            </Button>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              isLoading={benefitRunning}
+              onPress={claimBenefit}
+            >
+              领福利券
             </Button>
           </div>
 

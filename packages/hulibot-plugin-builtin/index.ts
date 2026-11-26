@@ -938,6 +938,100 @@ async function claimLevelRewards (ctx, options = {}) {
   return { pending: pending.length, claimed, failed };
 }
 
+// ============ 会员福利社领券 ============
+async function actAuth (ctx) {
+  const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
+  const uin = String(zone.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  const pskey = String(zone.p_skey || '');
+  if (!pskey) throw new Error('空间域取票失败');
+  return { uin, pskey, gtk: bknHash(pskey) };
+}
+
+async function vipAuth (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  let cookies = {};
+  for (const domain of ['vip.qq.com', 'club.vip.qq.com']) {
+    try {
+      const c = await ctx.core.apis.UserApi.getCookies(domain);
+      if (c && c.p_skey) { cookies = c; break; }
+    } catch (e) {}
+  }
+  const pskey = String(cookies['p_skey'] || '');
+  if (!pskey) throw new Error('会员域取票失败');
+  return {
+    uin,
+    gtk: bknHash(pskey),
+    cookie: 'uin=' + uin + '; p_uin=' + uin + '; p_skey=' + pskey
+  };
+}
+
+async function claimBenefitCoupon (ctx, options = {}) {
+  const vip = await vipAuth(ctx);
+  const ua = 'Dalvik/2.1.0 (Linux; U; Android 16; PJV110 Build/BP2A.250605.015) V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI';
+  const referer = 'https://club.vip.qq.com/kuikly/vas_qqvip_benefit/2130';
+  const count = Math.min(20, Math.max(1, Number(options.count) || 10));
+
+  const listRes = await fetch('https://club.vip.qq.com/mono/api/benefits/get-ext-recommend?ADTAG=&g_tk=' + vip.gtk, {
+    method: 'POST',
+    headers: { Cookie: vip.cookie, 'Content-Type': 'application/json', Referer: referer, 'User-Agent': ua },
+    body: JSON.stringify({
+      data: { source: 1, count },
+      opt: { extendContext: { 'vipopen-env': 'debug', fromsrc: 'benefits_center_page', 'vipopen-version': '1' } }
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const list = await listRes.json();
+  const items = Array.isArray(list && list.benefits) ? list.benefits : [];
+  const candidates = items.filter((b) => b && b.base && b.base.tianxuanAct && b.base.tianxuanAct.getSubactId && b.hasGet !== true);
+  if (!candidates.length) return { tried: 0, claimed: null, failed: [], total: items.length };
+
+  const act = await actAuth(ctx);
+  const failed = [];
+  for (const b of candidates.slice(0, 3)) {
+    const name = String((b.base.displayInfo || {}).name || b.base.benefitsId || '');
+    const subActId = String(b.base.tianxuanAct.getSubactId);
+    try {
+      const res = await fetch('https://act.qzone.qq.com/v2/vip/tx/trpc/subact/ExecAct?g_tk=' + act.gtk, {
+        method: 'POST',
+        headers: {
+          Cookie: 'uin=' + act.uin + '; p_uin=' + act.uin + '; p_skey=' + act.pskey,
+          'Content-Type': 'application/json',
+          Referer: referer,
+          'User-Agent': ua
+        },
+        body: JSON.stringify({
+          ActReqData: JSON.stringify({
+            send_type: '2',
+            ext_recommend_source: 1,
+            appid: 'pg_qqvip_benefit',
+            page_id: 'pg_new_benefit_homepage',
+            date: '0',
+            sub_id: ''
+          }),
+          SubActId: subActId,
+          ReportInfo: JSON.stringify({ enteranceId: 'level' })
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = JSON.parse(text);
+      } catch (e) {
+        throw new Error('响应非 JSON: ' + text.slice(0, 100));
+      }
+      if (Number(json.Code) !== 0) throw new Error('Code=' + json.Code + ' ' + (json.Msg || ''));
+      ctx.logger.info('[福利社] 已领 ' + name);
+      return { tried: 1, claimed: { name, subActId }, failed, total: items.length };
+    } catch (e) {
+      failed.push(name + ':' + ((e && e.message) || e));
+      ctx.logger.warn('[福利社] 领取失败 ' + name + '：' + ((e && e.message) || e));
+    }
+    await sleep(1200);
+  }
+  return { tried: Math.min(3, candidates.length), claimed: null, failed, total: items.length };
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
@@ -961,6 +1055,12 @@ function startQqSignLoop (ctx) {
           if (r.pending) ctx.logger.info('[等级] 领取结果 ' + JSON.stringify(r));
         } catch (e) {
           ctx.logger.warn('[等级] 领取加速失败: ' + ((e && e.message) || e));
+        }
+        try {
+          const b = await claimBenefitCoupon(ctx);
+          if (b.claimed) ctx.logger.info('[福利社] 领取结果 ' + JSON.stringify(b));
+        } catch (e) {
+          ctx.logger.warn('[福利社] 领券失败: ' + ((e && e.message) || e));
         }
       })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
@@ -1880,6 +1980,15 @@ Path: ${ctx.pluginPath}`
 
   // 等级信息：解析 ti.qq.com 页面里的 __INITIAL_STATE__
   // 临时：返回任务的原始字段，用于确认「浏览十条」状态含义
+  ctx.router.getNoAuth("/qqsign/claim-benefit", async (req, res) => {
+    try {
+      const r = await claimBenefitCoupon(ctx, { count: Number(req.query.count) || 10 });
+      res.json({ code: 0, data: r });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/qqsign/claim", async (req, res) => {
     try {
       const r = await claimLevelRewards(ctx, { force: String(req.query.force || '') === '1' });
