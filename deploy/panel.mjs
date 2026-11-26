@@ -6,7 +6,18 @@ import { execSync, spawn } from 'node:child_process';
 
 const PORT = Number(process.env.PANEL_PORT || 1314);
 const ROOT = '/opt';
-const TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
+const DEFAULT_TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
+
+function instanceToken() {
+  if (process.env.PANEL_TOKEN) return process.env.PANEL_TOKEN;
+  for (const dir of instanceDirs()) {
+    try {
+      const c = JSON.parse(fs.readFileSync(path.join(dir, 'config/webui.json'), 'utf-8'));
+      if (c && c.token) return String(c.token);
+    } catch (e) {}
+  }
+  return DEFAULT_TOKEN;
+}
 
 function listInstances() {
   const out = [];
@@ -63,7 +74,7 @@ function page() {
   const items = listInstances();
   const rows = items
     .map((i) => {
-      const link = i.port ? `<a href="/webui/?token=${TOKEN}" target="_blank">打开面板</a>` : '无端口';
+      const link = i.port ? `<a href="/webui/?token=${instanceToken()}" target="_blank">打开面板</a>` : '无端口';
       return `<div class="card">
         <div class="title">${i.name} <span class="${i.alive ? 'ok' : 'bad'}">${i.alive ? '运行中' : '未运行'}</span></div>
         <div class="meta">端口 ${i.port || '-'} · PID ${i.pid || '-'} · 账号 ${i.login || '未登录'}</div>
@@ -340,7 +351,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/go') {
     const port = Number(url.searchParams.get('port'));
     if (port) {
-      res.writeHead(302, { Location: `http://${req.headers.host?.split(':')[0] || '127.0.0.1'}:${port}/webui/?token=${TOKEN}` });
+      res.writeHead(302, { Location: `http://${req.headers.host?.split(':')[0] || '127.0.0.1'}:${port}/webui/?token=${instanceToken()}` });
       res.end();
       return;
     }
