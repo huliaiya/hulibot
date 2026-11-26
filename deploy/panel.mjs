@@ -392,12 +392,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const panelRoute = !url.pathname.startsWith('/webui') && !url.pathname.startsWith('/plugin/');
+  const panelRoute = url.pathname === '/panel' || url.pathname.startsWith('/api/');
   if (panelRoute && !isAuthed(req)) {
     if (url.searchParams.get('token') === panelToken()) {
       res.writeHead(302, {
         'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
-        Location: url.pathname
+        Location: '/panel'
       });
       res.end();
       return;
@@ -409,6 +409,17 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(loginPage(false));
+    return;
+  }
+
+  if (url.pathname === '/') {
+    res.writeHead(302, { Location: '/webui/?token=' + encodeURIComponent(instanceToken()) });
+    res.end();
+    return;
+  }
+  if (url.pathname === '/panel') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(page());
     return;
   }
   if (url.pathname === '/api/instances') {
@@ -500,7 +511,13 @@ const server = http.createServer((req, res) => {
   if (url.pathname.startsWith('/webui')) {
     const port = instancePort();
     if (!port) {
-      res.writeHead(302, { Location: '/' });
+      res.writeHead(302, { Location: '/panel' });
+      res.end();
+      return;
+    }
+    if (!url.searchParams.get('token')) {
+      const sep = req.url.includes('?') ? '&' : '?';
+      res.writeHead(302, { Location: req.url + sep + 'token=' + encodeURIComponent(instanceToken()) });
       res.end();
       return;
     }
