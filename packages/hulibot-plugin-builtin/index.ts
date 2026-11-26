@@ -846,6 +846,31 @@ function writeRunMark (ctx, name, mark) {
   } catch (e) {}
 }
 
+function levelDoneFile (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '');
+  if (!uin) return null;
+  return path.join(ctx.dataPath, 'level-done-' + uin + '.json');
+}
+
+function readLevelDone (ctx) {
+  const p = levelDoneFile(ctx);
+  if (!p) return {};
+  try {
+    const d = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return d && typeof d === 'object' ? d : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeLevelDone (ctx, map) {
+  const p = levelDoneFile(ctx);
+  if (!p) return;
+  try {
+    fs.writeFileSync(p, JSON.stringify(map));
+  } catch (e) {}
+}
+
 // 浏览好友说说：访问说说页 + 拉取动态流，用于等级加速的「浏览十条」任务
 async function browseFriendFeeds (ctx, limit = 10) {
   const auth = await qzoneAuth(ctx);
@@ -2064,6 +2089,27 @@ Path: ${ctx.pluginPath}`
       const d = JSON.parse(m[1]);
       const lp = (d.levelInfo || {}).levelProgress || {};
       const oi = (d.levelInfo || {}).oriInfo || {};
+      // 任务接口不带完成时间，这里记下每个任务首次变成已完成的时间，用于排序
+      const doneMap = readLevelDone(ctx);
+      const now = Date.now();
+      const tasks = (d.taskList || []).map((x) => {
+        const taskKey = String(x.taskId || x.uniqueTaskId || x.title || '');
+        const status = Number(x.status) || 0;
+        if ((status === 1 || status === 3) && !doneMap[taskKey]) doneMap[taskKey] = now;
+        return {
+          taskKey,
+          title: String(x.title || ''),
+          status,
+          days: Number(x.finishedAccelerateDays) || 0,
+          awardRuleId: String(x.awardRuleId || ''),
+          businessTaskId: String(x.businessTaskId || ''),
+          uniqueTaskId: String(x.uniqueTaskId || ''),
+          doneAt: doneMap[taskKey] || 0
+        };
+      });
+      const alive = new Set(tasks.map((t) => t.taskKey));
+      for (const k of Object.keys(doneMap)) if (!alive.has(k)) delete doneMap[k];
+      writeLevelDone(ctx, doneMap);
       res.json({
         code: 0,
         data: {
@@ -2072,14 +2118,7 @@ Path: ${ctx.pluginPath}`
           rank: Number(oi.oriRank) || 0,
           days: Number(lp.curLevelDays) || 0,
           totalDays: Number(lp.curLevelTotalDays) || 0,
-          tasks: (d.taskList || []).map((x) => ({
-            title: String(x.title || ''),
-            status: Number(x.status) || 0,
-            days: Number(x.finishedAccelerateDays) || 0,
-            awardRuleId: String(x.awardRuleId || ''),
-            businessTaskId: String(x.businessTaskId || ''),
-            uniqueTaskId: String(x.uniqueTaskId || '')
-          }))
+          tasks
         }
       });
     } catch (e) {

@@ -53,7 +53,7 @@ const MorePage = () => {
   const [loadError, setLoadError] = useState('');
   const [lastResult, setLastResult] = useState<RunResult | null>(null);
   const [images, setImages] = useState<string[]>([]);
-  const [levelInfo, setLevelInfo] = useState<{ level?: number; rank?: number; days?: number; totalDays?: number; nick?: string; tasks?: { title: string; status: number; days: number }[] } | null>(null);
+  const [levelInfo, setLevelInfo] = useState<{ level?: number; rank?: number; days?: number; totalDays?: number; nick?: string; tasks?: { title: string; status: number; days: number; doneAt?: number }[] } | null>(null);
   const [levelLoading, setLevelLoading] = useState(false);
   const [claimRunning, setClaimRunning] = useState(false);
   const [benefitRunning, setBenefitRunning] = useState(false);
@@ -677,8 +677,17 @@ const MorePage = () => {
                   <span className='col-span-2'>加速天数：{levelInfo.days ?? 0}/{levelInfo.totalDays ?? 0}</span>
                 </div>
                 {levelInfo.tasks && levelInfo.tasks.length > 0 && (
+
                   <div className='flex flex-col gap-1'>
-                    {levelInfo.tasks.map((t) => (
+                    {[...levelInfo.tasks]
+                      .sort((a, b) => {
+                        const rank = (s: number) => (s === 1 || s === 3 ? 0 : s === 2 ? 1 : s === 0 ? 2 : 3);
+                        const r = rank(a.status) - rank(b.status);
+                        if (r !== 0) return r;
+                        if (rank(a.status) === 0) return (a.doneAt || 0) - (b.doneAt || 0);
+                        return 0;
+                      })
+                      .map((t) => (
                       <div key={t.title} className='flex items-center justify-between gap-2 text-xs'>
                         <span className='min-w-0 truncate text-default-600'>{t.title}</span>
                         <span className={t.status === 1 || t.status === 3 ? 'shrink-0 text-success-600' : t.status === 2 ? 'shrink-0 text-warning-600' : 'shrink-0 text-default-400'}>
