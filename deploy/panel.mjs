@@ -3,52 +3,52 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 
 const PORT = Number(process.env.PANEL_PORT || 1314);
 const ROOT = '/opt';
-const PANEL_CONF = '/opt/panel/config.json';
+const WEBUI_STATIC = '/opt/QQ/resources/app/app_launcher/hulibot/static';
 
-function panelToken() {
-  if (process.env.PANEL_TOKEN) return process.env.PANEL_TOKEN;
-  try {
-    const c = JSON.parse(fs.readFileSync(PANEL_CONF, 'utf-8'));
-    if (c && c.token) return String(c.token);
-  } catch (e) {}
-  const t = crypto.randomBytes(9).toString('hex');
-  try {
-    fs.writeFileSync(PANEL_CONF, JSON.stringify({ token: t }, null, 2));
-  } catch (e) {}
-  return t;
-}
-
-function cookies(req) {
-  const out = {};
-  for (const part of String(req.headers.cookie || '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+function serveStatic(urlPath, res) {
+  let rel = urlPath.replace(/^\/webui\/?/, '');
+  if (!rel || rel === '') rel = 'index.html';
+  const file = path.normalize(path.join(WEBUI_STATIC, rel));
+  if (!file.startsWith(WEBUI_STATIC)) {
+    res.writeHead(403);
+    res.end('forbidden');
+    return;
   }
-  return out;
-}
-
-function isAuthed(req) {
-  return cookies(req).panel_token === panelToken();
-}
-
-function loginPage(bad) {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>面板登录</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-form{background:#171a21;border:1px solid #262b36;border-radius:12px;padding:24px;width:280px}
-h1{font-size:16px;margin:0 0 16px}
-input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a3140;background:#0f1115;color:#e6e6e6}
-button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#2f6fed;color:#fff;font-size:14px;cursor:pointer}
-.err{color:#e05a5a;font-size:12px;margin-top:8px}
-</style></head><body>
-<form method="GET" action="/login"><h1>hulibot 控制面板</h1>
-<input name="token" placeholder="面板 token" autofocus>
-<button type="submit">进入</button>
-${bad ? '<div class="err">token 不正确</div>' : ''}
-</form></body></html>`;
+  const types = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf'
+  };
+  const send = (buf, ext) => {
+    res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
+    res.end(buf);
+  };
+  fs.readFile(file, (err, buf) => {
+    if (!err) {
+      send(buf, path.extname(file));
+      return;
+    }
+    fs.readFile(path.join(WEBUI_STATIC, 'index.html'), (e2, idx) => {
+      if (e2) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('not found');
+        return;
+      }
+      send(idx, '.html');
+    });
+  });
 }
 
 const DEFAULT_TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
@@ -286,22 +286,6 @@ function removeInstance(name) {
   return { stopped, killed, movedTo: target };
 }
 
-function noInstancePage() {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>hulibot</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e3e6ea;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-.box{text-align:center;max-width:320px;padding:24px}
-h1{font-size:17px;margin:0 0 8px;font-weight:600}
-p{font-size:13px;color:#8b94a3;margin:0 0 20px;line-height:1.6}
-button{padding:10px 18px;border:0;border-radius:8px;background:#2f6fed;color:#fff;font-size:14px;cursor:pointer}
-a{display:block;margin-top:14px;color:#6aa8ff;font-size:13px;text-decoration:none}
-</style></head><body><div class="box">
-<h1>实例已停止</h1>
-<p>当前没有运行中的实例。<br>启动后会自动初始化为空环境。</p>
-<button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button>
-<a href="/panel">打开控制面板</a>
-</div></body></html>`;
-}
-
 function instancePort() {
   const names = [];
   try {
@@ -424,46 +408,14 @@ function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
   if (url.pathname === '/login') {
-    if (url.searchParams.get('token') === panelToken()) {
-      res.writeHead(302, {
-        'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
-        Location: '/panel'
-      });
-      res.end();
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(loginPage(true));
-    return;
-  }
-
-  const PANEL_API = new Set(['/api/instances', '/api/restart']);
-  const panelRoute = url.pathname === '/panel' || PANEL_API.has(url.pathname);
-  if (panelRoute && !isAuthed(req)) {
-    if (url.searchParams.get('token') === panelToken()) {
-      res.writeHead(302, {
-        'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
-        Location: '/panel'
-      });
-      res.end();
-      return;
-    }
-    if (url.pathname.startsWith('/api/') && PANEL_API.has(url.pathname)) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(loginPage(false));
-    return;
-  }
-
-  if (url.pathname === '/') {
-    res.writeHead(302, { Location: '/webui/?token=' + encodeURIComponent(instanceToken()) });
+    res.writeHead(302, { Location: '/' });
     res.end();
     return;
   }
-  if (url.pathname === '/panel') {
+
+
+
+  if (url.pathname === '/' || url.pathname === '/panel') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(page());
     return;
@@ -529,33 +481,11 @@ function handle(req, res) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ code: 0, data: r, message: 'removed' }));
       };
-      if (isAuthed(req)) {
-        go();
-        return;
-      }
-      const port = instancePort();
-      if (!port) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
-        return;
-      }
-      checkAuth(req, port, (ok) => {
-        if (!ok) {
-          res.writeHead(401, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
-          return;
-        }
-        go();
-      });
+      go();
     });
     return;
   }
   if (url.pathname === '/api/start' && req.method === 'POST') {
-    if (!isAuthed(req) && instancePort()) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
-      return;
-    }
     const started = startSupervisor();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: 0, data: { started } }));
@@ -571,6 +501,61 @@ function handle(req, res) {
     res.end(JSON.stringify({ code: -1, message: '实例未启动，请先在 1314 首页点「启动 QQ」' }));
     return;
   }
+  if (url.pathname === '/api/auth/check' && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: true, message: 'success' }));
+    return;
+  }
+  if (url.pathname === '/api/auth/login' && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { Credential: 'panel-local' }, message: 'success' }));
+    return;
+  }
+  if (url.pathname === '/api/base/GetHulibotVersion' && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: '1.0.0-dev', message: '' }));
+    return;
+  }
+  if (!instancePort()) {
+    const baseStubs = {
+      '/api/base/GetHulibotVersion': '1.0.0-dev',
+      '/api/base/DeployMode': 'local',
+      '/api/base/QQVersion': 'unknown',
+      '/api/base/getMirrors': [],
+      '/api/base/Theme': {}
+    };
+    if (Object.prototype.hasOwnProperty.call(baseStubs, url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: baseStubs[url.pathname], message: '' }));
+      return;
+    }
+  }
+  if (url.pathname === '/api/OB11Config/GetConfig' && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      code: 0,
+      data: {
+        enable: false,
+        network: {
+          httpServers: [],
+          httpSseServers: [],
+          httpClients: [],
+          websocketServers: [],
+          websocketClients: [],
+          plugins: []
+        },
+        musicSignServerUrl: '',
+        token: ''
+      },
+      message: ''
+    }));
+    return;
+  }
+  if (url.pathname.startsWith('/api/') && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: {}, message: '' }));
+    return;
+  }
   if (url.pathname.startsWith('/api/')) {
     const port = instancePort();
     if (!port) {
@@ -582,22 +567,7 @@ function handle(req, res) {
     return;
   }
   if (url.pathname.startsWith('/webui')) {
-    const port = instancePort();
-    if (!port) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(noInstancePage());
-      return;
-    }
-    if (!url.searchParams.get('token')) {
-      const tok = instanceToken();
-      if (tok) {
-        const sep = req.url.includes('?') ? '&' : '?';
-        res.writeHead(302, { Location: req.url + sep + 'token=' + encodeURIComponent(tok) });
-        res.end();
-        return;
-      }
-    }
-    proxyToInstance(req, res, port);
+    serveStatic(url.pathname, res);
     return;
   }
   if (url.pathname.startsWith('/plugin/')) {
@@ -637,5 +607,4 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log('panel listening on ' + PORT);
-  console.log('panel token: ' + panelToken());
 });
