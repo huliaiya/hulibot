@@ -206,18 +206,25 @@ const MorePage = () => {
       setSignResult('');
       const resp = await fetch(`${RUN_BASE}/qqsign/run`, { method: 'GET' });
       const data = await resp.json();
-      if (data.code !== 0) throw new Error(data.message || '打卡失败');
+      if (data.code !== 0) throw new Error(data.message || '执行失败');
       const d = data.data || {};
+      const s = d.sign || {};
       const parts: string[] = [];
-      if (d.signed && d.signed.length) parts.push('本次打卡：' + d.signed.join('、'));
-      if (d.already && d.already.length) parts.push('已完成：' + d.already.join('、'));
-      if (d.pending && d.pending.length) parts.push('未到时间：' + d.pending.join('、'));
-      if (d.failed && d.failed.length) parts.push('失败：' + d.failed.join('、'));
-      const msg = parts.length ? parts.join('；') : '没有可打的卡';
+      if (s.signed && s.signed.length) parts.push('打卡：' + s.signed.join('、'));
+      if (s.already && s.already.length) parts.push('已打过：' + s.already.join('、'));
+      if (s.pending && s.pending.length) parts.push('未到时间：' + s.pending.join('、'));
+      if (s.failed && s.failed.length) parts.push('打卡失败：' + s.failed.join('、'));
+      if (d.browse && d.browse.count) parts.push('浏览 ' + d.browse.count + ' 条说说');
+      if (d.claim && d.claim.claimed && d.claim.claimed.length) parts.push('领取加速：' + d.claim.claimed.join('、'));
+      if (d.benefit && d.benefit.claimed) parts.push('领券：' + d.benefit.claimed.name);
+      const errs = [d.browseError, d.claimError, d.benefitError].filter(Boolean);
+      if (errs.length) parts.push('异常：' + errs.join('；'));
+      const msg = parts.length ? parts.join('；') : '没有可执行的项目';
       setSignResult(msg);
       toast.success(msg);
+      await fetchLevel();
     } catch (e) {
-      toast.error('打卡失败: ' + (e as Error).message);
+      toast.error('执行失败: ' + (e as Error).message);
     } finally {
       setSignRunning(false);
     }
@@ -649,7 +656,7 @@ const MorePage = () => {
             isLoading={signRunning}
             onPress={runSign}
           >
-            立即打卡
+            执行加速
           </Button>
 
           {signResult && (

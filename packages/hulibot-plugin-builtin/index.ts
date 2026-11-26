@@ -2022,8 +2022,28 @@ Path: ${ctx.pluginPath}`
 
   ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
     try {
-      const r = await qqSignTick(ctx, { force: true });
-      res.json({ code: 0, data: r });
+      const out = { sign: null, browse: null, claim: null, benefit: null };
+      out.sign = await qqSignTick(ctx, { force: true });
+      await humanPause(2000, 6000);
+      try {
+        out.browse = await browseFriendFeeds(ctx, 10);
+      } catch (e) {
+        out.browseError = String((e && e.message) || e);
+      }
+      await humanPause(2500, 7000);
+      try {
+        out.claim = await claimLevelRewards(ctx);
+      } catch (e) {
+        out.claimError = String((e && e.message) || e);
+      }
+      await humanPause(2500, 7000);
+      try {
+        out.benefit = await claimBenefitCoupon(ctx);
+      } catch (e) {
+        out.benefitError = String((e && e.message) || e);
+      }
+      writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
+      res.json({ code: 0, data: out });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
