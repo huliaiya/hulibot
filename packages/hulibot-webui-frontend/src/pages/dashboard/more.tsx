@@ -742,6 +742,13 @@ const MorePage = () => {
           </div>
 
           <SwitchCard
+            label='自动通过好友申请'
+            description='开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务'
+            value={config.friendAutoAcceptEnabled === true}
+            onValueChange={(v) => patchAndSave({ friendAutoAcceptEnabled: v })}
+          />
+
+          <SwitchCard
             label='启用 #我的等级 指令'
             description='开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级'
             value={config.levelCmdEnabled === true}

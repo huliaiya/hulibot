@@ -1844,6 +1844,7 @@ let currentConfig = {
   // QQ 每日打卡
   qqSignAutoEnabled: false,
   qqSignAutoTime: "00:00",
+  friendAutoAcceptEnabled: false,
   levelCmdEnabled: false,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
@@ -1904,6 +1905,7 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
+    ctx.HulibotConfig.boolean("friendAutoAcceptEnabled", "自动通过好友申请", false, "开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务"),
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
@@ -2734,6 +2736,21 @@ async function handleGrabCommand(_ctx, event) {
   await sendMessage(_ctx.actions, event, lines.join('\n'), _ctx.adapterName, _ctx.pluginManager.config);
 }
 
+const plugin_onevent = async (ctx, event) => {
+  try {
+    if (currentConfig.friendAutoAcceptEnabled !== true) return;
+    if (!event || event.post_type !== 'request' || event.request_type !== 'friend') return;
+    const reqs = await ctx.core.apis.FriendApi.getBuddyReq();
+    const list = (reqs && reqs.buddyReqs) || [];
+    const target = list.find((r) => String(r.reqTime) === String(event.flag));
+    if (!target) return;
+    await ctx.core.apis.FriendApi.handleFriendRequest(target, true);
+    ctx.logger.info('[好友] 已通过好友申请 uin=' + (event.user_id || ''));
+  } catch (e) {
+    ctx.logger.warn('[好友] 自动通过失败: ' + ((e && e.message) || e));
+  }
+};
+
 const plugin_onmessage = async (_ctx, event) => {
   // ===== 红包统计指令 =====
   if (event.post_type === EventType.MESSAGE && /^#红包统计$/.test(String(event.raw_message || '').trim())) {
@@ -2880,4 +2897,4 @@ const plugin_cleanup = async () => {
   msgServiceRef = null;
 };
 
-export { plugin_cleanup, plugin_config_controller, plugin_config_ui, plugin_get_config, plugin_init, plugin_on_config_change, plugin_onmessage, plugin_set_config };
+export { plugin_cleanup, plugin_config_controller, plugin_config_ui, plugin_get_config, plugin_init, plugin_on_config_change, plugin_onmessage, plugin_onevent, plugin_set_config };
