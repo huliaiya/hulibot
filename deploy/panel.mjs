@@ -3,9 +3,54 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const PORT = Number(process.env.PANEL_PORT || 1314);
 const ROOT = '/opt';
+const PANEL_CONF = '/opt/panel/config.json';
+
+function panelToken() {
+  if (process.env.PANEL_TOKEN) return process.env.PANEL_TOKEN;
+  try {
+    const c = JSON.parse(fs.readFileSync(PANEL_CONF, 'utf-8'));
+    if (c && c.token) return String(c.token);
+  } catch (e) {}
+  const t = crypto.randomBytes(9).toString('hex');
+  try {
+    fs.writeFileSync(PANEL_CONF, JSON.stringify({ token: t }, null, 2));
+  } catch (e) {}
+  return t;
+}
+
+function cookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+function isAuthed(req) {
+  return cookies(req).panel_token === panelToken();
+}
+
+function loginPage(bad) {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>面板登录</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+form{background:#171a21;border:1px solid #262b36;border-radius:12px;padding:24px;width:280px}
+h1{font-size:16px;margin:0 0 16px}
+input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a3140;background:#0f1115;color:#e6e6e6}
+button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#2f6fed;color:#fff;font-size:14px;cursor:pointer}
+.err{color:#e05a5a;font-size:12px;margin-top:8px}
+</style></head><body>
+<form method="GET" action="/login"><h1>hulibot 控制面板</h1>
+<input name="token" placeholder="面板 token" autofocus>
+<button type="submit">进入</button>
+${bad ? '<div class="err">token 不正确</div>' : ''}
+</form></body></html>`;
+}
+
 const DEFAULT_TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
 
 function instanceToken() {
@@ -332,6 +377,40 @@ setInterval(async () => {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
+
+  if (url.pathname === '/login') {
+    if (url.searchParams.get('token') === panelToken()) {
+      res.writeHead(302, {
+        'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
+        Location: '/'
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(loginPage(true));
+    return;
+  }
+
+  const panelRoute = !url.pathname.startsWith('/webui') && !url.pathname.startsWith('/plugin/');
+  if (panelRoute && !isAuthed(req)) {
+    if (url.searchParams.get('token') === panelToken()) {
+      res.writeHead(302, {
+        'Set-Cookie': `panel_token=${panelToken()}; Path=/; HttpOnly; Max-Age=31536000`,
+        Location: url.pathname
+      });
+      res.end();
+      return;
+    }
+    if (url.pathname.startsWith('/api/')) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(loginPage(false));
+    return;
+  }
   if (url.pathname === '/api/instances') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: 0, data: listInstances() }));
@@ -465,4 +544,5 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log('panel listening on ' + PORT);
+  console.log('panel token: ' + panelToken());
 });
