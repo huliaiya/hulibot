@@ -560,6 +560,16 @@ function handle(req, res) {
     res.end(JSON.stringify({ code: 0, data: { started } }));
     return;
   }
+  if ((url.pathname === '/api/Instances/GetInstances' || url.pathname === '/api/Instances/GetInstance') && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data: { instances: [] }, message: '' }));
+    return;
+  }
+  if (url.pathname === '/api/Instances/Create' && !instancePort()) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: -1, message: '实例未启动，请先在 1314 首页点「启动 QQ」' }));
+    return;
+  }
   if (url.pathname.startsWith('/api/')) {
     const port = instancePort();
     if (!port) {
