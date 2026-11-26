@@ -41,6 +41,28 @@ function refreshConfigIfChanged (ctx) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// 人类化延迟：区间内随机，避免固定节奏被识别
+function humanDelay (min, max) {
+  const lo = Math.max(0, Math.min(min, max));
+  const hi = Math.max(min, max);
+  return Math.round(lo + Math.random() * (hi - lo));
+}
+
+async function humanPause (min, max) {
+  await sleep(humanDelay(min, max));
+}
+
+function shuffle (arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+  }
+  return a;
+}
+
 // ==================== 红包统计 ====================
 // 按账号存一份，记录累计和每日抢到的个数与金额（单位：分）
 
@@ -607,7 +629,7 @@ async function qzoneLikeTick (ctx, options = {}) {
         result.failed++;
         ctx.logger.warn('[空间] 点赞失败: ' + ((e && e.message) || e));
       }
-      await sleep(1500);
+      await humanPause(1200, 3800);
     }
 
     if (needComment) {
@@ -672,7 +694,7 @@ async function qzoneLikeTick (ctx, options = {}) {
         result.failed++;
         ctx.logger.warn('[空间] 评论失败: ' + ((e && e.message) || e));
       }
-      await sleep(1500);
+      await humanPause(1500, 4200);
     }
   }
 
@@ -687,7 +709,9 @@ function startQzoneLikeLoop (ctx) {
     const anyEnabled = currentConfig.qzoneLikeEnabled === true || currentConfig.qzoneCommentEnabled === true;
     if (!anyEnabled) return;
     const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
-    if (Date.now() - qzoneLastRunAt < intervalMin * 60000) return;
+    // 间隔上下浮动 15%，避免每次都在同一时间点醒来
+    const intervalJitter = 0.85 + Math.random() * 0.3;
+    if (Date.now() - qzoneLastRunAt < intervalMin * 60000 * intervalJitter) return;
     if (qzoneRunning) return;
     qzoneRunning = true;
     qzoneLastRunAt = Date.now();
@@ -782,7 +806,7 @@ async function qqSignTick (ctx, options = {}) {
       out.failed.push(c.title + ':异常');
       ctx.logger.warn('[打卡] ' + c.title + ' 失败: ' + ((e && e.message) || e));
     }
-    await sleep(800);
+    await humanPause(900, 2600);
   }
   if (out.signed.length) ctx.logger.info('[打卡] 本轮完成: ' + out.signed.join('、'));
   return out;
@@ -795,7 +819,10 @@ function qqSignScheduledAt () {
   const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
   const at = new Date();
   at.setHours(hour, minute, 0, 0);
-  return at.getTime();
+  // 每天一个固定的随机偏移（0-10 分钟），避免总在整分整秒触发
+  const seed = at.getFullYear() * 372 + (at.getMonth() + 1) * 31 + at.getDate();
+  const offsetMin = ((seed * 2654435761) >>> 0) % 11;
+  return at.getTime() + offsetMin * 60000;
 }
 
 function qqSignDayKey () {
@@ -834,7 +861,7 @@ async function browseFriendFeeds (ctx, limit = 10) {
   const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
   const visited = [];
   const seen = new Set();
-  for (const entry of feeds) {
+  for (const entry of shuffle(feeds)) {
     if (visited.length >= limit) break;
     const f = entry && entry.feed;
     if (!f) continue;
@@ -853,7 +880,7 @@ async function browseFriendFeeds (ctx, limit = 10) {
       });
       visited.push({ authorUin, tid });
     } catch (e) {}
-    await sleep(1200);
+    await humanPause(1800, 5200);
   }
   let feedPages = 0;
   for (let p = 1; p <= 3; p++) {
@@ -867,7 +894,7 @@ async function browseFriendFeeds (ctx, limit = 10) {
       }).then((r) => r.text());
       feedPages++;
     } catch (e) {}
-    await sleep(1200);
+    await humanPause(1500, 3800);
   }
   ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说，动态流 ' + feedPages + ' 页');
   return { count: visited.length, feedPages, visited };
@@ -933,7 +960,7 @@ async function claimLevelRewards (ctx, options = {}) {
       failed.push(String(t.title || '') + ':' + ((e && e.message) || e));
       ctx.logger.warn('[等级] 领取失败 ' + t.title + '：' + ((e && e.message) || e));
     }
-    await sleep(1000);
+    await humanPause(1200, 3200);
   }
   return { pending: pending.length, claimed, failed };
 }
@@ -1027,7 +1054,7 @@ async function claimBenefitCoupon (ctx, options = {}) {
       failed.push(name + ':' + ((e && e.message) || e));
       ctx.logger.warn('[福利社] 领取失败 ' + name + '：' + ((e && e.message) || e));
     }
-    await sleep(1200);
+    await humanPause(1500, 3600);
   }
   return { tried: Math.min(3, candidates.length), claimed: null, failed, total: items.length };
 }
@@ -1043,6 +1070,7 @@ function startQqSignLoop (ctx) {
     qqSignTick(ctx)
       .then(async () => {
         writeRunMark(ctx, 'qqsign-last.json', { date: today });
+        await humanPause(2000, 6000);
         if (currentConfig.qqSignBrowseEnabled === true) {
           try {
             await browseFriendFeeds(ctx, 10);
@@ -1050,12 +1078,14 @@ function startQqSignLoop (ctx) {
             ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
           }
         }
+        await humanPause(2500, 7000);
         try {
           const r = await claimLevelRewards(ctx);
           if (r.pending) ctx.logger.info('[等级] 领取结果 ' + JSON.stringify(r));
         } catch (e) {
           ctx.logger.warn('[等级] 领取加速失败: ' + ((e && e.message) || e));
         }
+        await humanPause(2500, 7000);
         try {
           const b = await claimBenefitCoupon(ctx);
           if (b.claimed) ctx.logger.info('[福利社] 领取结果 ' + JSON.stringify(b));
@@ -2078,7 +2108,7 @@ Path: ${ctx.pluginPath}`
       const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
       const visited = [];
       const seen = new Set();
-      for (const entry of feeds) {
+      for (const entry of shuffle(feeds)) {
         if (visited.length >= limit) break;
         const f = entry && entry.feed;
         if (!f) continue;
@@ -2097,7 +2127,7 @@ Path: ${ctx.pluginPath}`
           });
           visited.push({ authorUin, tid });
         } catch (e) {}
-        await sleep(1200);
+        await humanPause(1800, 5200);
       }
       ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说');
       // 额外拉取好友动态流（网页端进空间时实际请求的接口）
@@ -2113,7 +2143,7 @@ Path: ${ctx.pluginPath}`
           }).then((r) => r.text());
           feedPages++;
         } catch (e) {}
-        await sleep(1200);
+        await humanPause(1500, 3800);
       }
       ctx.logger.info('[等级] 已拉取好友动态流 ' + feedPages + ' 页');
       let claim = null;
