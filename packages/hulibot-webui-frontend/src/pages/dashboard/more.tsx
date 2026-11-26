@@ -726,13 +726,6 @@ const MorePage = () => {
           </div>
 
           <SwitchCard
-            label='每天浏览十条好友说说'
-            description='每日任务执行完会访问 10 条好友说说，尝试完成「浏览十条」加速任务'
-            value={config.qqSignBrowseEnabled === true}
-            onValueChange={(v) => patchAndSave({ qqSignBrowseEnabled: v })}
-          />
-
-          <SwitchCard
             label='启用 #我的等级 指令'
             description='开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级'
             value={config.levelCmdEnabled === true}

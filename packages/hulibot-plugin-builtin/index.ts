@@ -1071,12 +1071,10 @@ function startQqSignLoop (ctx) {
       .then(async () => {
         writeRunMark(ctx, 'qqsign-last.json', { date: today });
         await humanPause(2000, 6000);
-        if (currentConfig.qqSignBrowseEnabled === true) {
-          try {
-            await browseFriendFeeds(ctx, 10);
-          } catch (e) {
-            ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
-          }
+        try {
+          await browseFriendFeeds(ctx, 10);
+        } catch (e) {
+          ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
         }
         await humanPause(2500, 7000);
         try {
@@ -1821,7 +1819,6 @@ let currentConfig = {
   // QQ 每日打卡
   qqSignAutoEnabled: false,
   qqSignAutoTime: "00:00",
-  qqSignBrowseEnabled: false,
   levelCmdEnabled: false,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
@@ -1882,7 +1879,6 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
     ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
     ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
-    ctx.HulibotConfig.boolean("qqSignBrowseEnabled", "每天浏览十条好友说说", false, "开启后每日任务执行完会访问 10 条好友说说，尝试完成「浏览十条」加速任务"),
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
