@@ -2296,6 +2296,37 @@ Path: ${ctx.pluginPath}`
     }
   });
 
+  ctx.router.getNoAuth("/like/probe", async (_req, res) => {
+    try {
+      res.json({ code: 0, data: await profileLikeRaw(ctx) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/like/back", async (req, res) => {
+    try {
+      const limit = Math.min(20, Math.max(1, Number(req.query.count) || 10));
+      res.json({ code: 0, data: await likeBack(ctx, limit) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/like/send", async (req, res) => {
+    try {
+      const uin = String(req.query.uin || '').replace(/\D/g, '');
+      if (!uin) {
+        res.status(400).json({ code: -1, message: '缺少 uin' });
+        return;
+      }
+      const count = Math.min(20, Math.max(1, Number(req.query.count) || 1));
+      res.json({ code: 0, data: await likeByUin(ctx, uin, count) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/health", (_req, res) => {
     res.json({
       code: 0,
@@ -2845,6 +2876,80 @@ const plugin_onevent = async (ctx, event) => {
     ctx.logger.warn('[好友] 自动通过失败: ' + ((e && e.message) || e));
   }
 };
+
+// ==================== 名片点赞 / 回赞 ====================
+function apiFn (ctx, name) {
+  const apis = (ctx.core && ctx.core.apis) || {};
+  for (const k of Object.keys(apis)) {
+    const g = apis[k];
+    if (g && typeof g[name] === 'function') return g[name].bind(g);
+  }
+  return null;
+}
+
+function walkUids (node, out) {
+  if (!node) return;
+  if (Array.isArray(node)) {
+    for (const x of node) walkUids(x, out);
+    return;
+  }
+  if (typeof node !== 'object') return;
+  if (typeof node.uid === 'string' && node.uid.startsWith('u_')) out.push({ uid: node.uid, uin: String(node.uin || '') });
+  for (const k of Object.keys(node)) {
+    if (k === 'uid') continue;
+    walkUids(node[k], out);
+  }
+}
+
+async function likeByUin (ctx, uin, count = 1) {
+  const like = apiFn(ctx, 'like');
+  if (!like) throw new Error('当前客户端不支持点赞');
+  const self = ctx.core.selfInfo || {};
+  let uid = '';
+  if (String(uin) === String(self.uin) && self.uid) {
+    uid = String(self.uid);
+  } else {
+    const toUid = apiFn(ctx, 'getUidByUinV2');
+    if (!toUid) throw new Error('取 uid 接口不可用');
+    uid = String(await toUid(String(uin)) || '');
+  }
+  if (!uid) throw new Error('拿不到 ' + uin + ' 的 uid');
+  const r = await like(uid, Math.min(20, Math.max(1, count)));
+  ctx.logger.info('[点赞] ' + uin + ' x' + count);
+  return { uin: String(uin), uid, result: r };
+}
+
+async function profileLikeRaw (ctx) {
+  const self = ctx.core.selfInfo || {};
+  const get = apiFn(ctx, 'getProfileLike');
+  if (!get) throw new Error('当前客户端不支持查赞');
+  if (!self.uid) throw new Error('拿不到自己的 uid');
+  return get(String(self.uid), 0, 50, 2);
+}
+
+async function likeBack (ctx, limit = 10) {
+  const raw = await profileLikeRaw(ctx);
+  const voters = [];
+  walkUids(raw, voters);
+  const self = ctx.core.selfInfo || {};
+  const seen = new Set();
+  const done = [];
+  for (const v of voters) {
+    if (!v.uid || v.uid === self.uid) continue;
+    if (seen.has(v.uid)) continue;
+    seen.add(v.uid);
+    if (done.length >= limit) break;
+    try {
+      const like = apiFn(ctx, 'like');
+      await like(v.uid, 1);
+      done.push(v.uin || v.uid);
+    } catch (e) {
+      ctx.logger.warn('[回赞] 失败 ' + (v.uin || v.uid) + ': ' + ((e && e.message) || e));
+    }
+    await humanPause(800, 2200);
+  }
+  return { total: voters.length, liked: done };
+}
 
 const plugin_onmessage = async (_ctx, event) => {
   // ===== 红包统计指令 =====

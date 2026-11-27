@@ -57,6 +57,7 @@ const MorePage = () => {
   const [levelLoading, setLevelLoading] = useState(false);
   const [claimRunning, setClaimRunning] = useState(false);
   const [benefitRunning, setBenefitRunning] = useState(false);
+  const [likeBackRunning, setLikeBackRunning] = useState(false);
 
   const loadConfig = async () => {
     try {
@@ -149,6 +150,21 @@ const MorePage = () => {
       toast.error('获取等级失败: ' + (e as Error).message);
     } finally {
       setLevelLoading(false);
+    }
+  };
+
+  const runLikeBack = async () => {
+    try {
+      setLikeBackRunning(true);
+      const resp = await fetch(`${RUN_BASE}/like/back?count=10`);
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '回赞失败');
+      const liked = (data.data && data.data.liked) || [];
+      toast.success(liked.length ? '已回赞 ' + liked.length + ' 人' : '没有需要回赞的人');
+    } catch (e) {
+      toast.error('回赞失败: ' + (e as Error).message);
+    } finally {
+      setLikeBackRunning(false);
     }
   };
 
@@ -739,6 +755,16 @@ const MorePage = () => {
               onPress={claimBenefit}
             >
               领福利券
+            </Button>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              isLoading={likeBackRunning}
+              onPress={runLikeBack}
+            >
+              回赞
             </Button>
           </div>
 
