@@ -161,6 +161,140 @@ function instancePort() {
   return 0;
 }
 
+function proxyToInstance(req, res, port) {
+  const headers = { ...req.headers, host: '127.0.0.1:' + port };
+  delete headers.cookie;
+  const p = http.request(
+    { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
+    (pr) => {
+      if (!res.headersSent) res.writeHead(pr.statusCode || 502, pr.headers);
+      pr.pipe(res);
+      pr.on('error', () => {
+        try {
+          res.end();
+        } catch (e) {}
+      });
+    }
+  );
+  p.on('error', () => {
+    if (res.headersSent) {
+      try {
+        res.end();
+      } catch (e) {}
+      return;
+    }
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: -1, message: 'instance not reachable' }));
+  });
+  req.pipe(p);
+}
+
+function sh(cmd) {
+  try {
+    return execSync(cmd, { encoding: 'utf-8' }).trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function supervisorPid() {
+  const p = sh("pgrep -f '^bash /opt/QQ/supervise_one.sh'").split('\n').filter(Boolean)[0];
+  return p ? Number(p) : 0;
+}
+
+function stopSupervisor() {
+  const pid = supervisorPid();
+  if (pid) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (e) {}
+  }
+  return pid;
+}
+
+function killQQ() {
+  const pids = sh("pgrep -f '^\\./qq --no-sandbox'").split('\n').filter(Boolean);
+  for (const p of pids) {
+    try {
+      process.kill(Number(p), 'SIGTERM');
+    } catch (e) {}
+  }
+  return pids.length;
+}
+
+function startSupervisor() {
+  if (supervisorPid()) return false;
+  const child = spawn('bash', ['/opt/QQ/supervise_one.sh'], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return true;
+}
+
+function runtimePid(name) {
+  try {
+    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
+    return Number(rt.pid) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function killInstance(name) {
+  const workdir = path.join(ROOT, name);
+  const needle = 'HULIBOT_WORKDIR=' + workdir;
+  let killed = 0;
+  let pids = [];
+  try {
+    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  } catch (e) {
+    return 0;
+  }
+  for (const p of pids) {
+    if (Number(p) === process.pid) continue;
+    try {
+      const env = fs.readFileSync('/proc/' + p + '/environ', 'utf-8');
+      if (env.includes(needle)) {
+        process.kill(Number(p), 'SIGTERM');
+        killed++;
+      }
+    } catch (e) {}
+  }
+  return killed;
+}
+
+function instanceAlive(name) {
+  try {
+    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
+    const pid = Number(rt.pid) || 0;
+    if (!pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function removeInstance(name) {
+  if (!/^hulibot(-[A-Za-z0-9-]+)?$/.test(name)) return { error: 'bad name', status: 400 };
+  const dir = path.join(ROOT, name);
+  if (!fs.existsSync(dir)) return { error: 'not found', status: 404 };
+  let stopped = 0;
+  let killed = 0;
+  if (name === 'hulibot' && instanceAlive(name)) {
+    stopped = stopSupervisor();
+    killed = killQQ();
+  } else {
+    killed = killInstance(name);
+  }
+  const target = path.join('/tmp/hulibot-removed', name + '-' + Date.now());
+  fs.mkdirSync('/tmp/hulibot-removed', { recursive: true });
+  try {
+    fs.renameSync(dir, target);
+  } catch (e) {
+    return { error: String((e && e.message) || e), status: 500 };
+  }
+  return { stopped, killed, movedTo: target };
+}
+
 function httpGetJson(port, reqPath) {
   return new Promise((resolve) => {
     const p = http.request({ host: '127.0.0.1', port, path: reqPath, method: 'GET' }, (r) => {
