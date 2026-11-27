@@ -164,34 +164,6 @@ function instanceDirs() {
   return out;
 }
 
-function mergedLogList() {
-  const ids = new Set();
-  for (const dir of instanceDirs()) {
-    const logDir = path.join(dir, 'logs');
-    let files = [];
-    try {
-      files = fs.readdirSync(logDir);
-    } catch (e) {
-      continue;
-    }
-    for (const f of files) {
-      if (f.endsWith('.log')) ids.add(f.slice(0, -4));
-    }
-  }
-  return Array.from(ids).sort();
-}
-
-function findLog(id) {
-  if (!/^[0-9A-Za-z_.-]+$/.test(id)) return null;
-  for (const dir of instanceDirs()) {
-    const f = path.join(dir, 'logs', id + '.log');
-    try {
-      return fs.readFileSync(f, 'utf-8');
-    } catch (e) {}
-  }
-  return null;
-}
-
 function sh(cmd) {
   try {
     return execSync(cmd, { encoding: 'utf-8' }).trim();
@@ -416,20 +388,6 @@ function handle(req, res) {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ code: 0, data: { killed: pids.length } }));
-    return;
-  }
-  if (url.pathname === '/api/Log/GetLogList' || url.pathname === '/api/Log/GetLog') {
-    if (url.pathname === '/api/Log/GetLogList') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: 0, data: mergedLogList(), message: '' }));
-      return;
-    }
-    const id = url.searchParams.get('id') || '';
-    const text = findLog(id);
-    res.writeHead(text === null ? 404 : 200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(text === null
-      ? { code: -1, data: '', message: 'log not found' }
-      : { code: 0, data: text, message: '' }));
     return;
   }
   if (url.pathname === '/api/Instances/Remove' && req.method === 'POST') {
