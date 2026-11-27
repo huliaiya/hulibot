@@ -122,45 +122,6 @@ function qqPid() {
   }
 }
 
-function page() {
-  const items = listInstances();
-  const rows = items
-    .map((i) => {
-      const link = i.port ? `<a href="/webui/?token=${instanceToken()}" target="_blank">打开面板</a>` : '无端口';
-      return `<div class="card">
-        <div class="title">${i.name} <span class="${i.alive ? 'ok' : 'bad'}">${i.alive ? '运行中' : '未运行'}</span></div>
-        <div class="meta">端口 ${i.port || '-'} · PID ${i.pid || '-'} · 账号 ${i.login || '未登录'}</div>
-        <div class="meta">${i.dir}</div>
-        <div class="ops">${link}</div>
-      </div>`;
-    })
-    .join('');
-  const qpid = qqPid();
-  return `<!doctype html><html><head><meta charset="utf-8"><title>控制面板</title>
-<style>
-body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:24px}
-h1{font-size:18px;margin:0 0 16px}
-.card{background:#171a21;border:1px solid #262b36;border-radius:12px;padding:16px;margin-bottom:12px}
-.title{font-size:16px;font-weight:600;margin-bottom:6px}
-.meta{font-size:12px;color:#9aa4b2;margin-top:2px}
-.ok{color:#3ecf8e;font-size:12px;margin-left:8px}
-.bad{color:#e05a5a;font-size:12px;margin-left:8px}
-.ops{margin-top:10px;display:flex;gap:10px}
-a{color:#6aa8ff;text-decoration:none;font-size:13px}
-button{background:#2a3140;color:#e6e6e6;border:0;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}
-.bar{margin-bottom:16px;display:flex;gap:10px;align-items:center}
-</style></head><body>
-<h1>hulibot 控制面板</h1>
-<div class="bar"><span class="meta">QQ 主进程 PID：${qpid || '未运行'} · 守护：${supervisorPid() || '未运行'}</span>
-<button onclick="fetch('/api/restart',{method:'POST'}).then(()=>location.reload())">重启 QQ</button>
-<button onclick="fetch('/api/start',{method:'POST'}).then(()=>location.reload())">启动 QQ</button></div>
-${rows || '<div class="card">未发现实例。点上方「启动 QQ」拉起后，在实例面板里新增实例并登录。</div>'}
-<div class="meta">定时任务：${sched.enabled ? '已启用' : '未启用'} · ${sched.time} ${sched.panelScheduled ? '（由面板调度）' : '（插件内部调度）'} · 今日${sched.markedToday ? '已执行' : '未执行'}</div>
-<div class="meta">实例 token：<code>${instanceToken()}</code> · <a href="/webui/?token=${instanceToken()}">直接登录</a></div>
-<div class="meta">面板独立运行，不依赖实例进程。实例面板端口见上方。</div>
-</body></html>`;
-}
-
 function instanceDirs() {
   const out = [];
   try {
@@ -169,114 +130,6 @@ function instanceDirs() {
     }
   } catch (e) {}
   return out;
-}
-
-function sh(cmd) {
-  try {
-    return execSync(cmd, { encoding: 'utf-8' }).trim();
-  } catch (e) {
-    return '';
-  }
-}
-
-function supervisorPid() {
-  const p = sh("pgrep -f '^bash /opt/QQ/supervise_one.sh'").split('\n').filter(Boolean)[0];
-  return p ? Number(p) : 0;
-}
-
-function stopSupervisor() {
-  const pid = supervisorPid();
-  if (pid) {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch (e) {}
-  }
-  return pid;
-}
-
-function killQQ() {
-  const pids = sh("pgrep -f '^\\./qq --no-sandbox'").split('\n').filter(Boolean);
-  for (const p of pids) {
-    try {
-      process.kill(Number(p), 'SIGTERM');
-    } catch (e) {}
-  }
-  return pids.length;
-}
-
-function startSupervisor() {
-  if (supervisorPid()) return false;
-  const child = spawn('bash', ['/opt/QQ/supervise_one.sh'], { detached: true, stdio: 'ignore' });
-  child.unref();
-  return true;
-}
-
-function instanceAlive(name) {
-  try {
-    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
-    const pid = Number(rt.pid) || 0;
-    if (!pid) return false;
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-function runtimePid (name) {
-  try {
-    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
-    return Number(rt.pid) || 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
-// 杀掉某个实例的全部进程（按 HULIBOT_WORKDIR 扫描 /proc）
-function killInstance (name) {
-  const workdir = path.join(ROOT, name);
-  const needle = 'HULIBOT_WORKDIR=' + workdir;
-  let killed = 0;
-  let pids = [];
-  try {
-    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
-  } catch (e) {
-    return 0;
-  }
-  for (const p of pids) {
-    if (Number(p) === process.pid) continue;
-    try {
-      const env = fs.readFileSync('/proc/' + p + '/environ', 'utf-8');
-      if (env.includes(needle)) {
-        process.kill(Number(p), 'SIGTERM');
-        killed++;
-      }
-    } catch (e) {}
-  }
-  return killed;
-}
-
-function removeInstance(name) {
-  if (!/^hulibot(-[A-Za-z0-9-]+)?$/.test(name)) return { error: 'bad name', status: 400 };
-  const dir = path.join(ROOT, name);
-  if (!fs.existsSync(dir)) return { error: 'not found', status: 404 };
-  let stopped = 0;
-  let killed = 0;
-  // 只有移除主实例时才停守护/杀 QQ，移除其他实例不能影响正在跑的主实例
-  if (name === 'hulibot' && instanceAlive(name)) {
-    stopped = stopSupervisor();
-    killed = killQQ();
-  } else {
-    killed = killInstance(name);
-  }
-  const target = path.join('/tmp/hulibot-removed', name + '-' + Date.now());
-  fs.mkdirSync('/tmp/hulibot-removed', { recursive: true });
-  try {
-    fs.renameSync(dir, target);
-  } catch (e) {
-    return { error: String((e && e.message) || e), status: 500 };
-  }
-  return { stopped, killed, movedTo: target };
 }
 
 function instancePort() {
@@ -306,34 +159,6 @@ function instancePort() {
     } catch (e) {}
   }
   return 0;
-}
-
-function proxyToInstance(req, res, port) {
-  const headers = { ...req.headers, host: '127.0.0.1:' + port };
-  delete headers.cookie;
-  const p = http.request(
-    { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
-    (pr) => {
-      if (!res.headersSent) res.writeHead(pr.statusCode || 502, pr.headers);
-      pr.pipe(res);
-      pr.on('error', () => {
-        try {
-          res.end();
-        } catch (e) {}
-      });
-    }
-  );
-  p.on('error', () => {
-    if (res.headersSent) {
-      try {
-        res.end();
-      } catch (e) {}
-      return;
-    }
-    res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ code: -1, message: 'instance not reachable' }));
-  });
-  req.pipe(p);
 }
 
 function httpGetJson(port, reqPath) {
@@ -415,11 +240,6 @@ function handle(req, res) {
   if (url.pathname === '/') {
     res.writeHead(302, { Location: '/webui/' });
     res.end();
-    return;
-  }
-  if (url.pathname === '/panel') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(page());
     return;
   }
   if (url.pathname === '/api/instances') {
@@ -596,8 +416,9 @@ function handle(req, res) {
     res.end('not found');
     return;
   }
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(page());
+  // 未知的无扩展名路径：交给前端路由
+  res.writeHead(302, { Location: '/webui/' + url.pathname.replace(/^\/+/, '') });
+  res.end();
 }
 
 server.on('upgrade', (req, socket, head) => {
