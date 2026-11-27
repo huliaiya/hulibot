@@ -14,6 +14,12 @@ if ! pgrep -f "dbus-daemon --session --address=unix:path=/tmp/dbus-session.sock"
 fi
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session.sock
 mkdir -p /opt/hulibot
+# 插件配置目录指向面板外置目录，实例重建/删号不影响配置
+mkdir -p /opt/panel/config/plugins/hulibot-plugin-builtin
+mkdir -p /opt/hulibot/config/plugins
+if [ ! -e /opt/hulibot/config/plugins/hulibot-plugin-builtin ]; then
+  ln -s /opt/panel/config/plugins/hulibot-plugin-builtin /opt/hulibot/config/plugins/hulibot-plugin-builtin
+fi
 # 实例目录被重建时，从面板目录同步插件回来
 if [ -d /opt/panel/plugins ]; then
   mkdir -p /opt/hulibot/plugins
