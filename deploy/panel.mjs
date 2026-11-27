@@ -412,7 +412,12 @@ function handle(req, res) {
 
 
 
-  if (url.pathname === '/' || url.pathname === '/panel') {
+  if (url.pathname === '/') {
+    res.writeHead(302, { Location: '/webui/' });
+    res.end();
+    return;
+  }
+  if (url.pathname === '/panel') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(page());
     return;
