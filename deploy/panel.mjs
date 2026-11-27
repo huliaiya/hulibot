@@ -510,6 +510,40 @@ function handle(req, res) {
     serveStatic(url.pathname, res);
     return;
   }
+  // 插件配置：由面板直接读写外置配置文件，不依赖实例/登录
+  if (url.pathname === '/Plugin/ext/hulibot-plugin-builtin/config') {
+    const dir = '/opt/panel/config/plugins/hulibot-plugin-builtin';
+    const file = path.join(dir, 'config.json');
+    fs.mkdirSync(dir, { recursive: true });
+    if (req.method === 'GET') {
+      let data = {};
+      try {
+        data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      } catch (e) {}
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data, message: '' }));
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      try {
+        const next = JSON.parse(body || '{}');
+        let cur = {};
+        try {
+          cur = JSON.parse(fs.readFileSync(file, 'utf-8'));
+        } catch (e) {}
+        const merged = { ...cur, ...next };
+        fs.writeFileSync(file, JSON.stringify(merged, null, 2));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, data: merged, message: 'success' }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -1, message: String((e && e.message) || e) }));
+      }
+    });
+    return;
+  }
   // 插件接口：没实例时返回未登录状态，不让页面 404
   if (url.pathname.startsWith('/plugin/hulibot-plugin-builtin/api/') && !instancePort()) {
     const ep = url.pathname.replace('/plugin/hulibot-plugin-builtin/api/', '');
