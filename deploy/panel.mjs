@@ -561,6 +561,17 @@ function handle(req, res) {
     proxyToInstance(req, res, port);
     return;
   }
+  // 前端有些地方用根路径引用资源，同样从 static 目录取
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/') || url.pathname === '/favicon.ico') {
+    serveStatic('/webui' + url.pathname, res);
+    return;
+  }
+  // 未知路径：带扩展名的当资源，返回 404；其余当页面路由返回面板
+  if (/\.[A-Za-z0-9]+$/.test(url.pathname)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(page());
 }
