@@ -551,6 +551,25 @@ function handle(req, res) {
     serveStatic(url.pathname, res);
     return;
   }
+  // 插件接口：没实例时返回未登录状态，不让页面 404
+  if (url.pathname.startsWith('/plugin/hulibot-plugin-builtin/api/') && !instancePort()) {
+    const ep = url.pathname.replace('/plugin/hulibot-plugin-builtin/api/', '');
+    const actions = /(\/run|browse|claim|claim-benefit|grab-test|activate|run)$/;
+    if (actions.test(ep)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'QQ 未登录' }));
+      return;
+    }
+    let data = {};
+    if (ep === 'qqsign/level') {
+      data = { nick: '', level: 0, rank: 0, days: 0, totalDays: 0, tasks: [] };
+    } else if (ep === 'qqsign/schedule') {
+      data = { enabled: false, time: '00:00', panelScheduled: false, today: '', markedToday: false };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 0, data, message: '' }));
+    return;
+  }
   if (url.pathname.startsWith('/plugin/')) {
     const port = instancePort();
     if (!port) {
