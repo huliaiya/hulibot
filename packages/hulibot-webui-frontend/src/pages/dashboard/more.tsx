@@ -8,15 +8,25 @@ import toast from 'react-hot-toast';
 import PageLoading from '@/components/page_loading';
 import SwitchCard from '@/components/switch_card';
 
+import key from '@/const/key';
+
 import { serverRequest } from '@/utils/request';
 
 const API_BASE = '/Plugin/ext/hulibot-plugin-builtin';
 const RUN_BASE = '/plugin/hulibot-plugin-builtin/api';
-const RUN_URL = `${RUN_BASE}/qzone/run`;
+
+const pluginFetch = (path: string, options: RequestInit = {}) => {
+  const rawToken = localStorage.getItem(key.token);
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (rawToken) headers.Authorization = `Bearer ${JSON.parse(rawToken)}`;
+  return fetch(`${RUN_BASE}${path}`, { ...options, headers });
+};
 
 const fetchImages = async (): Promise<string[]> => {
   try {
-    const resp = await fetch(`${RUN_BASE}/qzone/images`);
+    const resp = await pluginFetch('/qzone/images');
     const data = await resp.json();
     return (data.data || []) as string[];
   } catch {
@@ -111,7 +121,7 @@ const MorePage = () => {
     try {
       setRunning(true);
       setLastResult(null);
-      const resp = await fetch(RUN_URL, { method: 'GET' });
+      const resp = await pluginFetch('/qzone/run', { method: 'GET' });
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '执行失败');
       setLastResult(data.data || {});
@@ -127,7 +137,7 @@ const MorePage = () => {
     try {
       setPostRunning(true);
       setPostResult('');
-      const resp = await fetch(`${RUN_BASE}/qzone/post/run`, { method: 'GET' });
+      const resp = await pluginFetch('/qzone/post/run', { method: 'GET' });
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '发布失败');
       setPostResult('已发布');
@@ -142,7 +152,7 @@ const MorePage = () => {
   const fetchLevel = async () => {
     try {
       setLevelLoading(true);
-      const resp = await fetch(`${RUN_BASE}/qqsign/level`);
+      const resp = await pluginFetch('/qqsign/level');
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '获取失败');
       setLevelInfo(data.data || {});
@@ -156,7 +166,7 @@ const MorePage = () => {
   const runLikeBack = async () => {
     try {
       setLikeBackRunning(true);
-      const resp = await fetch(`${RUN_BASE}/like/back?count=10`);
+      const resp = await pluginFetch('/like/back?count=10');
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '回赞失败');
       const liked = (data.data && data.data.liked) || [];
@@ -171,7 +181,7 @@ const MorePage = () => {
   const claimBenefit = async () => {
     try {
       setBenefitRunning(true);
-      const resp = await fetch(`${RUN_BASE}/qqsign/claim-benefit?count=10`);
+      const resp = await pluginFetch('/qqsign/claim-benefit?count=10');
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '领取失败');
       const d = data.data || {};
@@ -193,7 +203,7 @@ const MorePage = () => {
   const claimRewards = async () => {
     try {
       setClaimRunning(true);
-      const resp = await fetch(`${RUN_BASE}/qqsign/claim`);
+      const resp = await pluginFetch('/qqsign/claim');
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '领取失败');
       const d = data.data || {};
@@ -220,7 +230,7 @@ const MorePage = () => {
     try {
       setSignRunning(true);
       setSignResult('');
-      const resp = await fetch(`${RUN_BASE}/qqsign/run`, { method: 'GET' });
+      const resp = await pluginFetch('/qqsign/run', { method: 'GET' });
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '执行失败');
       const d = data.data || {};
@@ -439,7 +449,7 @@ const MorePage = () => {
                   reader.readAsDataURL(file);
                 });
                 try {
-                  const resp = await fetch(`${RUN_BASE}/qzone/upload`, {
+                  const resp = await pluginFetch('/qzone/upload', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name: file.name, base64 })

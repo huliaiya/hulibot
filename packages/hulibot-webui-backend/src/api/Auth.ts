@@ -98,7 +98,7 @@ export const checkHandler: RequestHandler = async (req, res) => {
     if (!initialToken) {
       return sendError(res, 'Server token not initialized');
     }
-    // 验证凭证是否在一小时内有效
+    // 验证凭证是否在有效期内
     const valid = AuthHelper.validateCredentialWithinOneHour(initialToken, Credential);
     // 返回成功信息
     if (valid) return sendSuccess(res, null);

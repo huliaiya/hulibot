@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
+import net from 'node:net';
+import { promises as dns } from 'node:dns';
 
 // ===== 临时诊断：红包 walletElement 探针 =====
 // 目的是拿到红包消息的原始字段，确认后删除。
@@ -402,6 +404,55 @@ function qzoneImageList (ctx) {
       .sort();
   } catch {
     return [];
+  }
+}
+
+const MAX_QZONE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function isPrivateIPv4 (ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127);
+}
+
+function isPrivateAddress (address) {
+  const ip = String(address || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIPv4(ip)) return isPrivateIPv4(ip);
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    if (net.isIPv4(tail)) return isPrivateIPv4(tail);
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hex) {
+      const hi = parseInt(hex[1], 16);
+      const lo = parseInt(hex[2], 16);
+      return isPrivateIPv4([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
+    }
+    return true;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+    if (/^fe[89ab]/.test(ip)) return true;
+    return false;
+  }
+  return true;
+}
+
+async function assertPublicHost (hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local')) throw new Error('不允许内网地址');
+  if (net.isIP(host)) {
+    if (isPrivateAddress(host)) throw new Error('不允许内网地址');
+    return;
+  }
+  const addresses = await dns.lookup(host, { all: true });
+  if (!addresses.length || addresses.some((a) => isPrivateAddress(a.address))) {
+    throw new Error('不允许内网地址');
   }
 }
 
@@ -2450,16 +2501,21 @@ Path: ${ctx.pluginPath}`
   // 上传评论用图片（base64）
   ctx.router.postNoAuth("/qzone/upload", async (req, res) => {
     try {
-      const name = String(req.body?.name || '').replace(/[\\/]/g, '');
+      const name = path.basename(String(req.body?.name || '')).replace(/[\\/]/g, '');
       const data = String(req.body?.base64 || '');
       if (!name || !data) {
         res.json({ code: -1, message: 'name 和 base64 不能为空' });
         return;
       }
+      const buf = Buffer.from(data, 'base64');
+      if (!buf.length || buf.length > MAX_QZONE_IMAGE_BYTES) {
+        res.json({ code: -1, message: '图片大小需在 10MB 内' });
+        return;
+      }
       const dir = qzoneImageDir(ctx);
       fs.mkdirSync(dir, { recursive: true });
-      const safeName = Date.now() + '-' + (name || 'image.png');
-      fs.writeFileSync(path.join(dir, safeName), Buffer.from(data, 'base64'));
+      const safeName = Date.now() + '-' + (name.slice(-80) || 'image.png');
+      fs.writeFileSync(path.join(dir, safeName), buf);
       res.json({ code: 0, data: { name: safeName } });
     } catch (e) {
       res.json({ code: -1, message: String((e && e.message) || e) });
@@ -2481,8 +2537,10 @@ Path: ${ctx.pluginPath}`
         res.json({ code: -1, message: '链接格式不正确' });
         return;
       }
-      if (host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]' || host === '::1') {
-        res.json({ code: -1, message: '不允许内网地址' });
+      try {
+        await assertPublicHost(host);
+      } catch (e) {
+        res.json({ code: -1, message: String((e && e.message) || '不允许内网地址') });
         return;
       }
       const resp = await fetch(raw, { signal: AbortSignal.timeout(20000) });
@@ -2519,8 +2577,8 @@ Path: ${ctx.pluginPath}`
   // 删除已上传的图片
   ctx.router.postNoAuth("/qzone/images/delete", async (req, res) => {
     try {
-      const name = String(req.body?.name || '');
-      if (!name || /[\\/]/.test(name)) {
+      const name = path.basename(String(req.body?.name || ''));
+      if (!name || name === '.' || name === '..' || /[\\/]/.test(name)) {
         res.json({ code: -1, message: 'name 不能为空' });
         return;
       }

@@ -45,7 +45,7 @@ export async function auth (req: Request, res: Response, next: NextFunction) {
     if (!initialToken) {
       return sendError(res, 'Server token not initialized');
     }
-    // 验证凭证在1小时内有效
+    // 验证凭证在有效期内
     const credentialJson = AuthHelper.validateCredentialWithinOneHour(initialToken, Credential);
     if (credentialJson) {
       // 通过验证

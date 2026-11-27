@@ -10,6 +10,7 @@ import { createServer as createHttpsServer } from 'https';
 import { HulibotPathWrapper } from 'hulibot-common/src/path';
 import { WebUiConfigWrapper } from '@/hulibot-webui-backend/src/helper/config';
 import { ALLRouter } from '@/hulibot-webui-backend/src/router';
+import { auth } from '@/hulibot-webui-backend/src/middleware/auth';
 import { cors } from '@/hulibot-webui-backend/src/middleware/cors';
 import { createUrl, getRandomToken } from '@/hulibot-webui-backend/src/utils/url';
 import { sendError } from '@/hulibot-webui-backend/src/utils/response';
@@ -391,9 +392,9 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
     return res.status(404).json({ code: -1, message: 'Memory file not found' });
   });
 
-  // 插件无认证 API 路由（不需要鉴权）
+  // 插件 API 路由（需要鉴权）
   // 路径格式: /plugin/:pluginId/api/*
-  app.use('/plugin/:pluginId/api', (req, res, next) => {
+  app.use('/plugin/:pluginId/api', auth, (req, res, next) => {
     const { pluginId } = req.params;
     if (!pluginId) return res.status(400).json({ code: -1, message: 'Plugin ID is required' });
 

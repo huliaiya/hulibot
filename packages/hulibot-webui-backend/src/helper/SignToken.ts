@@ -31,7 +31,39 @@ function loadOrCreateSecret (): string {
 
 export class AuthHelper {
   private static cachedSecret: string | null = null;
+  private static revokedCache: Record<string, number> | null = null;
   private static readonly MAX_CREDENTIAL_VALID_SECONDS = 30 * 24 * 3600;
+
+  private static resolveRevokedFile (): string {
+    const workdir = process.env['HULIBOT_WORKDIR'] || path.join(os.homedir(), '.hulibot');
+    return path.join(workdir, 'config', 'webui-revoked.json');
+  }
+
+  private static loadRevoked (): Record<string, number> {
+    if (AuthHelper.revokedCache) return AuthHelper.revokedCache;
+    const result: Record<string, number> = {};
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      const raw = JSON.parse(fs.readFileSync(AuthHelper.resolveRevokedFile(), 'utf-8')) as Record<string, unknown>;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [hmac, expireAt] of Object.entries(raw)) {
+          if (typeof expireAt !== 'number' || expireAt <= now) continue;
+          result[hmac] = expireAt;
+          store.set(`revoked:${hmac}`, true, expireAt - now);
+        }
+      }
+    } catch (_e) {}
+    AuthHelper.revokedCache = result;
+    return result;
+  }
+
+  private static persistRevoked (revoked: Record<string, number>): void {
+    const file = AuthHelper.resolveRevokedFile();
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(revoked), { mode: 0o600 });
+    } catch (_e) {}
+  }
 
   public static getSecretKey (): string {
     if (!AuthHelper.cachedSecret) AuthHelper.cachedSecret = loadOrCreateSecret();
@@ -73,7 +105,7 @@ export class AuthHelper {
   }
 
   /**
-     * 验证凭证在1小时内有效且token与原始token相同。
+     * 验证凭证在有效期内且token与原始token相同。
      * @param token 待验证的原始token。
      * @param credentialJson 已签名的凭证JSON对象。
      * @returns 布尔值，表示凭证是否有效且token匹配。
@@ -108,6 +140,14 @@ export class AuthHelper {
 
     // 黑名单有效期与凭证有效期一致，避免注销后凭证复活
     store.set(`revoked:${hmac}`, true, AuthHelper.MAX_CREDENTIAL_VALID_SECONDS);
+
+    const now = Math.floor(Date.now() / 1000);
+    const revoked = AuthHelper.loadRevoked();
+    for (const [key, expireAt] of Object.entries(revoked)) {
+      if (expireAt <= now) delete revoked[key];
+    }
+    revoked[hmac] = now + AuthHelper.MAX_CREDENTIAL_VALID_SECONDS;
+    AuthHelper.persistRevoked(revoked);
   }
 
   /**
@@ -119,6 +159,7 @@ export class AuthHelper {
     const jsonString = JSON.stringify(credentialJson.Data);
     const hmac = crypto.createHmac('sha256', AuthHelper.getSecretKey()).update(jsonString, 'utf8').digest('hex');
 
+    AuthHelper.loadRevoked();
     return store.exists(`revoked:${hmac}`) > 0;
   }
 
