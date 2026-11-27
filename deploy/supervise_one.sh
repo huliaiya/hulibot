@@ -57,14 +57,5 @@ PY
   fi
   s=$(stat -c %s /opt/hulibot/qq.out 2>/dev/null || echo 0)
   [ "${s:-0}" -gt 209715200 ] && truncate -s 0 /opt/hulibot/qq.out
-  # 运行超 24 小时自动重启（内存随运行时长增长，重启可回收）
-  qpid=$(pgrep -f '^\./qq --no-sandbox' | head -1)
-  if [ -n "$qpid" ]; then
-    et=$(ps -o etimes= -p "$qpid" 2>/dev/null | tr -d ' ')
-    if [ -n "$et" ] && [ "$et" -gt 86400 ]; then
-      echo "[supervise $(date '+%F %T')] uptime $((et/3600))h, restart" >> /opt/hulibot/qq.out
-      kill "$qpid" 2>/dev/null
-    fi
-  fi
   sleep 10
 done
