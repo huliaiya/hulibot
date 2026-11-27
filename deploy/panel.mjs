@@ -503,6 +503,13 @@ function handle(req, res) {
       return;
     }
   }
+  if (!instancePort()) {
+    if (url.pathname === '/api/Plugin/List') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { plugins: [] }, message: '' }));
+      return;
+    }
+  }
   if (url.pathname === '/api/OB11Config/GetConfig' && !instancePort()) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
