@@ -14,6 +14,11 @@ if ! pgrep -f "dbus-daemon --session --address=unix:path=/tmp/dbus-session.sock"
 fi
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session.sock
 mkdir -p /opt/hulibot
+# 实例目录被重建时，从面板目录同步插件回来
+if [ -d /opt/panel/plugins ]; then
+  mkdir -p /opt/hulibot/plugins
+  cp -rn /opt/panel/plugins/. /opt/hulibot/plugins/ 2>/dev/null
+fi
 sleep 2
 while true; do
   # 独立控制面板（1314），不依赖实例进程
