@@ -18,7 +18,7 @@ sleep 2
 while true; do
   # 独立控制面板（1314），不依赖实例进程
   if ! pgrep -f "^bash /opt/panel/run.sh" >/dev/null 2>&1 && ! pgrep -f "^node /opt/panel/panel.mjs" >/dev/null 2>&1; then
-    setsid bash /opt/panel/run.sh >> /opt/panel/run.out 2>&1 &
+    setsid bash /opt/panel/run.sh >> /opt/panel/run.out 2>&1 9>&- &
     sleep 2
   fi
   if ! pgrep -f "\./qq --no-sandbox" >/dev/null 2>&1; then
@@ -52,7 +52,7 @@ PY
     DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot TZ=Asia/Shanghai \
       DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-session.sock \
       setsid ./qq --no-sandbox --disable-gpu --disable-dev-shm-usage \
-      >> /opt/hulibot/qq.out 2>&1 < /dev/null &
+      >> /opt/hulibot/qq.out 2>&1 < /dev/null 9>&- &
     sleep 5
   fi
   s=$(stat -c %s /opt/hulibot/qq.out 2>/dev/null || echo 0)

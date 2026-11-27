@@ -192,28 +192,6 @@ function findLog(id) {
   return null;
 }
 
-function checkAuth(req, port, cb) {
-  const headers = { ...req.headers, host: '127.0.0.1:' + port };
-  delete headers['content-length'];
-  const p = http.request(
-    { host: '127.0.0.1', port, path: '/api/Instances/GetInstances', method: 'POST', headers },
-    (r) => {
-      let d = '';
-      r.on('data', (c) => (d += c));
-      r.on('end', () => {
-        try {
-          const j = JSON.parse(d);
-          cb(r.statusCode === 200 && j && j.code === 0);
-        } catch (e) {
-          cb(false);
-        }
-      });
-    }
-  );
-  p.on('error', () => cb(false));
-  p.end('{}');
-}
-
 function sh(cmd) {
   try {
     return execSync(cmd, { encoding: 'utf-8' }).trim();
@@ -369,23 +347,27 @@ let sched = { enabled: false, time: '00:00', panelScheduled: false, markedToday:
 let lastTrigger = 0;
 
 setInterval(async () => {
-  const port = instancePort();
-  if (port) {
-    const r = await httpGetJson(port, '/plugin/hulibot-plugin-builtin/api/qqsign/schedule');
-    if (r && r.code === 0 && r.data) sched = r.data;
+  try {
+    const port = instancePort();
+    if (port) {
+      const r = await httpGetJson(port, '/plugin/hulibot-plugin-builtin/api/qqsign/schedule');
+      if (r && r.code === 0 && r.data) sched = r.data;
+    }
+    if (!sched.enabled || !sched.panelScheduled) return;
+    const parts = String(sched.time || '00:00').split(':');
+    const dueMin = (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+    const now = new Date();
+    if (now.getHours() * 60 + now.getMinutes() < dueMin) return;
+    if (sched.markedToday) return;
+    if (Date.now() - lastTrigger < 5 * 60 * 1000) return;
+    const p2 = instancePort();
+    if (!p2) return;
+    lastTrigger = Date.now();
+    console.log('[scheduler] trigger run at ' + now.toTimeString().slice(0, 5));
+    await httpGetJson(p2, '/plugin/hulibot-plugin-builtin/api/qqsign/run');
+  } catch (e) {
+    console.log('[scheduler] error: ' + ((e && e.message) || e));
   }
-  if (!sched.enabled || !sched.panelScheduled) return;
-  const parts = String(sched.time || '00:00').split(':');
-  const dueMin = (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
-  const now = new Date();
-  if (now.getHours() * 60 + now.getMinutes() < dueMin) return;
-  if (sched.markedToday) return;
-  if (Date.now() - lastTrigger < 5 * 60 * 1000) return;
-  const p2 = instancePort();
-  if (!p2) return;
-  lastTrigger = Date.now();
-  console.log('[scheduler] trigger run at ' + now.toTimeString().slice(0, 5));
-  await httpGetJson(p2, '/plugin/hulibot-plugin-builtin/api/qqsign/run');
 }, 60000);
 
 const server = http.createServer((req, res) => {
@@ -437,37 +419,24 @@ function handle(req, res) {
     return;
   }
   if (url.pathname === '/api/Log/GetLogList' || url.pathname === '/api/Log/GetLog') {
-    const port = instancePort();
-    if (!port) {
-      res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: -1, message: 'no instance' }));
+    if (url.pathname === '/api/Log/GetLogList') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: mergedLogList(), message: '' }));
       return;
     }
-    checkAuth(req, port, (ok) => {
-      if (!ok) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: -1, message: 'Unauthorized' }));
-        return;
-      }
-      if (url.pathname === '/api/Log/GetLogList') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: 0, data: mergedLogList(), message: '' }));
-        return;
-      }
-      const id = url.searchParams.get('id') || '';
-      const text = findLog(id);
-      res.writeHead(text === null ? 404 : 200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(text === null
-        ? { code: -1, data: '', message: 'log not found' }
-        : { code: 0, data: text, message: '' }));
-    });
+    const id = url.searchParams.get('id') || '';
+    const text = findLog(id);
+    res.writeHead(text === null ? 404 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(text === null
+      ? { code: -1, data: '', message: 'log not found' }
+      : { code: 0, data: text, message: '' }));
     return;
   }
   if (url.pathname === '/api/Instances/Remove' && req.method === 'POST') {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
-      const go = () => {
+      try {
         let name = '';
         try {
           name = JSON.parse(body || '{}').name || '';
@@ -480,8 +449,12 @@ function handle(req, res) {
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ code: 0, data: r, message: 'removed' }));
-      };
-      go();
+      } catch (e) {
+        try {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: -1, message: String((e && e.message) || e) }));
+        } catch (e2) {}
+      }
     });
     return;
   }
