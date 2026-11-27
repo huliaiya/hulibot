@@ -1859,9 +1859,73 @@ let currentConfig = {
   qzonePostImages: ""
 };
 let plugin_config_ui = [];
+
+// 按账号区分的开关：同一个号切到别处保持自己的设置
+const ACCOUNT_KEYS = [
+  'qqSignAutoEnabled',
+  'qqSignAutoTime',
+  'qqSignPanelScheduled',
+  'friendAutoAcceptEnabled',
+  'levelCmdEnabled',
+  'qzoneLikeEnabled',
+  'qzoneLikeIntervalMin',
+  'qzoneCommentEnabled',
+  'qzonePostEnabled',
+  'qzonePostMode',
+  'qzonePostIntervalMin',
+  'qzonePostTime'
+];
+
+let accountUin = '';
+
+function currentUinOf (ctx) {
+  try {
+    return String((ctx.core && ctx.core.selfInfo && ctx.core.selfInfo.uin) || '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function accountSwitchesPath (ctx, uin) {
+  return path.join(ctx.dataPath, 'switches-' + uin + '.json');
+}
+
+function readAccountSwitches (ctx, uin) {
+  if (!uin) return {};
+  try {
+    const d = JSON.parse(fs.readFileSync(accountSwitchesPath(ctx, uin), 'utf-8'));
+    return d && typeof d === 'object' ? d : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeAccountSwitches (ctx, uin, obj) {
+  if (!uin) return;
+  try {
+    fs.writeFileSync(accountSwitchesPath(ctx, uin), JSON.stringify(obj, null, 2));
+  } catch (e) {}
+}
+
+// 登录号变化时，把该号的开关覆盖到当前配置上
+function syncAccountSwitches (ctx) {
+  const uin = currentUinOf(ctx);
+  if (!uin || uin === accountUin) return;
+  const ov = readAccountSwitches(ctx, uin);
+  for (const k of ACCOUNT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(ov, k)) currentConfig[k] = ov[k];
+  }
+  accountUin = uin;
+  logger?.info('[配置] 已加载账号 ' + uin + ' 的开关');
+}
 const plugin_init = async (ctx) => {
   logger = ctx.logger;
   logger.info("hulibot 内置插件已初始化");
+  syncAccountSwitches(ctx);
+  const switcher = setInterval(() => {
+    try { syncAccountSwitches(ctx); } catch (e) {}
+  }, 30000);
+  if (switcher.unref) switcher.unref();
   installRedPacketProbe(ctx);
   setTimeout(() => {
     activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
@@ -2528,7 +2592,18 @@ const plugin_get_config = async () => {
   return currentConfig;
 };
 const plugin_set_config = async (ctx, config) => {
-  currentConfig = Object.assign({}, currentConfig, config);
+  const uin = ctx ? currentUinOf(ctx) : accountUin;
+  const merged = Object.assign({}, currentConfig, config);
+  if (ctx && uin) {
+    // 账号相关开关存到该号自己的文件
+    const ov = readAccountSwitches(ctx, uin);
+    for (const k of ACCOUNT_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(config, k)) ov[k] = config[k];
+    }
+    writeAccountSwitches(ctx, uin, ov);
+    accountUin = uin;
+  }
+  currentConfig = merged;
   if (ctx && ctx.configPath) {
     try {
       const configPath = ctx.configPath;
@@ -2536,7 +2611,10 @@ const plugin_set_config = async (ctx, config) => {
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
       }
-      fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
+      // 全局配置只写非账号键，避免切号时串设置
+      const globalOnly = Object.assign({}, currentConfig);
+      for (const k of ACCOUNT_KEYS) delete globalOnly[k];
+      fs.writeFileSync(configPath, JSON.stringify(globalOnly, null, 2), "utf-8");
       // 自己写的配置不算“其他实例修改”，同步 mtime 避免无意义的热加载日志
       cfgPathRef = configPath;
       try {

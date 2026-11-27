@@ -40,6 +40,13 @@ function serveStatic(urlPath, res) {
       send(buf, path.extname(file));
       return;
     }
+    // 只有无扩展名的路径才回落到 index.html（SPA 路由），资源缺失直接 404
+    const ext = path.extname(file);
+    if (ext && ext !== '.html') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+      return;
+    }
     fs.readFile(path.join(WEBUI_STATIC, 'index.html'), (e2, idx) => {
       if (e2) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

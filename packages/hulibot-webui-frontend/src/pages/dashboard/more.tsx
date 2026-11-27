@@ -679,6 +679,7 @@ const MorePage = () => {
             ? (
               <>
                 <div className='grid grid-cols-2 gap-2 text-sm text-default-700'>
+                  <span className='col-span-2'>账号：{levelInfo.nick || '未登录'}</span>
                   <span>等级：LV{levelInfo.level ?? '-'}</span>
                   <span>好友排名：第 {levelInfo.rank ?? '-'} 名</span>
                   <span className='col-span-2'>加速天数：{levelInfo.days ?? 0}/{levelInfo.totalDays ?? 0}</span>
