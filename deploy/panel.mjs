@@ -223,15 +223,51 @@ function instanceAlive(name) {
   }
 }
 
+function runtimePid (name) {
+  try {
+    const rt = JSON.parse(fs.readFileSync(path.join(ROOT, name, 'config/webui-runtime.json'), 'utf-8'));
+    return Number(rt.pid) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+// 杀掉某个实例的全部进程（按 HULIBOT_WORKDIR 扫描 /proc）
+function killInstance (name) {
+  const workdir = path.join(ROOT, name);
+  const needle = 'HULIBOT_WORKDIR=' + workdir;
+  let killed = 0;
+  let pids = [];
+  try {
+    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  } catch (e) {
+    return 0;
+  }
+  for (const p of pids) {
+    if (Number(p) === process.pid) continue;
+    try {
+      const env = fs.readFileSync('/proc/' + p + '/environ', 'utf-8');
+      if (env.includes(needle)) {
+        process.kill(Number(p), 'SIGTERM');
+        killed++;
+      }
+    } catch (e) {}
+  }
+  return killed;
+}
+
 function removeInstance(name) {
-  if (!/^hulibot(-[a-z0-9-]+)?$/.test(name)) return { error: 'bad name', status: 400 };
+  if (!/^hulibot(-[A-Za-z0-9-]+)?$/.test(name)) return { error: 'bad name', status: 400 };
   const dir = path.join(ROOT, name);
   if (!fs.existsSync(dir)) return { error: 'not found', status: 404 };
   let stopped = 0;
   let killed = 0;
-  if (instanceAlive(name)) {
+  // 只有移除主实例时才停守护/杀 QQ，移除其他实例不能影响正在跑的主实例
+  if (name === 'hulibot' && instanceAlive(name)) {
     stopped = stopSupervisor();
     killed = killQQ();
+  } else {
+    killed = killInstance(name);
   }
   const target = path.join('/tmp/hulibot-removed', name + '-' + Date.now());
   fs.mkdirSync('/tmp/hulibot-removed', { recursive: true });
