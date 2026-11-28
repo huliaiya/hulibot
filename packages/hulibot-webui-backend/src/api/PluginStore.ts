@@ -19,9 +19,11 @@ const getPluginManager = (): OB11PluginMangerAdapter | null => {
   return ob11.networkManager.findSomeAdapter('plugin_manager') as OB11PluginMangerAdapter;
 };
 
-// 插件商店源配置
+// 插件商店源配置：插件索引单独放 plugins 分支，main 不再维护商店数据
+const PLUGIN_STORE_BRANCH = process.env['PLUGIN_STORE_BRANCH'] || 'plugins';
+const PLUGIN_STORE_REPO = 'huliaiya/hulibot';
 const PLUGIN_STORE_SOURCES = [
-  'https://raw.githubusercontent.com/huliaiya/hulibot/main/plugins.v4.json',
+  `https://raw.githubusercontent.com/${PLUGIN_STORE_REPO}/${PLUGIN_STORE_BRANCH}/plugins.v4.json`,
 ];
 
 // 插件目录 - 使用 pathWrapper
