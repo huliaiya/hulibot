@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
     ],
     base: '/webui/',
     server: {
+      allowedHosts: ['.monkeycode-ai.online'],
       proxy: {
         '/api/ws/terminal': {
           target: backendDebugUrl,
@@ -31,6 +32,7 @@ export default defineConfig(({ mode }) => {
         '/api': backendDebugUrl,
         '/files': backendDebugUrl,
         '/plugin': backendDebugUrl,
+        '/Plugin': backendDebugUrl,
         '/webui/fonts/CustomFont.woff': backendDebugUrl,
         '/webui/sw.js': backendDebugUrl,
       },

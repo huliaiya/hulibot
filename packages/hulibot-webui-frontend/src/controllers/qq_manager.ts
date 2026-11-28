@@ -9,7 +9,9 @@ export default class QQManager {
       '/OB11Config/GetConfig'
     );
 
-    return data.data.data;
+    const config = data.data.data;
+
+    return typeof config === 'string' ? JSON.parse(config) : config;
   }
 
   public static async setOB11Config (config: OneBotConfig) {

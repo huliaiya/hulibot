@@ -51,7 +51,7 @@ interface RunResult {
 }
 
 const MorePage = () => {
-  const [view, setView] = useState<'home' | 'qzone' | 'sign'>('home');
+  const [view, setView] = useState<'home' | 'qzone' | 'sign' | 'likemeback' | 'tool'>('home');
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
@@ -68,6 +68,20 @@ const MorePage = () => {
   const [claimRunning, setClaimRunning] = useState(false);
   const [benefitRunning, setBenefitRunning] = useState(false);
   const [likeBackRunning, setLikeBackRunning] = useState(false);
+  const [dailyLikeRunning, setDailyLikeRunning] = useState(false);
+  const [likeResult, setLikeResult] = useState('');
+  const [votersLoading, setVotersLoading] = useState(false);
+  const [votersTotal, setVotersTotal] = useState(0);
+  const [todayVoters, setTodayVoters] = useState<Array<{ uid: string; uin?: string; nick?: string; todayCount?: number; latestTime?: number }>>([]);
+  const [signCards, setSignCards] = useState<Array<{ type: number; subType: number; done: boolean; title: string }>>([]);
+  const [cardsLoading, setCardsLoading] = useState(false);
+  const [blindBoxImages, setBlindBoxImages] = useState<string[]>([]);
+  const [blindBoxLoading, setBlindBoxLoading] = useState(false);
+  const [blindBoxPublishing, setBlindBoxPublishing] = useState(false);
+  const [bigVipTasks, setBigVipTasks] = useState<Array<{ taskId: string; state: number; title: string; budget: string }>>([]);
+  const [bigVipLoading, setBigVipLoading] = useState(false);
+  const [bigVipRunning, setBigVipRunning] = useState(false);
+  const [bigVipResult, setBigVipResult] = useState('');
 
   const loadConfig = async () => {
     try {
@@ -163,18 +177,163 @@ const MorePage = () => {
     }
   };
 
+  const fetchTodayVoters = async () => {
+    try {
+      setVotersLoading(true);
+      const resp = await pluginFetch('/like/today');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '拉取失败');
+      setTodayVoters((data.data && data.data.voters) || []);
+      setVotersTotal(Number(data.data && data.data.total) || 0);
+    } catch (e) {
+      toast.error('拉取今日点赞失败: ' + (e as Error).message);
+    } finally {
+      setVotersLoading(false);
+    }
+  };
+
+  const fetchSignCards = async () => {
+    try {
+      setCardsLoading(true);
+      const resp = await pluginFetch('/qqsign/cards');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '获取失败');
+      setSignCards((data.data && data.data.cards) || []);
+    } catch (e) {
+      toast.error('获取打卡状态失败: ' + (e as Error).message);
+    } finally {
+      setCardsLoading(false);
+    }
+  };
+
+  const BIG_VIP_TASK_NAMES: Record<string, string> = {
+    task_login_in_qq_big_vip_website: '官网签到',
+    task_qq_big_vip_relationship_sign_in: '师徒打卡',
+  };
+
+  const runBlindBox = async () => {
+    try {
+      setBlindBoxLoading(true);
+      const resp = await pluginFetch('/blindbox/draw');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '抽签失败');
+      const images = (data.data && data.data.images) || [];
+      setBlindBoxImages(images);
+      toast.success('盲盒签抽好了');
+    } catch (e) {
+      toast.error('盲盒签失败: ' + (e as Error).message);
+    } finally {
+      setBlindBoxLoading(false);
+    }
+  };
+
+  const runBlindBoxPublish = async () => {
+    try {
+      setBlindBoxPublishing(true);
+      const resp = await pluginFetch('/blindbox/publish');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '发布失败');
+      const images = (data.data && data.data.draw && data.data.draw.images) || [];
+      if (images.length > 0) setBlindBoxImages(images);
+      toast.success('盲盒签已发布到空间，24 小时后自动删除');
+    } catch (e) {
+      toast.error('发布盲盒签失败: ' + (e as Error).message);
+    } finally {
+      setBlindBoxPublishing(false);
+    }
+  };
+
+  const fetchBigVipTasks = async () => {
+    try {
+      setBigVipLoading(true);
+      const resp = await pluginFetch('/bigvip/tasks');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '获取失败');
+      setBigVipTasks((data.data && data.data.tasks) || []);
+    } catch (e) {
+      toast.error('获取大会员任务失败: ' + (e as Error).message);
+    } finally {
+      setBigVipLoading(false);
+    }
+  };
+
+  const runBigVip = async () => {
+    try {
+      setBigVipRunning(true);
+      setBigVipResult('');
+      const resp = await pluginFetch('/bigvip/run');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '执行失败');
+      const results = (data.data && data.data.results) || [];
+      const text = results.map((r: { name: string; status: string; message?: string }) => {
+        const label = r.status === 'success' ? '成功' : r.status === 'already' ? '今日已完成' : r.status === 'skipped' ? '跳过' : '失败';
+        return `${r.name}：${label}${r.message ? '（' + r.message + '）' : ''}`;
+      }).join('\n');
+      setBigVipResult(text || '没有可执行的任务');
+      const failed = results.filter((r: { status: string }) => r.status === 'failed');
+      if (failed.length) {
+        toast.error('大会员签到有失败项');
+      } else {
+        toast.success('大会员签到完成');
+      }
+      await fetchBigVipTasks();
+    } catch (e) {
+      toast.error('大会员签到失败: ' + (e as Error).message);
+    } finally {
+      setBigVipRunning(false);
+    }
+  };
+
   const runLikeBack = async () => {
     try {
       setLikeBackRunning(true);
-      const resp = await pluginFetch('/like/back?count=10');
+      setLikeResult('');
+      const perUser = Number(config?.likeBackMaxPerUser ?? 20) || 20;
+      const match = config?.likeBackMatchReceived !== false;
+      const resp = await pluginFetch(
+        `/like/back?limit=50&perUser=${perUser}&matchReceived=${match ? '1' : '0'}`
+      );
       const data = await resp.json();
       if (data.code !== 0) throw new Error(data.message || '回赞失败');
       const liked = (data.data && data.data.liked) || [];
-      toast.success(liked.length ? '已回赞 ' + liked.length + ' 人' : '没有需要回赞的人');
+      const failed = (data.data && data.data.failed) || [];
+      const reason = failed.length ? String(failed[0].error || '') : '';
+      setLikeResult(`已回赞 ${liked.length} 人${failed.length ? '，失败 ' + failed.length + ' 人：' + reason : ''}`);
+      if (liked.length) {
+        toast.success('已回赞 ' + liked.length + ' 人');
+      } else if (failed.length) {
+        toast.error('回赞失败：' + reason);
+      } else {
+        toast('没有需要回赞的人');
+      }
+      await fetchTodayVoters();
     } catch (e) {
       toast.error('回赞失败: ' + (e as Error).message);
     } finally {
       setLikeBackRunning(false);
+    }
+  };
+
+  const runDailyLike = async () => {
+    try {
+      setDailyLikeRunning(true);
+      const resp = await pluginFetch('/like/daily/run');
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '执行失败');
+      const d = data.data || {};
+      const liked = d.liked || [];
+      const failed = d.failed || [];
+      if (!d || !d.targets) {
+        toast('请先配置定时点赞 QQ 号');
+      } else if (liked.length) {
+        toast.success(`已点赞 ${liked.length}/${d.targets} 个号${failed.length ? '，失败 ' + failed.length + ' 个' : ''}`);
+      } else {
+        toast.error('点赞失败：' + String(failed[0] || '接口未返回成功'));
+      }
+    } catch (e) {
+      toast.error('定时点赞失败: ' + (e as Error).message);
+    } finally {
+      setDailyLikeRunning(false);
     }
   };
 
@@ -223,7 +382,12 @@ const MorePage = () => {
   };
 
   useEffect(() => {
-    if (view === 'sign') fetchLevel();
+    if (view === 'sign') {
+      fetchLevel();
+      fetchSignCards();
+      fetchBigVipTasks();
+    }
+    if (view === 'likemeback') fetchTodayVoters();
   }, [view]);
 
   const runSign = async () => {
@@ -253,6 +417,7 @@ const MorePage = () => {
       toast.error('执行失败: ' + (e as Error).message);
     } finally {
       setSignRunning(false);
+      fetchSignCards();
     }
   };
 
@@ -322,6 +487,44 @@ const MorePage = () => {
                 variant='flat'
                 className='shrink-0'
                 onPress={() => setView('sign')}
+              >
+                进入
+              </Button>
+            </CardBody>
+          </Card>
+
+          <Card className='w-full'>
+            <CardBody className='flex flex-row items-center justify-between gap-3'>
+              <div className='flex min-w-0 flex-col gap-1'>
+                <span className='text-base font-semibold text-default-700'>名片赞</span>
+                <span className='text-sm text-default-500'>自动回赞、定时点赞、一键回赞今日点赞人</span>
+              </div>
+              <Button
+                radius='full'
+                size='sm'
+                color='primary'
+                variant='flat'
+                className='shrink-0'
+                onPress={() => setView('likemeback')}
+              >
+                进入
+              </Button>
+            </CardBody>
+          </Card>
+
+          <Card className='w-full'>
+            <CardBody className='flex flex-row items-center justify-between gap-3'>
+              <div className='flex min-w-0 flex-col gap-1'>
+                <span className='text-base font-semibold text-default-700'>小功能</span>
+                <span className='text-sm text-default-500'>群接龙 TAG</span>
+              </div>
+              <Button
+                radius='full'
+                size='sm'
+                color='primary'
+                variant='flat'
+                className='shrink-0'
+                onPress={() => setView('tool')}
               >
                 进入
               </Button>
@@ -648,6 +851,157 @@ const MorePage = () => {
         </>
       )}
 
+      {view === 'likemeback' && (
+        <>
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>名片赞</h3>
+          <p className='text-sm text-default-500'>
+            别人给你点名片赞后自动回赞；也可以每天定时给指定 QQ 号点赞。开关与时间对所有实例生效。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用自动回赞'
+            description='开启后每分钟检查新收到的名片赞并自动回赞；首次开启只记录当前点赞人'
+            value={config.likeBackAutoEnabled === true}
+            onValueChange={(v) => patchAndSave({ likeBackAutoEnabled: v })}
+          />
+
+          <SwitchCard
+            label='按对方点赞数等量回赞'
+            description='开启后别人点几个就回几个，超过下方上限时只回上限值；关闭后固定回赞下方数量'
+            value={config.likeBackMatchReceived !== false}
+            onValueChange={(v) => patchAndSave({ likeBackMatchReceived: v })}
+          />
+
+          <Input
+            type='number'
+            label='单个好友回赞上限'
+            value={String(config.likeBackMaxPerUser ?? 20)}
+            onValueChange={(v) => update('likeBackMaxPerUser', Number(v) || 20)}
+            onBlur={() => patchAndSave({ likeBackMaxPerUser: Math.min(20, Math.max(1, Number(config.likeBackMaxPerUser ?? 20) || 20)) })}
+            description='1-20，受接口单次点赞上限限制；失焦保存'
+          />
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>每天定时点赞</h3>
+          <p className='text-sm text-default-500'>
+            每天到设定时间给下方 QQ 号点赞，每个号点赞次数可单独配置。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-4'>
+          <SwitchCard
+            label='启用每天定时点赞'
+            description='开启后每天到设定时间执行一次，切换后立即生效'
+            value={config.likeBackDailyEnabled === true}
+            onValueChange={(v) => patchAndSave({ likeBackDailyEnabled: v })}
+          />
+
+          <Input
+            label='每天点赞时间'
+            placeholder='HH:mm'
+            value={String(config.likeBackDailyTime ?? '00:00')}
+            onValueChange={(v) => update('likeBackDailyTime', v)}
+            onBlur={() => patchAndSave({ likeBackDailyTime: String(config.likeBackDailyTime ?? '00:00') })}
+            description='24 小时制，00:00 表示每天凌晨零点；修改后失焦即保存'
+          />
+
+          <Textarea
+            label='定时点赞 QQ 号'
+            placeholder='123456789, 987654321'
+            minRows={3}
+            value={String(config.likeBackDailyTargets ?? '')}
+            onValueChange={(v) => update('likeBackDailyTargets', v)}
+            onBlur={() => patchAndSave({ likeBackDailyTargets: String(config.likeBackDailyTargets ?? '') })}
+            description='多个 QQ 号用逗号、空格或换行分隔；失焦保存'
+          />
+
+          <Input
+            type='number'
+            label='每个号点赞次数'
+            value={String(config.likeBackDailyCount ?? 1)}
+            onValueChange={(v) => update('likeBackDailyCount', Number(v) || 1)}
+            onBlur={() => patchAndSave({ likeBackDailyCount: Math.min(20, Math.max(1, Number(config.likeBackDailyCount ?? 1) || 1)) })}
+            description='1-20；受 QQ 每日同一好友点赞上限限制，满了会提示失败；失焦保存'
+          />
+
+          <Button
+            radius='full'
+            size='sm'
+            variant='flat'
+            isLoading={dailyLikeRunning}
+            onPress={runDailyLike}
+          >
+            立即执行一次
+          </Button>
+        </CardBody>
+      </Card>
+
+      <Card className='w-full'>
+        <CardHeader className='flex flex-col items-start gap-1'>
+          <h3 className='text-lg font-semibold text-default-700'>今日点赞人</h3>
+          <p className='text-sm text-default-500'>
+            拉取今天给你点过名片赞的人，按上面的回赞配置一键回赞。
+          </p>
+        </CardHeader>
+        <CardBody className='flex flex-col gap-3'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              radius='full'
+              size='sm'
+              variant='flat'
+              isLoading={votersLoading}
+              onPress={fetchTodayVoters}
+            >
+              拉取今日点赞人
+            </Button>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              isLoading={likeBackRunning}
+              onPress={runLikeBack}
+            >
+              一键回赞
+            </Button>
+          </div>
+
+          {votersTotal > 0 && (
+            <p className='text-xs text-default-500'>今日共 {votersTotal} 人点赞</p>
+          )}
+
+          {todayVoters.length > 0 && (
+            <div className='flex max-h-64 flex-col gap-1 overflow-y-auto'>
+              {todayVoters.map((v) => (
+                <div key={v.uid} className='flex items-center justify-between gap-2 text-xs'>
+                  <span className='min-w-0 truncate text-default-600'>{v.nick || v.uin || v.uid}</span>
+                  <span className='shrink-0 text-default-400'>今日 {v.todayCount ?? 1} 次</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!votersLoading && votersTotal === 0 && (
+            <p className='text-sm text-default-500'>暂无今日点赞记录，点上方按钮刷新。</p>
+          )}
+
+          {likeResult && (
+            <p className='text-xs text-default-500'>{likeResult}</p>
+          )}
+
+          <p className='text-xs text-default-400'>
+            回赞数量按「等量回赞」与「单个好友上限」执行；每次操作之间会随机间隔，避免请求过密。
+          </p>
+        </CardBody>
+      </Card>
+        </>
+      )}
+
       {view === 'sign' && (
         <>
       <Card className='w-full'>
@@ -692,6 +1046,139 @@ const MorePage = () => {
           <p className='text-xs text-default-400'>开关与时间修改后自动保存，不需要再点上方按钮。</p>
         </CardBody>
       </Card>
+
+          <Card className='w-full'>
+            <CardHeader className='flex flex-col items-start gap-1'>
+              <h3 className='text-lg font-semibold text-default-700'>今日打卡</h3>
+              <p className='text-sm text-default-500'>
+                显示日签卡、晚安卡、收集卡今天是否已经打卡。
+              </p>
+            </CardHeader>
+            <CardBody className='flex flex-col gap-3'>
+              {signCards.length > 0
+                ? (
+                  <div className='grid grid-cols-3 gap-2'>
+                    {signCards.map((c) => (
+                      <div key={c.title + c.type + c.subType} className='flex flex-col items-center gap-1 rounded-lg bg-default-100 px-2 py-3'>
+                        <span className='text-sm font-medium text-default-700'>{c.title}</span>
+                        <span className={c.done ? 'text-sm text-success-600' : 'text-sm text-warning-600'}>
+                          {c.done ? '已打卡' : '未打卡'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+                : (
+                  <p className='text-sm text-default-500'>暂无打卡数据，点下方刷新试试。</p>
+                )}
+              <Button
+                radius='full'
+                size='sm'
+                variant='flat'
+                isLoading={cardsLoading}
+                onPress={fetchSignCards}
+              >
+                刷新打卡状态
+              </Button>
+            </CardBody>
+          </Card>
+
+          <Card className='w-full'>
+            <CardHeader className='flex flex-col items-start gap-1'>
+              <h3 className='text-lg font-semibold text-default-700'>AI 盲盒签</h3>
+              <p className='text-sm text-default-500'>
+                抽一次生成主图、分享图和资源图；也可把分享图直接发布到空间，发布后的说说会在 24 小时后自动删除。
+              </p>
+            </CardHeader>
+            <CardBody className='flex flex-col gap-3'>
+              {blindBoxImages.length > 0
+                ? (
+                  <div className='grid grid-cols-3 gap-2'>
+                    {blindBoxImages.map((url, i) => (
+                      <a key={url} href={url} target='_blank' rel='noreferrer' className='block overflow-hidden rounded-lg bg-default-100'>
+                        <img src={url} alt={'盲盒签图 ' + (i + 1)} className='h-28 w-full object-cover' />
+                      </a>
+                    ))}
+                  </div>
+                )
+                : (
+                  <p className='text-sm text-default-500'>还没有抽签，点下方按钮抽一次。</p>
+                )}
+              <div className='flex flex-wrap gap-2'>
+                <Button
+                  radius='full'
+                  size='sm'
+                  color='primary'
+                  variant='flat'
+                  isLoading={blindBoxLoading}
+                  onPress={runBlindBox}
+                >
+                  抽一次盲盒签
+                </Button>
+                <Button
+                  radius='full'
+                  size='sm'
+                  color='secondary'
+                  variant='flat'
+                  isLoading={blindBoxPublishing}
+                  onPress={runBlindBoxPublish}
+                >
+                  抽签并发布到空间
+                </Button>
+              </div>
+            </CardBody>
+          </Card>
+
+          <Card className='w-full'>
+            <CardHeader className='flex flex-col items-start gap-1'>
+              <h3 className='text-lg font-semibold text-default-700'>QQ 大会员签到</h3>
+              <p className='text-sm text-default-500'>
+                读取大会员任务中心，自动完成官网签到和师徒打卡；每天只能签一次，已完成会自动跳过。
+              </p>
+            </CardHeader>
+            <CardBody className='flex flex-col gap-3'>
+              {bigVipTasks.length > 0
+                ? (
+                  <div className='flex flex-col gap-1'>
+                    {bigVipTasks.map((t) => (
+                      <div key={t.taskId} className='flex items-center justify-between gap-2 text-xs'>
+                        <span className='min-w-0 truncate text-default-600'>{BIG_VIP_TASK_NAMES[t.taskId] || t.title || t.taskId}</span>
+                        <span className={t.state === 2 ? 'shrink-0 text-success-600' : t.state === 1 ? 'shrink-0 text-warning-600' : 'shrink-0 text-default-400'}>
+                          {t.state === 2 ? '已完成' : t.state === 1 ? '待领取' : '未完成'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+                : (
+                  <p className='text-sm text-default-500'>暂无任务数据，点下方刷新试试。</p>
+                )}
+              <div className='flex flex-wrap items-center gap-2'>
+                <Button
+                  radius='full'
+                  size='sm'
+                  variant='flat'
+                  isLoading={bigVipLoading}
+                  onPress={fetchBigVipTasks}
+                >
+                  刷新状态
+                </Button>
+                <Button
+                  radius='full'
+                  size='sm'
+                  color='primary'
+                  variant='flat'
+                  isLoading={bigVipRunning}
+                  onPress={runBigVip}
+                >
+                  执行大会员签到
+                </Button>
+              </div>
+              {bigVipResult && (
+                <p className='whitespace-pre-line text-xs text-default-500'>{bigVipResult}</p>
+              )}
+            </CardBody>
+          </Card>
 
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
@@ -766,17 +1253,16 @@ const MorePage = () => {
             >
               领福利券
             </Button>
-            <Button
-              radius='full'
-              size='sm'
-              color='primary'
-              variant='flat'
-              isLoading={likeBackRunning}
-              onPress={runLikeBack}
-            >
-              回赞
-            </Button>
           </div>
+
+          <Input
+            label='等级加速指令主人 QQ'
+            placeholder='例如 123456789'
+            value={String(config.levelAccelCmdOwner ?? '')}
+            onValueChange={(v) => update('levelAccelCmdOwner', v.replace(/\D/g, ''))}
+            onBlur={() => patchAndSave({ levelAccelCmdOwner: String(config.levelAccelCmdOwner ?? '').replace(/\D/g, '') })}
+            description='只有该 QQ 号发送 #等级加速 才会执行整套任务并回复成功/失败；留空则禁用；失焦保存'
+          />
 
           <SwitchCard
             label='自动通过好友申请'
@@ -794,6 +1280,25 @@ const MorePage = () => {
         </CardBody>
       </Card>
         </>
+      )}
+
+      {view === 'tool' && (
+        <Card className='w-full'>
+          <CardHeader className='flex flex-col items-start gap-1'>
+            <h3 className='text-lg font-semibold text-default-700'>群接龙 TAG</h3>
+            <p className='text-sm text-default-500'>
+              开启后，通过本框架发送的所有消息都会在气泡下方显示「群接龙」标签。
+            </p>
+          </CardHeader>
+          <CardBody className='flex flex-col gap-4'>
+            <SwitchCard
+              label='开启假接龙标签'
+              description='只影响本框架发出的消息，不会在群里生成真实接龙'
+              value={config?.dragonTagEnabled === true}
+              onValueChange={(v) => patchAndSave({ dragonTagEnabled: v })}
+            />
+          </CardBody>
+        </Card>
       )}
     </div>
   );

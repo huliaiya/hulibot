@@ -3,6 +3,7 @@ import { Card, CardBody, CardHeader } from '@heroui/card';
 import { Chip } from '@heroui/chip';
 import { Input } from '@heroui/input';
 import { Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, useDisclosure } from '@heroui/modal';
+import { Switch } from '@heroui/switch';
 import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
@@ -23,6 +24,7 @@ interface InstanceItem {
   isLogin: boolean;
   loginUin: string;
   nickname: string;
+  autoStart?: boolean;
 }
 
 /** 实例头像：未登录也能用实例绑定账号取 QQ 官方头像，文字作底图 */
@@ -80,13 +82,14 @@ const InstancesPage = () => {
   const [newAccount, setNewAccount] = useState('');
   // 刚创建、还没起来的实例名，用来显示“启动中”并加快轮询
   const [starting, setStarting] = useState<string[]>([]);
+  const [acting, setActing] = useState<Record<string, 'start' | 'stop' | undefined>>({});
   const createModal = useDisclosure();
 
   const load = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
       const data = await WebUIManager.getInstances();
-      const list = data.instances || [];
+      const list = (data && data.instances) || [];
       setInstances(list);
       // 已经跑起来的从“启动中”移除
       setStarting(prev => prev.filter(name => {
@@ -100,10 +103,13 @@ const InstancesPage = () => {
     }
   };
 
-  // 有实例在启动时用 2 秒轮询，平时 10 秒；页面隐藏时跳过，
-  // 免得手机锁屏后还在持续请求。
   useEffect(() => {
     load();
+  }, []);
+
+  // 有实例在启动时用 2 秒轮询，平时 10 秒；页面隐藏时跳过，
+  // 免得手机锁屏后还在持续请求。轮询用静默模式，避免整页闪烁。
+  useEffect(() => {
     const timer = setInterval(() => {
       if (document.hidden) return;
       load(true);
@@ -121,30 +127,97 @@ const InstancesPage = () => {
     navigate(`/qq_login?instance=${encodeURIComponent(item.name)}`);
   };
 
-  const createInstance = async () => {
+  const createInstance = () => {
+    if (creating) return;
     const name = newName.trim();
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       toast.error('实例名只能用小写字母、数字和连字符');
       return;
     }
+    const dirName = name.startsWith('hulibot-') ? name : `hulibot-${name}`;
+    const account = newAccount.trim();
+    // 先关闭弹窗并在列表里占位，创建请求在后台完成，避免弹窗一直卡在“启动中”
     setCreating(true);
-    try {
-      const created = await WebUIManager.createInstance(name, newAccount.trim());
-      const dirName = created?.name || (name.startsWith('hulibot-') ? name : `hulibot-${name}`);
-      setStarting(prev => [...prev.filter(n => n !== dirName), dirName]);
-      // 启动失败也不能一直按 2 秒轮询，3 分钟后自动放弃
-      setTimeout(() => {
+    createModal.onClose();
+    setNewName('');
+    setNewAccount('');
+    setStarting(prev => [...prev.filter(n => n !== dirName), dirName]);
+    toast.success(`实例 ${name} 已提交，正在后台启动`);
+    WebUIManager.createInstance(name, account)
+      .then(created => {
+        if (created && created.started === false) {
+          setStarting(prev => prev.filter(n => n !== dirName));
+          toast.error(`实例 ${dirName} 已创建，但启动超时，请稍后重试`);
+          return;
+        }
+        // 创建期间轮询可能先把占位清掉，成功后再补回来，直到列表确认 running
+        setStarting(prev => (prev.includes(dirName) ? prev : [...prev, dirName]));
+        // 启动失败也不能一直按 2 秒轮询，3 分钟后自动放弃
+        setTimeout(() => {
+          setStarting(prev => prev.filter(n => n !== dirName));
+        }, 180000);
+      })
+      .catch((e: Error) => {
         setStarting(prev => prev.filter(n => n !== dirName));
+        toast.error(`创建失败: ${e.message}`);
+      })
+      .finally(() => {
+        setCreating(false);
+        load(true);
+      });
+  };
+
+  const startInstance = async (item: InstanceItem) => {
+    setActing(prev => ({ ...prev, [item.name]: 'start' }));
+    setStarting(prev => [...prev.filter(n => n !== item.name), item.name]);
+    try {
+      const started = await WebUIManager.startInstance(item.name);
+      if (started && started.running === false) {
+        setStarting(prev => prev.filter(n => n !== item.name));
+        toast.error(`实例 ${item.name} 启动超时，请稍后重试`);
+        load(true);
+        return;
+      }
+      // 启动接口成功后再兜底，避免进程起来后又退出时一直显示“启动中”
+      setTimeout(() => {
+        setStarting(prev => prev.filter(n => n !== item.name));
       }, 180000);
-      toast.success(`实例 ${name} 已创建，正在启动`);
-      createModal.onClose();
-      setNewName('');
-      setNewAccount('');
+      toast.success(`实例 ${item.name} 已启动`);
       load(true);
     } catch (e) {
-      toast.error(`创建失败: ${(e as Error).message}`);
+      setStarting(prev => prev.filter(n => n !== item.name));
+      toast.error(`启动失败: ${(e as Error).message}`);
+      load(true);
     } finally {
-      setCreating(false);
+      setActing(prev => ({ ...prev, [item.name]: undefined }));
+    }
+  };
+
+  const stopInstance = async (item: InstanceItem) => {
+    if (!window.confirm(`确定停止实例 ${item.name}？停止后该实例的 QQ 会下线，目录与配置会保留。`)) {
+      return;
+    }
+    setActing(prev => ({ ...prev, [item.name]: 'stop' }));
+    try {
+      await WebUIManager.stopInstance(item.name);
+      setStarting(prev => prev.filter(n => n !== item.name));
+      toast.success(`实例 ${item.name} 已停止`);
+      load(true);
+    } catch (e) {
+      toast.error(`停止失败: ${(e as Error).message}`);
+    } finally {
+      setActing(prev => ({ ...prev, [item.name]: undefined }));
+    }
+  };
+
+  const toggleAutoStart = async (item: InstanceItem, next: boolean) => {
+    setInstances(prev => prev.map(x => (x.name === item.name ? { ...x, autoStart: next } : x)));
+    try {
+      await WebUIManager.setInstanceAutoStart(item.name, next);
+      toast.success(next ? '已开启自动启动，面板重启后会自动拉起' : '已关闭自动启动');
+    } catch (e) {
+      setInstances(prev => prev.map(x => (x.name === item.name ? { ...x, autoStart: !next } : x)));
+      toast.error(`设置失败: ${(e as Error).message}`);
     }
   };
 
@@ -175,7 +248,7 @@ const InstancesPage = () => {
       <Card className='backdrop-blur-sm border border-white/40 dark:border-white/10 shadow-sm'>
         <CardHeader className='flex flex-row items-center justify-between gap-3 pb-2'>
           <p className='text-xs leading-relaxed text-default-500'>
-            所有实例共用同一份配置与插件，仅 QQ 登录数据按账号分开存储。
+            所有实例共用同一份配置与插件，仅 QQ 登录数据按账号分开存储。新建实例会自动启动，重启面板后自动拉起已开启自动启动的实例。
           </p>
           <Button
             size='sm'
@@ -259,9 +332,46 @@ const InstancesPage = () => {
                   <p className='truncate text-[11px] leading-tight text-default-400'>
                     {item.workdir}
                   </p>
+
+                  <div className='mt-1 flex items-center gap-2'>
+                    <Switch
+                      size='sm'
+                      isSelected={item.autoStart !== false}
+                      onValueChange={(v) => toggleAutoStart(item, v)}
+                    >
+                      <span className='text-[11px] text-default-500'>自动启动</span>
+                    </Switch>
+                    <span className='text-[11px] text-default-400'>面板重启后自动拉起</span>
+                  </div>
                 </div>
 
                 <div className='flex shrink-0 items-center gap-1'>
+                  {item.running
+                    ? (
+                      <Button
+                        size='sm'
+                        color='default'
+                        variant='flat'
+                        className='h-7 min-w-0 px-3 text-xs'
+                        isLoading={acting[item.name] === 'stop'}
+                        onPress={() => stopInstance(item)}
+                      >
+                        停止
+                      </Button>
+                    )
+                    : (
+                      <Button
+                        size='sm'
+                        color='success'
+                        variant='flat'
+                        className='h-7 min-w-0 px-3 text-xs'
+                        isLoading={isStarting || acting[item.name] === 'start'}
+                        isDisabled={isStarting}
+                        onPress={() => startInstance(item)}
+                      >
+                        启动
+                      </Button>
+                    )}
                   {!item.isLogin && (
                     <Button
                       size='sm'

@@ -2,7 +2,8 @@ import { Button } from '@heroui/button';
 import { Card, CardBody, CardHeader } from '@heroui/card';
 import { Input, Textarea } from '@heroui/input';
 import { Select, SelectItem } from '@heroui/select';
-import { useEffect, useState } from 'react';
+import clsx from 'clsx';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 
 import PageLoading from '@/components/page_loading';
@@ -31,19 +32,35 @@ interface RedPacketConfig {
 
 const API_BASE = '/Plugin/ext/hulibot-plugin-builtin';
 
+type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+
+const TEXT_SAVE_DELAY = 600;
+
 const RedPacketPage = () => {
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<RedPacketConfig | null>(null);
   const [loadError, setLoadError] = useState('');
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+
+  const configRef = useRef<RedPacketConfig | null>(null);
+  const pendingRef = useRef<RedPacketConfig | null>(null);
+  const savingRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadConfig = async () => {
     try {
       setLoading(true);
       setLoadError('');
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      pendingRef.current = null;
       const { data } = await serverRequest.get<{ code: number; data: RedPacketConfig; message?: string; }>(`${API_BASE}/config`);
       if (data.code !== 0) throw new Error(data.message || '获取配置失败');
+      configRef.current = data.data;
       setConfig(data.data);
+      setSaveState('idle');
     } catch (e) {
       // 未登录时插件上下文不存在，接口会返回 503。这是预期状态，不是错误，
       // 不用弹窗打扰用户，在页面内给出说明即可。
@@ -62,23 +79,68 @@ const RedPacketPage = () => {
     loadConfig();
   }, []);
 
-  const update = <K extends keyof RedPacketConfig>(key: K, value: RedPacketConfig[K]) => {
-    setConfig(prev => (prev ? { ...prev, [key]: value } : prev));
-  };
-
-  const save = async () => {
-    if (!config) return;
+  const flush = useCallback(async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     try {
-      setSaving(true);
-      const { data } = await serverRequest.post<{ code: number; message?: string; }>(`${API_BASE}/config`, config);
-      if (data.code !== 0) throw new Error(data.message || '保存失败');
-      toast.success('保存成功，立即生效');
-    } catch (e) {
-      toast.error('保存失败: ' + (e as Error).message);
+      while (pendingRef.current) {
+        const payload = pendingRef.current;
+        pendingRef.current = null;
+        setSaveState('saving');
+        try {
+          const { data } = await serverRequest.post<{ code: number; message?: string; }>(`${API_BASE}/config`, payload);
+          if (data.code !== 0) throw new Error(data.message || '保存失败');
+          setSaveState('saved');
+        } catch (e) {
+          setSaveState('error');
+          toast.error('保存失败: ' + (e as Error).message);
+        }
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+    }
+  }, []);
+
+  const schedule = (next: RedPacketConfig, debounce: boolean) => {
+    pendingRef.current = next;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (debounce) {
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        flush();
+      }, TEXT_SAVE_DELAY);
+    } else {
+      flush();
     }
   };
+
+  const update = <K extends keyof RedPacketConfig>(
+    key: K,
+    value: RedPacketConfig[K],
+    debounce = false
+  ) => {
+    if (!configRef.current) return;
+    const next = { ...configRef.current, [key]: value };
+    configRef.current = next;
+    setConfig(next);
+    schedule(next, debounce);
+  };
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (pendingRef.current) flush();
+  }, [flush]);
+
+  const saveHint = saveState === 'saving'
+    ? { text: '保存中…', color: 'text-primary' }
+    : saveState === 'saved'
+      ? { text: '已保存', color: 'text-success' }
+      : saveState === 'error'
+        ? { text: '保存失败，请修改后重试', color: 'text-danger' }
+        : { text: '自动保存', color: 'text-default-400' };
 
   if (loading) return <PageLoading loading />;
   if (!config) {
@@ -102,8 +164,11 @@ const RedPacketPage = () => {
 
       <Card className='w-full'>
         <CardHeader className='flex flex-col items-start gap-1'>
-          <h3 className='text-lg font-semibold text-default-700'>抢红包总览</h3>
-          <p className='text-sm text-default-500'>设置保存后立即生效，无需重启。</p>
+          <div className='flex w-full items-center justify-between gap-2'>
+            <h3 className='text-lg font-semibold text-default-700'>抢红包总览</h3>
+            <span className={clsx('text-xs shrink-0 transition-colors', saveHint.color)}>{saveHint.text}</span>
+          </div>
+          <p className='text-sm text-default-500'>修改后自动保存，立即生效，无需手动提交。</p>
         </CardHeader>
         <CardBody className='flex flex-col gap-3'>
           <SwitchCard
@@ -184,7 +249,7 @@ const RedPacketPage = () => {
             label='白名单群号'
             placeholder='例如：123456789, 987654321'
             value={config.whitelist}
-            onValueChange={(v) => update('whitelist', v)}
+            onValueChange={(v) => update('whitelist', v, true)}
             description='仅白名单模式生效'
             minRows={2}
           />
@@ -193,7 +258,7 @@ const RedPacketPage = () => {
             label='黑名单群号'
             placeholder='例如：123456789, 987654321'
             value={config.blacklist}
-            onValueChange={(v) => update('blacklist', v)}
+            onValueChange={(v) => update('blacklist', v, true)}
             description='仅黑名单模式生效'
             minRows={2}
           />
@@ -210,7 +275,7 @@ const RedPacketPage = () => {
             type='number'
             label='延迟抢（毫秒）'
             value={String(config.grabDelayMs ?? 0)}
-            onValueChange={(v) => update('grabDelayMs', Number(v) || 0)}
+            onValueChange={(v) => update('grabDelayMs', Number(v) || 0, true)}
             description='收到红包后等待指定时间再抢，0 为立即'
           />
 
@@ -224,7 +289,7 @@ const RedPacketPage = () => {
           <Input
             label='抢到回复内容'
             value={config.grabReplyText}
-            onValueChange={(v) => update('grabReplyText', v)}
+            onValueChange={(v) => update('grabReplyText', v, true)}
             description='可用 {amount} 表示金额（元）'
           />
         </CardBody>
@@ -249,7 +314,7 @@ const RedPacketPage = () => {
             label='通知 QQ 号'
             placeholder='例如：123456789, 987654321'
             value={String(config.notifyUins ?? '')}
-            onValueChange={(v) => update('notifyUins', v)}
+            onValueChange={(v) => update('notifyUins', v, true)}
             description='可填多个，用逗号或空格分隔'
             minRows={2}
           />
@@ -264,15 +329,6 @@ const RedPacketPage = () => {
           onPress={loadConfig}
         >
           重新加载
-        </Button>
-        <Button
-          color='primary'
-          radius='full'
-          className='font-medium shadow-md shadow-primary/20'
-          isLoading={saving}
-          onPress={save}
-        >
-          保存
         </Button>
       </div>
     </div>

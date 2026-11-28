@@ -38,6 +38,9 @@ RUN npm config set registry "$NPM_REGISTRY" \
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 
+# 与仓库 .npmrc 保持一致使用 hoisted 布局；registry 仍由 NPM_REGISTRY 构建参数控制
+RUN echo "node-linker=hoisted" > .npmrc
+
 RUN pnpm install --frozen-lockfile
 
 RUN pnpm build:webui \

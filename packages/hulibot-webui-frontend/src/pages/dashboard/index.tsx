@@ -66,7 +66,7 @@ const QQInfo: React.FC = () => {
       try {
         const data = await WebUIManager.getInstances();
         if (!alive) return;
-        const logged = (data.instances || [])
+        const logged = ((data && data.instances) || [])
           .filter((i) => i.isLogin)
           .map((i) => ({
             uin: i.loginUin || i.autoLoginAccount || '',

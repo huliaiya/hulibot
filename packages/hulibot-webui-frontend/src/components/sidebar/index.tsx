@@ -40,13 +40,14 @@ const SideBar: React.FC<SideBarProps> = (props) => {
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
-            className='fixed inset-y-0 left-64 right-0 bg-black/20 backdrop-blur-[1px] z-40 md:hidden'
+            className='fixed inset-0 bg-black/20 backdrop-blur-[1px] z-40 md:hidden'
             aria-hidden='true'
-            onClick={onClose}
+            onPointerDown={onClose}
+            style={{ pointerEvents: open ? 'auto' : 'none' }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0, transition: { duration: 0.15 } }}
-            transition={{ duration: 0.2, delay: 0.15 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
           />
         )}
       </AnimatePresence>
@@ -60,11 +61,9 @@ const SideBar: React.FC<SideBarProps> = (props) => {
         )}
         initial={{ width: 0 }}
         animate={{ width: open ? '16rem' : 0 }}
-        transition={{
-          type: open ? 'spring' : 'tween',
-          stiffness: 150,
-          damping: open ? 15 : 10,
-        }}
+        transition={open
+          ? { type: 'spring', stiffness: 150, damping: 15 }
+          : { type: 'tween', duration: 0.2, ease: 'easeInOut' }}
         style={{ overflow: 'hidden' }}
       >
         <motion.div className='w-64 flex flex-col items-stretch h-full transition-transform duration-300 ease-in-out z-30 relative float-right p-4'>

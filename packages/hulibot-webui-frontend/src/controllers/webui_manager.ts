@@ -180,6 +180,7 @@ export default class WebUIManager {
         isLogin: boolean;
         loginUin: string;
         nickname: string;
+        autoStart?: boolean;
       }>;
       currentPort: number;
     }>>('/Instances/GetInstances', {});
@@ -193,6 +194,8 @@ export default class WebUIManager {
       workdir: string;
       port: number;
       token: string;
+      autoStart?: boolean;
+      started?: boolean;
     }>>('/Instances/Create', { name, account }, { timeout: 60000 });
     return data.data;
   }
@@ -203,6 +206,35 @@ export default class WebUIManager {
       '/Instances/Remove',
       { name },
       { timeout: 30000 }
+    );
+    return data.data;
+  }
+
+  /** 启动已停止的实例 */
+  public static async startInstance (name: string) {
+    const { data } = await serverRequest.post<ServerResponse<{ running: boolean; port: number; pid?: number; }>>(
+      '/Instances/Start',
+      { name },
+      { timeout: 90000 }
+    );
+    return data.data;
+  }
+
+  /** 停止实例进程，保留目录与配置 */
+  public static async stopInstance (name: string) {
+    const { data } = await serverRequest.post<ServerResponse<{ stopped: boolean; }>>(
+      '/Instances/Stop',
+      { name },
+      { timeout: 60000 }
+    );
+    return data.data;
+  }
+
+  /** 设置实例是否随面板自动启动 */
+  public static async setInstanceAutoStart (name: string, autoStart: boolean) {
+    const { data } = await serverRequest.post<ServerResponse<{ autoStart: boolean; }>>(
+      '/Instances/SetAutoStart',
+      { name, autoStart }
     );
     return data.data;
   }

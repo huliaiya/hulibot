@@ -28,6 +28,7 @@
 #   QQ_ROOT           QQ 安装目录，默认 /opt/QQ
 #   QQ_URL            手动指定 LinuxQQ 安装包地址
 #   NPM_REGISTRY      npm 镜像，默认 https://registry.npmmirror.com
+#   PNPM_HOME         pnpm 安装目录，默认 /opt/pnpm
 #   GITHUB_PROXY      QQ 安装包的 GitHub 加速前缀
 #
 set -Eeuo pipefail
@@ -39,6 +40,7 @@ QQ_ROOT="${QQ_ROOT:-/opt/QQ}"
 SERVICE_NAME="hulibot"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 CLI_FILE="/usr/local/bin/hulibot"
+PNPM_HOME="${PNPM_HOME:-/opt/pnpm}"
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$SRC_DIR/packages/hulibot-shell/dist"
@@ -117,7 +119,7 @@ OS_NAME="$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")"
 # LinuxQQ 是 Electron 应用，内存太小的机器上 Chromium 渲染进程容易 OOM
 MEM_MB="$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0)"
 if [ "${MEM_MB:-0}" -lt 900 ]; then
-  reject "内存不足：可用 ${MEM_MB}MB，运行 LinuxQQ 建议至少 1GB。"
+  reject "内存不足：总内存 ${MEM_MB}MB，运行 LinuxQQ 建议至少 1GB。"
 fi
 
 SYSTEMD_AVAILABLE="no"
@@ -136,8 +138,12 @@ if [ "$ACTION" = "check" ]; then
   echo "  systemd : ${SYSTEMD_AVAILABLE}"
   echo "  磁盘    : $(df -h / 2>/dev/null | awk 'NR == 2 { print $4 " 可用（" $5 " 已用）" }')"
   [ -n "${QQ_ROOT:-}" ] && echo "  QQ 目录 : $QQ_ROOT"
-  if [ -x /opt/QQ/qq ] || [ -x "${QQ_ROOT:-/opt/QQ}/qq" ]; then
-    echo "  已装 QQ : $(jq -r '.version // "unknown"' /opt/QQ/resources/app/package.json 2>/dev/null || echo 已安装)"
+  if [ -x "$QQ_ROOT/qq" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      echo "  已装 QQ : $(jq -r '.version // "unknown"' "$QQ_ROOT/resources/app/package.json" 2>/dev/null || echo 已安装)"
+    else
+      echo "  已装 QQ : 已安装"
+    fi
   fi
   echo
   if [ "$SUPPORT_OK" = "1" ]; then
@@ -154,7 +160,7 @@ fi
 
 if [ "$SUPPORT_OK" != "1" ]; then
   printf '%s无法安装：%s\n' "[hulibot] " "${SUPPORT_REASONS[0]}" >&2
-  [ ${#SUPPORT_REASONS[@]} -gt 1 ] && printf '%s\n' "  ${SUPPORT_REASONS[@]:1}" >&2
+  [ ${#SUPPORT_REASONS[@]} -gt 1 ] && printf '  - %s\n' "${SUPPORT_REASONS[@]:1}" >&2
   exit 1
 fi
 
@@ -165,6 +171,10 @@ log "架构: $ARCH    包管理器: $PKG    版本: $VERSION"
 uninstall () {
   log "停止服务 ..."
   systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+  # 没有 systemd 时实例由 CLI 以进程组方式托管，先按 PID 停掉
+  if [ -x "$CLI_FILE" ]; then
+    "$CLI_FILE" stop >/dev/null 2>&1 || true
+  fi
   rm -f "$SERVICE_FILE" "$CLI_FILE" /etc/default/hulibot
   systemctl daemon-reload >/dev/null 2>&1 || true
 
@@ -197,10 +207,10 @@ install_deps () {
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils jq xauth xvfb procps tar \
-      fontconfig fonts-dejavu-core
+      libasound2 fontconfig fonts-dejavu-core
   else
     dnf install -y ca-certificates curl xz jq xorg-x11-server-Xvfb xorg-x11-xauth procps-ng tar \
-      fontconfig dejavu-sans-fonts
+      alsa-lib fontconfig dejavu-sans-fonts
   fi
 }
 
@@ -216,16 +226,22 @@ install_build_deps () {
 
 # ---------------- 下载 LinuxQQ ----------------
 download_qq () {
-  local ext="$1" urls=() api="" u ok=0
+  local ext="$1" urls=() api="" u ok=0 asset_arch
   if [ -n "${QQ_URL:-}" ]; then urls+=("$QQ_URL"); fi
 
   if [ "$ext" = "deb" ]; then
-    api="$(curl -fsSL --retry 2 --connect-timeout 15 \
-      https://api.github.com/repos/a1515333102/QQ-Releases/releases/latest \
-      | jq -r --arg a "$ARCH" \
-        '[.assets[].browser_download_url | select(endswith("_" + $a + "_01.deb"))] | first // empty' \
-      2>/dev/null || true)"
-    [ -n "$api" ] && urls+=("$api")
+    asset_arch="$ARCH"
+  else
+    asset_arch="$RPM_ARCH"
+  fi
+  api="$(curl -fsSL --retry 2 --connect-timeout 15 \
+    https://api.github.com/repos/a1515333102/QQ-Releases/releases/latest \
+    | jq -r --arg a "$asset_arch" --arg s "$ext" \
+      '[.assets[].browser_download_url | select(endswith("_" + $a + "_01." + $s))] | first // empty' \
+    2>/dev/null || true)"
+  [ -n "$api" ] && urls+=("$api")
+
+  if [ "$ext" = "deb" ]; then
     urls+=("https://qqdl.gtimg.cn/qqfile/QQNT/9.9.37/beta/816b3c79/linuxqq_3.2.35-54395_${ARCH}.deb")
   else
     urls+=("https://qqdl.gtimg.cn/qqfile/QQNT/9.9.37/beta/816b3c79/linuxqq_3.2.35-54395_${RPM_ARCH}.rpm")
@@ -272,7 +288,8 @@ ensure_node () {
     warn "Node.js 版本过低（需要 >= 20），将安装独立版本"
   fi
 
-  local ver="22.23.5" dir="/opt/node-v${ver}"
+  local ver="22.23.5"
+  local dir="/opt/node-v${ver}"
   if [ ! -x "$dir/bin/node" ]; then
     log "下载 Node.js v${ver} ..."
     curl -fL --retry 3 -o /tmp/node.tar.xz \
@@ -286,10 +303,25 @@ ensure_node () {
 }
 
 ensure_pnpm () {
-  if command -v pnpm >/dev/null 2>&1; then return 0; fi
-  log "安装 pnpm ..."
+  local ver major
+  ver="$(pnpm --version 2>/dev/null | head -n1 || true)"
+  major="${ver%%.*}"
+  case "$major" in
+    ''|*[!0-9]*) ;;
+    *) [ "$major" -ge 9 ] && return 0 ;;
+  esac
+
+  if [ -x "$PNPM_HOME/node_modules/.bin/pnpm" ] \
+     && "$PNPM_HOME/node_modules/.bin/pnpm" --version >/dev/null 2>&1; then
+    export PATH="$PNPM_HOME/node_modules/.bin:$PATH"
+    return 0
+  fi
+
+  log "安装 pnpm 9.15.9 到 $PNPM_HOME ..."
   npm config set registry "$NPM_REGISTRY"
-  npm install -g pnpm@9.15.9
+  npm install --prefix "$PNPM_HOME" --registry="$NPM_REGISTRY" pnpm@9.15.9
+  export PATH="$PNPM_HOME/node_modules/.bin:$PATH"
+  pnpm --version >/dev/null 2>&1 || die "pnpm 安装失败，请检查 npm 与网络"
 }
 
 # ---------------- 编译 ----------------
@@ -377,16 +409,40 @@ migrate_webui_port () {
   fi
 }
 
+# 固定 WebUI token，避免首次启动时随机生成导致每次重装后登录地址变化。
+# 已存在的自定义 token 不覆盖；HULIBOT_WEBUI_SECRET_KEY 优先。
+ensure_webui_token () {
+  local cfg="$INSTALL_DIR/config/webui.json"
+  local token="${HULIBOT_WEBUI_SECRET_KEY:-hulibot123}"
+  mkdir -p "$INSTALL_DIR/config"
+  if [ ! -f "$cfg" ]; then
+    printf '{\n  "token": "%s"\n}\n' "$token" > "$cfg"
+    log "已初始化 WebUI Token 为固定值"
+    return 0
+  fi
+  local cur
+  cur="$(jq -r '.token // empty' "$cfg" 2>/dev/null || true)"
+  if [ -n "${HULIBOT_WEBUI_SECRET_KEY:-}" ] || [ -z "$cur" ] || [ "$cur" = "hulibot" ]; then
+    if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
+      mv "$cfg.tmp" "$cfg"
+      log "已设置 WebUI Token 为固定值"
+    fi
+  fi
+}
+
 # ---------------- 命令行工具 ----------------
 # 把仓库里的管理 CLI 装到 PATH，同时记录实际路径供 CLI 读取
 install_cli () {
   [ -f "$CLI_SRC" ] || { warn "找不到 CLI 脚本: $CLI_SRC（跳过安装）"; return 0; }
   install -m 755 "$CLI_SRC" "$CLI_FILE"
   mkdir -p /etc/default
-  cat > /etc/default/hulibot <<EOF
-HULIBOT_DIR=$INSTALL_DIR
-QQ_ROOT=$QQ_ROOT
-EOF
+  {
+    echo "HULIBOT_DIR=$INSTALL_DIR"
+    echo "QQ_ROOT=$QQ_ROOT"
+    if [ -n "${HULIBOT_WEBUI_SECRET_KEY:-}" ]; then
+      echo "HULIBOT_WEBUI_SECRET_KEY=$HULIBOT_WEBUI_SECRET_KEY"
+    fi
+  } > /etc/default/hulibot
   log "已安装命令行工具: hulibot"
 }
 
@@ -404,6 +460,8 @@ Type=simple
 Environment=HULIBOT_WORKDIR=$INSTALL_DIR
 Environment=HOME=/root
 Environment=TZ=Asia/Shanghai
+EnvironmentFile=-/etc/default/hulibot
+WorkingDirectory=$QQ_ROOT
 ExecStart=/usr/bin/xvfb-run -a --server-args="-screen 0 1280x800x24" $QQ_ROOT/qq --no-sandbox --disable-gpu --disable-dev-shm-usage
 Restart=always
 RestartSec=5
@@ -437,16 +495,26 @@ install_deps
 
 if [ "$ACTION" = "update" ]; then
   install_build_deps
-  log "拉取最新代码 ..."
-  ( cd "$SRC_DIR" && git pull --ff-only ) || die "git pull 失败，请先处理本地修改"
-  DO_BUILD="force"
-  ACTION="install"
+  if [ -d "$SRC_DIR/.git" ]; then
+    log "拉取最新代码 ..."
+    ( cd "$SRC_DIR" && git pull --ff-only ) || die "git pull 失败，请先处理本地修改"
+  else
+    warn "当前目录不是 git 仓库，跳过 git pull，直接用现有源码重新编译"
+  fi
+  log "重新执行更新后的安装脚本 ..."
+  exec bash "$SRC_DIR/install.sh" --build
 fi
 
 need_build="no"
 case "$DO_BUILD" in
   force) need_build="yes" ;;
-  auto)  [ -f "$DIST_DIR/hulibot.mjs" ] || need_build="yes" ;;
+  auto)
+    if [ ! -f "$DIST_DIR/hulibot.mjs" ] \
+       || [ ! -f "$DIST_DIR/static/index.html" ] \
+       || [ ! -f "$SRC_DIR/packages/hulibot-plugin-builtin/dist/index.mjs" ]; then
+      need_build="yes"
+    fi
+    ;;
   never) [ -f "$DIST_DIR/hulibot.mjs" ] || die "--no-build 需要已有产物：$DIST_DIR/hulibot.mjs" ;;
 esac
 
@@ -459,8 +527,10 @@ install_runtime_deps
 install_qq
 
 systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
-deploy_payloadinstall_builtin_plugin
+deploy_payload
+install_builtin_plugin
 migrate_webui_port
+ensure_webui_token
 patch_qq_entry
 install_cli
 

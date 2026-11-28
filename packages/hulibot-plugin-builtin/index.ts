@@ -14,6 +14,7 @@ let grabFnRef = null;
 // 否则同一个红包会被多个监听重复处理。
 let msgListenerId = null;
 let msgServiceRef = null;
+let levelAccelRunning = false;
 
 // 配置热加载：多个实例共用同一个 config.json，但各自内存里是副本。
 // 在一个实例的 WebUI 改完设置，其他实例不重启就还是旧值，
@@ -34,6 +35,7 @@ function refreshConfigIfChanged (ctx) {
     const saved = JSON.parse(fs.readFileSync(cfgPathRef, 'utf-8'));
     if (saved && typeof saved === 'object') {
       Object.assign(currentConfig, saved);
+      syncDragonTagState();
       ctx.logger.info('[红包设置] 配置已热加载（其他实例修改了设置）');
     }
   } catch (e) {
@@ -1135,6 +1137,326 @@ async function claimBenefitCoupon (ctx, options = {}) {
   return { tried: Math.min(3, candidates.length), claimed: null, failed, total: items.length };
 }
 
+// ==================== QQ 大会员签到 ====================
+const BIG_VIP_BASE = 'https://h5.qzone.qq.com';
+const BIG_VIP_UA = 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36 V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI';
+const BIG_VIP_RULES = {
+  website: { subActId: '102920_9822d87a', taskId: 'task_login_in_qq_big_vip_website', name: '大会员官网签到' },
+  mentor: { subActId: '102921_9d92dbdd', taskId: 'task_qq_big_vip_relationship_sign_in', name: '师徒打卡' }
+};
+
+async function bigVipAuth (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  if (!uin) throw new Error('未登录');
+  let cookies = null;
+  let cookieDomain = '';
+  for (const domain of ['h5.qzone.qq.com', 'qzone.qq.com']) {
+    try {
+      const c = await ctx.core.apis.UserApi.getCookies(domain);
+      if (c && (c.p_skey || c.skey)) { cookies = c; cookieDomain = domain; break; }
+    } catch (e) {}
+  }
+  if (!cookies) throw new Error('未取到大会员票据（p_skey/skey）');
+  const pskey = String(cookies.p_skey || cookies.skey || '');
+  const parts = [];
+  for (const [k, v] of Object.entries(cookies)) {
+    if (v === undefined || v === null || v === '') continue;
+    parts.push(k + '=' + String(v));
+  }
+  parts.push('uin=' + uin, 'p_uin=' + uin);
+  return { uin, cookie: parts.join('; '), gtk: bknHash(pskey), domain: cookieDomain };
+}
+
+function bigVipParseJson (text, label) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(label + ' 响应非 JSON: ' + String(text || '').slice(0, 120));
+  }
+}
+
+async function bigVipGetTasks (ctx, scene = 'scene_1') {
+  const a = await bigVipAuth(ctx);
+  const url = BIG_VIP_BASE + '/v2/vip/dhy/trpc/taskcenter/GetTaskInfos/TaskCenter'
+    + '?appID=qq_big_vip&sceneID=' + encodeURIComponent(scene) + '&clientPlat=1&g_tk=' + a.gtk;
+  const res = await fetch(url, {
+    headers: {
+      Cookie: a.cookie,
+      Referer: 'https://h5.qzone.qq.com/bigVip/home?_wv=16778243&_wwv=1',
+      'User-Agent': BIG_VIP_UA,
+      Accept: 'application/json, text/plain, */*'
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new Error('GetTaskInfos 响应非 JSON(HTTP ' + res.status + ', ' + a.domain + '): ' + text.slice(0, 180));
+  }
+  const code = Number(json.code ?? json.Code);
+  if (Number.isFinite(code) && code !== 0) {
+    throw new Error('GetTaskInfos 失败 Code=' + code + ' ' + (json.message || json.Msg || ''));
+  }
+  return json;
+}
+
+async function bigVipExec (ctx, subActId, actReqData = {}) {
+  const a = await bigVipAuth(ctx);
+  const res = await fetch(BIG_VIP_BASE + '/v2/vip/tx/trpc/subact/ExecAct', {
+    method: 'POST',
+    headers: {
+      Cookie: a.cookie,
+      'Content-Type': 'application/json;charset=UTF-8',
+      Referer: 'https://h5.qzone.qq.com/bigVip/home?_wv=16778243&_wwv=1',
+      Origin: 'https://h5.qzone.qq.com',
+      'User-Agent': BIG_VIP_UA,
+      Accept: 'application/json, text/plain, */*'
+    },
+    body: JSON.stringify({
+      g_tk: a.gtk,
+      SubActId: subActId,
+      ActReqData: typeof actReqData === 'string' ? actReqData : JSON.stringify(actReqData || {}),
+      ExecInfo: {}
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const json = bigVipParseJson(await res.text(), 'ExecAct');
+  const code = Number(json.Code ?? json.code);
+  const data = json.Data || json.data || {};
+  return {
+    code: Number.isFinite(code) ? code : -1,
+    message: String(json.Msg || json.message || ''),
+    billNo: String(data.bill_no || (data.data && data.data.bill_no) || ''),
+    raw: json
+  };
+}
+
+function bigVipTaskList (json) {
+  const infos = (json && json.data && json.data.infos) || (json && json.Data && json.Data.infos) || [];
+  return infos.map((info, i) => {
+    let extra = {};
+    try {
+      extra = typeof info.data === 'string' ? JSON.parse(info.data || '{}') : (info.data || {});
+    } catch (e) {}
+    return {
+      taskId: String(info.taskID || info.taskId || extra.task_id || ('task_' + i)),
+      state: Number(info.state) || 0,
+      budget: extra.user_daily_budget || '',
+      title: String(info.taskName || info.title || extra.task_name || ''),
+      raw: info
+    };
+  });
+}
+
+async function bigVipRun (ctx) {
+  const before = await bigVipGetTasks(ctx, 'scene_1');
+  const tasks = bigVipTaskList(before);
+  const results = [];
+  for (const key of Object.keys(BIG_VIP_RULES)) {
+    const rule = BIG_VIP_RULES[key];
+    const task = tasks.find((t) => t.taskId === rule.taskId);
+    if (!task) {
+      results.push({ key, name: rule.name, status: 'skipped', message: '服务端未下发该任务' });
+      continue;
+    }
+    if (task.state === 2 || task.state === 1) {
+      results.push({ key, name: rule.name, status: 'already', message: task.state === 2 ? '今日已完成' : '已完成待领取' });
+      continue;
+    }
+    try {
+      const r = await bigVipExec(ctx, rule.subActId);
+      if (r.code === 0) {
+        results.push({ key, name: rule.name, status: 'success', message: r.billNo ? '签到成功' : '接口返回成功' });
+      } else if (r.code === -4020) {
+        results.push({ key, name: rule.name, status: 'already', code: r.code, message: '今日次数已用尽' });
+      } else {
+        results.push({ key, name: rule.name, status: 'failed', code: r.code, message: r.message || ('Code=' + r.code) });
+      }
+    } catch (e) {
+      results.push({ key, name: rule.name, status: 'failed', message: String((e && e.message) || e) });
+    }
+    await humanPause(1200, 2800);
+  }
+  let after = null;
+  try { after = bigVipTaskList(await bigVipGetTasks(ctx, 'scene_1')); } catch (e) {}
+  return { results, tasks: after || tasks };
+}
+
+const BLIND_BOX_API = 'https://ai.tu.qq.com/trpc.shadow_cv.ai_processor_cgi.AIProcessorCgi/Process';
+const BLIND_BOX_REFERER = 'https://h5.tu.qq.com/';
+
+async function blindBoxAuth (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  if (!uin) throw new Error('未登录');
+  let cookies: any = null;
+  let cookieDomain = '';
+  for (const domain of ['h5.tu.qq.com', 'tu.qq.com', 'qzone.qq.com', 'h5.qzone.qq.com']) {
+    try {
+      const c = await ctx.core.apis.UserApi.getCookies(domain);
+      if (c && (c.p_skey || c.skey)) { cookies = c; cookieDomain = domain; break; }
+    } catch (e) {}
+  }
+  if (!cookies) throw new Error('未取到盲盒签票据（p_skey/skey）');
+  const pskey = String(cookies.p_skey || '');
+  const skey = String(cookies.skey || '');
+  const sig = pskey || skey;
+  const authType = pskey ? '12' : '1';
+  const uid = uin.replace(/^[oO]/, '').replace(/^0+/, '');
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(cookies)) {
+    if (v === undefined || v === null || v === '') continue;
+    parts.push(k + '=' + String(v));
+  }
+  parts.push('uin=o' + uin, 'p_uin=o' + uin);
+  if (!/(^|;\s*)p_skey=/.test(parts.join('; ')) && pskey) parts.push('p_skey=' + pskey);
+  if (!/(^|;\s*)skey=/.test(parts.join('; ')) && skey) parts.push('skey=' + skey);
+  return { uin, uid, sig, authType, cookie: parts.join('; '), domain: cookieDomain };
+}
+
+async function blindBoxDraw (ctx) {
+  const a = await blindBoxAuth(ctx);
+  const nickname = String(currentConfig.blindBoxNickname || (ctx.core.selfInfo || {}).nick || 'QQ用户').slice(0, 20);
+  const theme = String(currentConfig.blindBoxTheme || '2025_new_year');
+  const channel = String(currentConfig.blindBoxChannel || 'qiandao');
+  const traceId = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+    ? globalThis.crypto.randomUUID()
+    : (Date.now().toString(16) + '-' + Math.random().toString(16).slice(2));
+  const extra = {
+    nickname,
+    theme,
+    platform: 'web',
+    data_report: { parent_trace_id: traceId, root_channel: channel, level: 0 }
+  };
+  const body = {
+    busiId: 'ai_painting_word_daily_check_entry',
+    images: [],
+    extra: JSON.stringify(extra)
+  };
+  const res = await fetch(BLIND_BOX_API, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'https://h5.tu.qq.com',
+      Referer: BLIND_BOX_REFERER,
+      Cookie: a.cookie,
+      'x-qzone-sig': a.sig,
+      'x-qzone-auth-type': a.authType,
+      'x-qzone-uid': a.uid,
+      'x-qzone-appid': '16',
+      'x-qzone-ptlogin-domain-id': '689',
+      'x-uin': a.uin,
+      'x-platform': 'qq',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36'
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000)
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new Error('盲盒签响应非 JSON(HTTP ' + res.status + ', ' + a.domain + '): ' + text.slice(0, 180));
+  }
+  const code = Number(json.code ?? json.Code);
+  if (code !== 0) throw new Error('盲盒签失败 Code=' + code + ' ' + (json.msg || json.message || ''));
+  let extraOut = json.extra;
+  if (typeof extraOut === 'string') {
+    try { extraOut = JSON.parse(extraOut); } catch (e) {}
+  }
+  return {
+    images: (extraOut && extraOut.img_urls) || json.images || [],
+    nickname,
+    theme,
+    traceId,
+    domain: a.domain,
+    authType: a.authType,
+    raw: json
+  };
+}
+
+async function blindBoxPublish (ctx) {
+  const draw = await blindBoxDraw(ctx);
+  const shareImage = String((draw.images && draw.images[1]) || '');
+  if (!shareImage) throw new Error('盲盒签没有返回分享图');
+  const text = String(currentConfig.blindBoxShareText || '我抽到了今日专属盲盒签，快来试试～ #抽取今日专属盲盒签#');
+  const post = await qzonePublishContent(ctx, text, [shareImage]);
+  queuePostDelete(ctx, post.tid);
+  return { draw, post, deleteAfterHours: 24 };
+}
+
+async function runLevelAcceleration (ctx) {
+  const out = { sign: null, browse: null, claim: null, benefit: null };
+  try {
+    out.sign = await qqSignTick(ctx, { force: true });
+  } catch (e) {
+    out.signError = String((e && e.message) || e);
+  }
+  await humanPause(2000, 6000);
+  try {
+    out.browse = await browseFriendFeeds(ctx, 10);
+  } catch (e) {
+    out.browseError = String((e && e.message) || e);
+  }
+  await humanPause(2500, 7000);
+  try {
+    out.claim = await claimLevelRewards(ctx);
+  } catch (e) {
+    out.claimError = String((e && e.message) || e);
+  }
+  await humanPause(2500, 7000);
+  try {
+    out.benefit = await claimBenefitCoupon(ctx);
+  } catch (e) {
+    out.benefitError = String((e && e.message) || e);
+  }
+  writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
+  return out;
+}
+
+function formatLevelReport (out) {
+  const lines = ['#等级加速 执行完成'];
+  if (out.sign) {
+    const parts = [];
+    if (out.sign.signed && out.sign.signed.length) parts.push('成功 ' + out.sign.signed.join('、'));
+    if (out.sign.already && out.sign.already.length) parts.push('已打过 ' + out.sign.already.join('、'));
+    if (out.sign.pending && out.sign.pending.length) parts.push('未到时间 ' + out.sign.pending.join('、'));
+    if (out.sign.failed && out.sign.failed.length) parts.push('失败 ' + out.sign.failed.join('、'));
+    lines.push('打卡：' + (parts.length ? parts.join('；') : '无'));
+  } else {
+    lines.push('打卡：失败' + (out.signError ? ' - ' + out.signError : ''));
+  }
+
+  if (out.browse) {
+    lines.push('浏览：已浏览 ' + (out.browse.count || 0) + ' 条好友说说');
+  } else {
+    lines.push('浏览：失败' + (out.browseError ? ' - ' + out.browseError : ''));
+  }
+
+  if (out.claim) {
+    const parts = [];
+    if (out.claim.claimed && out.claim.claimed.length) parts.push('成功 ' + out.claim.claimed.join('、'));
+    if (out.claim.failed && out.claim.failed.length) parts.push('失败 ' + out.claim.failed.join('、'));
+    if (!parts.length && out.claim.pending) parts.push('有 ' + out.claim.pending + ' 个任务待领取');
+    lines.push('加速领取：' + (parts.length ? parts.join('；') : '无'));
+  } else {
+    lines.push('加速领取：失败' + (out.claimError ? ' - ' + out.claimError : ''));
+  }
+
+  if (out.benefit) {
+    const parts = [];
+    if (out.benefit.claimed && out.benefit.claimed.name) parts.push('成功 ' + out.benefit.claimed.name);
+    if (out.benefit.failed && out.benefit.failed.length) parts.push('失败 ' + out.benefit.failed.join('、'));
+    if (!parts.length) parts.push('无');
+    lines.push('福利券：' + parts.join('；'));
+  } else {
+    lines.push('福利券：失败' + (out.benefitError ? ' - ' + out.benefitError : ''));
+  }
+  return lines.join('\n');
+}
+
 function startQqSignLoop (ctx) {
   setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
@@ -1200,6 +1522,16 @@ function savePostPending (ctx, list) {
   try {
     fs.writeFileSync(p, JSON.stringify(list));
   } catch (e) {}
+}
+
+function queuePostDelete (ctx, tid, delayMs = 24 * 60 * 60 * 1000) {
+  const id = String(tid || '');
+  if (!id) return;
+  const list = loadPostPending(ctx);
+  if (list.some((item) => item && item.tid === id)) return;
+  list.push({ tid: id, deleteAt: Date.now() + delayMs });
+  savePostPending(ctx, list);
+  ctx.logger.info('[说说] 已加入自动删除队列 tid=' + id + ' 延迟=' + Math.round(delayMs / 3600000) + '小时');
 }
 
 async function qzoneDeleteMood (ctx, tid) {
@@ -1268,17 +1600,7 @@ async function qzoneDeleteMood (ctx, tid) {
   throw lastErr || new Error('删除失败');
 }
 
-async function qzonePublishOnce (ctx) {
-  // 说说内容支持一行一条，每次随机取一条
-  const lines = String(currentConfig.qzonePostText || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const text = lines.length ? lines[Math.floor(Math.random() * lines.length)] : '';
-  const imageUrls = String(currentConfig.qzonePostImages || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+async function qzonePublishContent (ctx, text, imageUrls) {
   if (!text && !imageUrls.length) throw new Error('说说内容和图片都为空，先在配置里填写');
   const auth = await qzoneAuth(ctx);
 
@@ -1340,12 +1662,23 @@ async function qzonePublishOnce (ctx) {
   ctx.logger.info('[说说] 已发布 tid=' + (tid || '?') + (richval ? ' 带图' : '') + ' 内容=' + text.slice(0, 40));
 
   if (currentConfig.qzonePostDeleteAfter === true && tid) {
-    const list = loadPostPending(ctx);
-    list.push({ tid, deleteAt: Date.now() + 24 * 3600 * 1000 });
-    savePostPending(ctx, list);
-    ctx.logger.info('[说说] 已加入 24 小时后删除队列');
+    queuePostDelete(ctx, tid);
   }
   return { ...data, tid };
+}
+
+async function qzonePublishOnce (ctx) {
+  // 说说内容支持一行一条，每次随机取一条
+  const lines = String(currentConfig.qzonePostText || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const text = lines.length ? lines[Math.floor(Math.random() * lines.length)] : '';
+  const imageUrls = String(currentConfig.qzonePostImages || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return qzonePublishContent(ctx, text, imageUrls);
 }
 
 function startPostCleanupLoop (ctx) {
@@ -1553,6 +1886,7 @@ function notifyGrabSuccess (ctx, msg, wallet, amountFen, elapsedMs) {
   })();
 }
 function installRedPacketProbe(ctx) {
+  if (msgListenerId !== null) return true;
   const seen = new Set();
   const dumpPath = path.join(ctx.dataPath, 'redpacket-probe.log');
   try {
@@ -1637,7 +1971,7 @@ function installRedPacketProbe(ctx) {
     : null;
   if (!msgService) {
     ctx.logger.error('[红包探针] 拿不到 msgService');
-    return;
+    return false;
   }
 
   const listener = {
@@ -1820,6 +2154,7 @@ function installRedPacketProbe(ctx) {
     ctx.logger.info('[红包探针] 已挂载监听 id=' + id);
   } catch (e) {
     ctx.logger.error('[红包探针] 挂载失败', e);
+    return false;
   }
 
   // 预热统计文件：首次会从历史日志回填，之后直接读文件
@@ -1851,6 +2186,7 @@ function installRedPacketProbe(ctx) {
       ctx.logger.info('[红包探针] 已从日志恢复最近红包 billNo=' + (lastWallet && lastWallet.billNo) + ' grabState=' + (lastWallet && lastWallet.grabState));
     }
   } catch (e) {}
+  return true;
 }
 
 var EventType = /* @__PURE__ */ ((EventType2) => {
@@ -1899,6 +2235,15 @@ let currentConfig = {
   qqSignPanelScheduled: false,
   friendAutoAcceptEnabled: false,
   levelCmdEnabled: false,
+  levelAccelCmdOwner: "",
+  // 名片赞
+  likeBackAutoEnabled: false,
+  likeBackMatchReceived: true,
+  likeBackMaxPerUser: 20,
+  likeBackDailyEnabled: false,
+  likeBackDailyTime: "00:00",
+  likeBackDailyTargets: "",
+  likeBackDailyCount: 1,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
   qzonePostMode: "interval",
@@ -1907,7 +2252,13 @@ let currentConfig = {
   qzonePostText: "",
   qzonePostRight: "1",
   qzonePostDeleteAfter: false,
-  qzonePostImages: ""
+  qzonePostImages: "",
+  blindBoxNickname: "",
+  blindBoxTheme: "2025_new_year",
+  blindBoxChannel: "qiandao",
+  blindBoxShareText: "我抽到了今日专属盲盒签，快来试试～ #抽取今日专属盲盒签#",
+  // 假接龙标签：开启后本框架发出的所有消息都带群接龙 TAG
+  dragonTagEnabled: false
 };
 let plugin_config_ui = [];
 
@@ -1918,6 +2269,19 @@ const ACCOUNT_KEYS = [
   'qqSignPanelScheduled',
   'friendAutoAcceptEnabled',
   'levelCmdEnabled',
+  'levelAccelCmdOwner',
+  'likeBackAutoEnabled',
+  'likeBackMatchReceived',
+  'likeBackMaxPerUser',
+  'likeBackDailyEnabled',
+  'likeBackDailyTime',
+  'likeBackDailyTargets',
+  'likeBackDailyCount',
+  'blindBoxNickname',
+  'blindBoxTheme',
+  'blindBoxChannel',
+  'blindBoxShareText',
+  'dragonTagEnabled',
   'qzoneLikeEnabled',
   'qzoneLikeIntervalMin',
   'qzoneCommentEnabled',
@@ -1969,18 +2333,77 @@ function syncAccountSwitches (ctx) {
   accountUin = uin;
   logger?.info('[配置] 已加载账号 ' + uin + ' 的开关');
 }
+// 假接龙标签：拦截框架的统一发送事件，给消息属性追加 type=21 的群接龙属性
+const DRAGON_TAG_LADDER_ID = 1919810;
+
+function buildDragonAttrMap (existing) {
+  const map = existing instanceof Map ? new Map(existing) : new Map();
+  if (!map.has(21)) {
+    map.set(21, { attrType: 21, groupDragonLadder: { dragonLadderId: DRAGON_TAG_LADDER_ID } });
+  }
+  return map;
+}
+
+// 插件热重载会生成新的模块实例，钩子闭包里不能直接引用 currentConfig，
+// 否则开关状态会停留在旧实例。用全局状态做唯一真相。
+function dragonTagState () {
+  const g = globalThis;
+  if (!g.__hulibotDragonTagState) g.__hulibotDragonTagState = { enabled: false };
+  return g.__hulibotDragonTagState;
+}
+
+function syncDragonTagState () {
+  dragonTagState().enabled = currentConfig.dragonTagEnabled === true;
+}
+
+function installDragonTagHook (ctx) {
+  syncDragonTagState();
+  const ew = ctx && ctx.core && ctx.core.eventWrapper;
+  if (!ew || typeof ew.callNormalEventV2 !== 'function' || ew.__hulibotDragonTagHooked) return;
+  const orig = ew.callNormalEventV2;
+  ew.callNormalEventV2 = async function (eventName, cbEventName, args, ...rest) {
+    if (eventName === 'NodeIKernelMsgService/sendMsg' && Array.isArray(args)) {
+      try {
+        refreshConfigIfChanged(ctx);
+      } catch (e) {}
+      if (dragonTagState().enabled === true) {
+        const nextArgs = args.slice();
+        nextArgs[3] = buildDragonAttrMap(nextArgs[3]);
+        return orig.call(this, eventName, cbEventName, nextArgs, ...rest);
+      }
+    }
+    return orig.call(this, eventName, cbEventName, args, ...rest);
+  };
+  ew.__hulibotDragonTagHooked = true;
+  logger?.info('[假接龙] 已挂载发送钩子');
+}
+
 const plugin_init = async (ctx) => {
   logger = ctx.logger;
   logger.info("hulibot 内置插件已初始化");
   syncAccountSwitches(ctx);
+  installDragonTagHook(ctx);
   const switcher = setInterval(() => {
     try { syncAccountSwitches(ctx); } catch (e) {}
   }, 30000);
   if (switcher.unref) switcher.unref();
-  installRedPacketProbe(ctx);
-  setTimeout(() => {
+  // 插件可能在扫码登录前就初始化，拿不到 msgService；登录后再挂探针并激活群会话
+  let sessionReady = false;
+  let sessionTimer = null;
+  const onSessionReady = () => {
+    if (sessionReady) return;
+    const ms = ctx.core?.context?.session?.getMsgService?.();
+    if (!ms) return;
+    if (!installRedPacketProbe(ctx)) return;
+    sessionReady = true;
+    if (sessionTimer) clearInterval(sessionTimer);
     activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
-  }, 6000);
+  };
+  onSessionReady();
+  if (!sessionReady) {
+    sessionTimer = setInterval(onSessionReady, 5000);
+    if (sessionTimer.unref) sessionTimer.unref();
+  }
   plugin_config_ui = ctx.HulibotConfig.combine(
     ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本和运行时长。</p></div>'),
     ctx.HulibotConfig.text("command", "触发指令", "#hu", "发送该指令获取 hulibot 运行状态"),
@@ -2025,6 +2448,15 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.boolean("qqSignPanelScheduled", "由面板调度", false, "开启后插件内部定时器不再触发，改由 1314 面板到点调用（面板常驻，实例重启后也能补跑）"),
     ctx.HulibotConfig.boolean("friendAutoAcceptEnabled", "自动通过好友申请", false, "开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务"),
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
+    ctx.HulibotConfig.text("levelAccelCmdOwner", "等级加速指令主人", "", "只有该 QQ 号发送 #等级加速 才会执行并回复结果；留空禁用该指令"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>名片赞</h3><p>别人给你点赞后自动回赞，也可以每天定时给指定好友点赞。</p>'),
+    ctx.HulibotConfig.boolean("likeBackAutoEnabled", "启用自动回赞", false, "开启后每分钟检查新收到的名片赞，并自动回赞"),
+    ctx.HulibotConfig.boolean("likeBackMatchReceived", "按对方点赞数等量回赞", true, "开启后别人点几个就回几个，上限由下方数量决定；关闭后固定回赞下方数量"),
+    ctx.HulibotConfig.number("likeBackMaxPerUser", "单个好友回赞上限", 20, "1-20，按等量回赞时超过该值只回该值"),
+    ctx.HulibotConfig.boolean("likeBackDailyEnabled", "启用每天定时点赞", false, "每天到设定时间给下方 QQ 号点赞"),
+    ctx.HulibotConfig.text("likeBackDailyTime", "每天点赞时间", "00:00", "24 小时制 HH:mm"),
+    ctx.HulibotConfig.text("likeBackDailyTargets", "定时点赞 QQ 号", "", "多个 QQ 号用逗号、空格或换行分隔"),
+    ctx.HulibotConfig.number("likeBackDailyCount", "每个号点赞次数", 1, "1-20"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
     ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
     ctx.HulibotConfig.select("qzonePostMode", "发布模式", [
@@ -2060,6 +2492,8 @@ const plugin_init = async (ctx) => {
   } catch (e) {
     logger?.warn("Failed to load config", e);
   }
+  // 名片赞不依赖红包探针，单独启动定时器，避免探针挂载失败时一起失效
+  startLikeBackLoop(ctx);
   ctx.router.static("/static", "webui");
   ctx.router.staticOnMem("/dynamic", [
     {
@@ -2109,6 +2543,7 @@ Path: ${ctx.pluginPath}`
     try {
       const newConfig = req.body;
       Object.assign(currentConfig, newConfig);
+      syncDragonTagState();
       const configDir = path.dirname(ctx.configPath);
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
@@ -2154,30 +2589,52 @@ Path: ${ctx.pluginPath}`
     });
   });
 
+  ctx.router.getNoAuth("/bigvip/tasks", async (_req, res) => {
+    try {
+      const data = await bigVipGetTasks(ctx, 'scene_1');
+      res.json({ code: 0, data: { tasks: bigVipTaskList(data) } });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/blindbox/draw", async (_req, res) => {
+    try {
+      res.json({ code: 0, data: await blindBoxDraw(ctx) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/blindbox/publish", async (_req, res) => {
+    try {
+      res.json({ code: 0, data: await blindBoxPublish(ctx) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/bigvip/run", async (_req, res) => {
+    try {
+      res.json({ code: 0, data: await bigVipRun(ctx) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/qqsign/cards", async (_req, res) => {
+    try {
+      const s = await qqSignSession(ctx);
+      const page = await qqSignPost(s, 'SignInMainPage', { uin: s.uin });
+      res.json({ code: 0, data: { cards: qqSignCards(page) } });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
     try {
-      const out = { sign: null, browse: null, claim: null, benefit: null };
-      out.sign = await qqSignTick(ctx, { force: true });
-      await humanPause(2000, 6000);
-      try {
-        out.browse = await browseFriendFeeds(ctx, 10);
-      } catch (e) {
-        out.browseError = String((e && e.message) || e);
-      }
-      await humanPause(2500, 7000);
-      try {
-        out.claim = await claimLevelRewards(ctx);
-      } catch (e) {
-        out.claimError = String((e && e.message) || e);
-      }
-      await humanPause(2500, 7000);
-      try {
-        out.benefit = await claimBenefitCoupon(ctx);
-      } catch (e) {
-        out.benefitError = String((e && e.message) || e);
-      }
-      writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
-      res.json({ code: 0, data: out });
+      res.json({ code: 0, data: await runLevelAcceleration(ctx) });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
@@ -2355,10 +2812,31 @@ Path: ${ctx.pluginPath}`
     }
   });
 
+  ctx.router.getNoAuth("/like/today", async (_req, res) => {
+    try {
+      const voters = await todayVoters(ctx, { resolve: true });
+      voters.sort((a, b) => (b.latestTime || 0) - (a.latestTime || 0));
+      res.json({ code: 0, data: { total: voters.length, voters } });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
   ctx.router.getNoAuth("/like/back", async (req, res) => {
     try {
-      const limit = Math.min(20, Math.max(1, Number(req.query.count) || 10));
-      res.json({ code: 0, data: await likeBack(ctx, limit) });
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit || req.query.count) || 20));
+      const perUser = Math.min(20, Math.max(1, Number(req.query.perUser) || Number(currentConfig.likeBackMaxPerUser) || 1));
+      const matchReceived = String(req.query.matchReceived ?? (currentConfig.likeBackMatchReceived !== false ? '1' : '0')) !== '0';
+      res.json({ code: 0, data: await likeBack(ctx, limit, { perUser, matchReceived }) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/like/daily/run", async (_req, res) => {
+    try {
+      const data = await likeBackDailyTick(ctx, { force: true });
+      res.json({ code: 0, data });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
@@ -2945,23 +3423,21 @@ function apiFn (ctx, name) {
   return null;
 }
 
-function walkUids (node, out) {
-  if (!node) return;
-  if (Array.isArray(node)) {
-    for (const x of node) walkUids(x, out);
-    return;
+async function likeByUid (ctx, uid, count = 1) {
+  const like = apiFn(ctx, 'like');
+  if (!like) throw new Error('当前客户端不支持点赞');
+  const n = Math.min(20, Math.max(1, Number(count) || 1));
+  const r = await like(String(uid), n);
+  const code = Number(r && r.result);
+  if (Number.isFinite(code) && code !== 0) {
+    const err = new Error((r && r.errMsg) || ('点赞失败，错误码 ' + code));
+    err.code = code;
+    throw err;
   }
-  if (typeof node !== 'object') return;
-  if (typeof node.uid === 'string' && node.uid.startsWith('u_')) out.push({ uid: node.uid, uin: String(node.uin || '') });
-  for (const k of Object.keys(node)) {
-    if (k === 'uid') continue;
-    walkUids(node[k], out);
-  }
+  return { uid: String(uid), count: n, result: r };
 }
 
 async function likeByUin (ctx, uin, count = 1) {
-  const like = apiFn(ctx, 'like');
-  if (!like) throw new Error('当前客户端不支持点赞');
   const self = ctx.core.selfInfo || {};
   let uid = '';
   if (String(uin) === String(self.uin) && self.uid) {
@@ -2972,9 +3448,9 @@ async function likeByUin (ctx, uin, count = 1) {
     uid = String(await toUid(String(uin)) || '');
   }
   if (!uid) throw new Error('拿不到 ' + uin + ' 的 uid');
-  const r = await like(uid, Math.min(20, Math.max(1, count)));
-  ctx.logger.info('[点赞] ' + uin + ' x' + count);
-  return { uin: String(uin), uid, result: r };
+  const out = await likeByUid(ctx, uid, count);
+  ctx.logger.info('[点赞] ' + uin + ' x' + out.count);
+  return { uin: String(uin), ...out };
 }
 
 async function profileLikeRaw (ctx) {
@@ -2985,28 +3461,215 @@ async function profileLikeRaw (ctx) {
   return get(String(self.uid), 0, 50, 2);
 }
 
-async function likeBack (ctx, limit = 10) {
+function collectLikeVoters (raw, self = {}) {
+  const map = new Map();
+  const infos = (raw && raw.info && raw.info.userLikeInfos) || [];
+  for (const info of infos) {
+    const list = (info && info.favoriteInfo && info.favoriteInfo.userInfos) || [];
+    for (const u of list) {
+      if (!u || !u.uid || u.uid === self.uid) continue;
+      const today = Math.max(0, Number(u.bTodayVotedCnt) || 0);
+      const latest = Number(u.latestTime) || 0;
+      const prev = map.get(u.uid);
+      if (!prev) {
+        map.set(u.uid, {
+          uid: String(u.uid),
+          uin: String(u.uin || ''),
+          nick: String(u.nick || ''),
+          todayCount: today,
+          totalCount: Number(u.count) || 0,
+          latestTime: latest
+        });
+      } else {
+        prev.todayCount += today;
+        prev.totalCount += Number(u.count) || 0;
+        if (latest > prev.latestTime) prev.latestTime = latest;
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+function isTodaySec (sec) {
+  if (!sec) return false;
+  return dayKey(new Date(Number(sec) * 1000)) === dayKey();
+}
+
+async function resolveVoterUin (ctx, voter) {
+  if (voter.uin) return voter.uin;
+  const toUin = apiFn(ctx, 'getUinByUidV2');
+  if (!toUin) return '';
+  try {
+    const uin = String(await toUin(voter.uid) || '');
+    if (uin && uin !== '0') voter.uin = uin;
+  } catch (e) {}
+  return voter.uin;
+}
+
+async function todayVoters (ctx, options = {}) {
   const raw = await profileLikeRaw(ctx);
-  const voters = [];
-  walkUids(raw, voters);
+  const all = collectLikeVoters(raw, ctx.core.selfInfo || {});
+  const list = all.filter((v) => v.todayCount > 0 || isTodaySec(v.latestTime));
+  if (options.resolve) {
+    for (const v of list) await resolveVoterUin(ctx, v);
+  }
+  return list;
+}
+
+function likeBackCountFor (voter, perUser, matchReceived) {
+  const cap = Math.min(20, Math.max(1, Number(perUser) || 1));
+  if (matchReceived === false) return cap;
+  return Math.min(cap, Math.max(1, Number(voter.todayCount) || 1));
+}
+
+async function likeBack (ctx, limit = 20, options = {}) {
+  const voters = await todayVoters(ctx, { resolve: true });
   const self = ctx.core.selfInfo || {};
-  const seen = new Set();
   const done = [];
+  const failed = [];
   for (const v of voters) {
+    if (done.length + failed.length >= limit) break;
     if (!v.uid || v.uid === self.uid) continue;
-    if (seen.has(v.uid)) continue;
-    seen.add(v.uid);
-    if (done.length >= limit) break;
+    const count = likeBackCountFor(v, options.perUser, options.matchReceived);
     try {
-      const like = apiFn(ctx, 'like');
-      await like(v.uid, 1);
-      done.push(v.uin || v.uid);
+      await likeByUid(ctx, v.uid, count);
+      done.push({ uid: v.uid, uin: v.uin || '', count, todayCount: v.todayCount, latestTime: v.latestTime });
     } catch (e) {
+      failed.push({ uid: v.uid, uin: v.uin || '', error: String((e && e.message) || e) });
       ctx.logger.warn('[回赞] 失败 ' + (v.uin || v.uid) + ': ' + ((e && e.message) || e));
     }
     await humanPause(800, 2200);
   }
-  return { total: voters.length, liked: done };
+  // 手动回赞后同步自动回赞的已见记录，避免定时器把同一批赞再回一次
+  try {
+    const uin = String(self.uin || '');
+    const seenName = 'likeback-seen-' + uin + '.json';
+    const seenPath = path.join(ctx.dataPath, seenName);
+    if (uin && done.length && fs.existsSync(seenPath)) {
+      const seen = readRunMark(ctx, seenName);
+      for (const d of done) seen[d.uid] = Number(d.latestTime) || Math.floor(Date.now() / 1000);
+      writeRunMark(ctx, seenName, seen);
+    }
+  } catch (e) {}
+  ctx.logger.info('[回赞] 完成 ' + done.length + ' 人，失败 ' + failed.length + ' 人');
+  return { total: voters.length, liked: done.map((x) => x.uin || x.uid), detail: done, failed };
+}
+
+function likeBackTargets () {
+  return String(currentConfig.likeBackDailyTargets || '')
+    .split(/[\s,，;；]+/)
+    .map((s) => s.replace(/\D/g, ''))
+    .filter((s) => s.length >= 5);
+}
+
+function likeBackScheduledAt () {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(currentConfig.likeBackDailyTime || '00:00').trim());
+  const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 0;
+  const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+  const at = new Date();
+  at.setHours(hour, minute, 0, 0);
+  const seed = at.getFullYear() * 372 + (at.getMonth() + 1) * 31 + at.getDate();
+  const offsetMin = ((seed * 2654435761) >>> 0) % 11;
+  return at.getTime() + offsetMin * 60000;
+}
+
+let likeBackAutoBusy = false;
+let likeBackDailyBusy = false;
+
+async function likeBackAutoTick (ctx) {
+  if (likeBackAutoBusy || currentConfig.likeBackAutoEnabled !== true) return null;
+  likeBackAutoBusy = true;
+  try {
+    const uin = String((ctx.core.selfInfo || {}).uin || '');
+    if (!uin) return null;
+    const seenName = 'likeback-seen-' + uin + '.json';
+    const seenPath = path.join(ctx.dataPath, seenName);
+    const seen = readRunMark(ctx, seenName);
+    const voters = await todayVoters(ctx);
+    const self = ctx.core.selfInfo || {};
+    const pending = voters.filter((v) => v.uid !== self.uid && (Number(v.latestTime) || 0) > (Number(seen[v.uid]) || 0));
+    if (!fs.existsSync(seenPath)) {
+      // 首次开启先把当前点赞人记为已见，只回赞之后新收到的赞
+      for (const v of voters) seen[v.uid] = Number(v.latestTime) || Math.floor(Date.now() / 1000);
+      writeRunMark(ctx, seenName, seen);
+      ctx.logger.info('[名片赞] 已初始化，今日已有 ' + voters.length + ' 人点赞，后续新点赞自动回赞');
+      return { initialized: true, total: voters.length };
+    }
+    let liked = 0;
+    for (const v of pending.slice(0, 20)) {
+      const count = likeBackCountFor(v, currentConfig.likeBackMaxPerUser, currentConfig.likeBackMatchReceived !== false);
+      try {
+        await likeByUid(ctx, v.uid, count);
+        seen[v.uid] = Number(v.latestTime) || Math.floor(Date.now() / 1000);
+        liked++;
+      } catch (e) {
+        // 今日额度已满时不再每分钟重试，等明天自然恢复
+        if (Number(e && e.code) === 20003) {
+          seen[v.uid] = Number(v.latestTime) || Math.floor(Date.now() / 1000);
+        }
+        ctx.logger.warn('[名片赞] 自动回赞失败 ' + (v.uin || v.uid) + ': ' + ((e && e.message) || e));
+      }
+      await humanPause(700, 1800);
+    }
+    const cutoff = Math.floor((Date.now() - 7 * 24 * 3600 * 1000) / 1000);
+    for (const k of Object.keys(seen)) {
+      if (Number(seen[k]) < cutoff) delete seen[k];
+    }
+    writeRunMark(ctx, seenName, seen);
+    if (liked) ctx.logger.info('[名片赞] 自动回赞 ' + liked + ' 人');
+    return { liked, pending: pending.length };
+  } catch (e) {
+    ctx.logger.warn('[名片赞] 自动回赞检查失败: ' + ((e && e.message) || e));
+    return null;
+  } finally {
+    likeBackAutoBusy = false;
+  }
+}
+
+async function likeBackDailyTick (ctx, options = {}) {
+  if (likeBackDailyBusy) return null;
+  if (currentConfig.likeBackDailyEnabled !== true && !options.force) return null;
+  const targets = likeBackTargets();
+  if (!targets.length) return null;
+  likeBackDailyBusy = true;
+  try {
+    const count = Math.min(20, Math.max(1, Number(currentConfig.likeBackDailyCount) || 1));
+    const out = { targets: targets.length, liked: [], failed: [] };
+    for (const target of targets) {
+      try {
+        await likeByUin(ctx, target, count);
+        out.liked.push(target);
+      } catch (e) {
+        out.failed.push(target + ':' + ((e && e.message) || e));
+        ctx.logger.warn('[名片赞] 定时点赞 ' + target + ' 失败: ' + ((e && e.message) || e));
+      }
+      await humanPause(1200, 3000);
+    }
+    ctx.logger.info('[名片赞] 定时点赞完成 ' + out.liked.length + '/' + targets.length);
+    return out;
+  } catch (e) {
+    ctx.logger.warn('[名片赞] 定时点赞失败: ' + ((e && e.message) || e));
+    return null;
+  } finally {
+    likeBackDailyBusy = false;
+  }
+}
+
+function startLikeBackLoop (ctx) {
+  const autoTimer = setInterval(() => {
+    likeBackAutoTick(ctx).catch(() => {});
+  }, 60000);
+  if (autoTimer.unref) autoTimer.unref();
+  const dailyTimer = setInterval(() => {
+    if (currentConfig.likeBackDailyEnabled !== true) return;
+    if (Date.now() < likeBackScheduledAt()) return;
+    const today = dayKey();
+    if (String(readRunMark(ctx, 'likeback-daily-last.json').date || '') === today) return;
+    likeBackDailyTick(ctx).then((r) => {
+      if (r) writeRunMark(ctx, 'likeback-daily-last.json', { date: today });
+    }).catch(() => {});
+  }, 30000);
+  if (dailyTimer.unref) dailyTimer.unref();
 }
 
 const plugin_onmessage = async (_ctx, event) => {
@@ -3023,6 +3686,40 @@ const plugin_onmessage = async (_ctx, event) => {
   // ===== 临时诊断：红包重试命令 =====
   if (event.post_type === EventType.MESSAGE && String(event.raw_message || '').trim().startsWith('#grab')) {
     await handleGrabCommand(_ctx, event);
+    return;
+  }
+
+  // ===== #等级加速：主人指令触发整套等级任务 =====
+  if (
+    event.post_type === EventType.MESSAGE &&
+    String(event.raw_message || '').trim() === '#等级加速'
+  ) {
+    const owner = String(currentConfig.levelAccelCmdOwner || '').replace(/\D/g, '');
+    const sender = String((event.sender && event.sender.user_id) || event.user_id || '').replace(/\D/g, '');
+    if (!owner) {
+      await sendMessage(_ctx.actions, event, '未配置等级加速指令主人，请在「更多功能 → QQ 等级加速」里设置', _ctx.adapterName, _ctx.pluginManager.config);
+      return;
+    }
+    if (!sender || sender !== owner) {
+      await sendMessage(_ctx.actions, event, '只有等级加速指令主人才能触发执行', _ctx.adapterName, _ctx.pluginManager.config);
+      return;
+    }
+    if (levelAccelRunning) {
+      await sendMessage(_ctx.actions, event, '等级加速正在执行中，请稍后再试', _ctx.adapterName, _ctx.pluginManager.config);
+      return;
+    }
+    levelAccelRunning = true;
+    try {
+      await sendMessage(_ctx.actions, event, '收到，开始执行等级加速…', _ctx.adapterName, _ctx.pluginManager.config);
+      const out = await runLevelAcceleration(_ctx);
+      await sendMessage(_ctx.actions, event, formatLevelReport(out), _ctx.adapterName, _ctx.pluginManager.config);
+      logger?.info('[等级] 指令触发完成');
+    } catch (e) {
+      logger?.warn('[等级] 指令触发失败', e);
+      await sendMessage(_ctx.actions, event, '#等级加速 执行失败：' + ((e && e.message) || e), _ctx.adapterName, _ctx.pluginManager.config);
+    } finally {
+      levelAccelRunning = false;
+    }
     return;
   }
 

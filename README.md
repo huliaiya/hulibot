@@ -12,6 +12,38 @@
 
 ---
 
+## 快速开始
+
+源码不包含 QQ 安装包，两种方式都会在安装或构建时自动下载并安装 LinuxQQ。
+
+原生安装（Debian / Ubuntu、RHEL / Fedora，需要 root）：
+
+```bash
+sudo bash install.sh --check   # 只检查环境，不改动系统
+sudo bash install.sh           # 装 QQ + 编译 + 部署 + 注册 systemd（无 systemd 时用进程模式）
+hulibot start                  # systemd 会自启动；无 systemd 时用这一步拉起
+hulibot webui                  # 打印带 token 的 WebUI 地址
+hulibot doctor                 # 安装后自检
+```
+
+更新与卸载：
+
+```bash
+sudo bash install.sh --update
+sudo bash install.sh --uninstall
+```
+
+Docker（镜像内自带 QQ）：
+
+```bash
+docker compose up -d --build
+docker logs -f hulibot
+```
+
+更详细的容器说明见 [docker/README.md](docker/README.md)。
+
+---
+
 ## 一、整体架构
 
 ```
@@ -129,11 +161,15 @@ DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot \
 首次启动时日志会打印：
 
 ```
-[WebUi] WebUi Token: ed9dde06fc55
-[WebUi] WebUi User Panel Url: http://127.0.0.1:1314/webui?token=ed9dde06fc55
+[WebUi] WebUi Token: hulibot123
+[WebUi] WebUi User Panel Url: http://127.0.0.1:1314/webui?token=hulibot123
 ```
 
 浏览器打开该地址，扫码登录即可。
+
+安装脚本默认把 WebUI token 固定为 `hulibot123`；安装时可用
+`HULIBOT_WEBUI_SECRET_KEY=你的密码 sudo -E bash install.sh` 覆盖，之后也可在 WebUI 设置里修改。
+后续启动会沿用配置里的 token，不会再随机生成。
 
 ### 3.5 Docker
 
@@ -173,7 +209,7 @@ POST /api/Instances/Remove   {"name":"hulibot-b"}
 POST /api/Instances/GetInstances
 ```
 
-创建时会自动完成：建目录、分配空闲端口、生成 token、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。
+创建时会自动完成：建目录、分配空闲端口、写入固定 token（默认 `hulibot123`，可用 `PANEL_INSTANCE_WEBUI_TOKEN` 覆盖）、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。创建弹窗提交后会立即关闭，启动过程在后台完成，列表轮询显示状态。
 
 新建实例的插件代码目录也会软链到主实例，避免出现「能收消息但没有插件响应」的情况。
 
