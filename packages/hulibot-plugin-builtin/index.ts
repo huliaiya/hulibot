@@ -231,9 +231,6 @@ const QZONE_BUILTIN_COMMENTS = [
 // 定时拉取好友动态（GetFriendFeeds），给最近发的新说说点赞（DoLike）。
 // 依赖 QQ 空间网页侧的 p_skey / skey，由内核的 getCookies 提供。
 
-let qzonePostRunning = false;
-let qqSignRunning = false;
-
 // 插件热重载会重新 import 本模块并再跑一遍 plugin_init，但旧模块实例的
 // setInterval 不会自动停。若不统一登记并清理，重载几次就会有好几套定时器
 // 并发跑同一批动态，导致同一条说说被重复点赞/评论。
@@ -262,6 +259,21 @@ function qzoneLoopState () {
     globalThis[QZONE_LOOP_STATE_KEY] = { lastRunAt: 0, running: false };
   }
   return globalThis[QZONE_LOOP_STATE_KEY];
+}
+
+// 其它循环（发说说/打卡/回赞）的「正在执行」标志也挂到 globalThis：
+// 热重载后旧实例的异步任务可能仍在后台跑，新实例必须能看到它，否则会重复发布。
+const RUNNING_FLAGS_KEY = Symbol.for('hulibot.builtin.runningFlags');
+function runningFlags () {
+  if (!globalThis[RUNNING_FLAGS_KEY]) {
+    globalThis[RUNNING_FLAGS_KEY] = {
+      qzonePost: false,
+      qqSign: false,
+      likeBackAuto: false,
+      likeBackDaily: false
+    };
+  }
+  return globalThis[RUNNING_FLAGS_KEY];
 }
 const QZONE_TICK_LOCK_KEY = Symbol.for('hulibot.builtin.qzoneTickLock');
 
@@ -1712,17 +1724,18 @@ function startQqSignLoop (ctx) {
   trackTimer(setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
     if (currentConfig.qqSignPanelScheduled === true) return;
-    if (qqSignRunning) return;
+    const flags = runningFlags();
+    if (flags.qqSign) return;
     if (Date.now() < qqSignScheduledAt()) return;
     const today = qqSignDayKey();
     if (String(readRunMark(ctx, 'qqsign-last.json').date || '') === today) return;
-    qqSignRunning = true;
+    flags.qqSign = true;
     runLevelAcceleration(ctx)
       .then((out) => {
         ctx.logger.info('[等级] 自动任务完成\n' + formatLevelReport(out));
       })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
-      .finally(() => { qqSignRunning = false; });
+      .finally(() => { flags.qqSign = false; });
   }, 60000));
 }
 
@@ -1948,7 +1961,8 @@ function startQzonePostLoop (ctx) {
     const hasText = String(currentConfig.qzonePostText || '').trim().length > 0;
     const hasImages = String(currentConfig.qzonePostImages || '').trim().length > 0;
     if (!hasText && !hasImages) return;
-    if (qzonePostRunning) return;
+    const flags = runningFlags();
+    if (flags.qzonePost) return;
     const mode = String(currentConfig.qzonePostMode || 'interval');
     const markName = 'qzone-post-last.json';
     const mark = readRunMark(ctx, markName);
@@ -1964,7 +1978,7 @@ function startQzonePostLoop (ctx) {
       const intervalMin = Math.max(1, Number(currentConfig.qzonePostIntervalMin) || 10);
       if (mark.ts && Date.now() - Number(mark.ts) < intervalMin * 60000) return;
     }
-    qzonePostRunning = true;
+    flags.qzonePost = true;
     qzonePublishOnce(ctx)
       .then(() => {
         writeRunMark(ctx, markName, {
@@ -1973,7 +1987,7 @@ function startQzonePostLoop (ctx) {
         });
       })
       .catch((e) => ctx.logger.warn('[说说] 发布失败: ' + ((e && e.message) || e)))
-      .finally(() => { qzonePostRunning = false; });
+      .finally(() => { flags.qzonePost = false; });
   }, 60000));
 }
 
@@ -3866,12 +3880,10 @@ function likeBackScheduledAt () {
   return at.getTime() + offsetMin * 60000;
 }
 
-let likeBackAutoBusy = false;
-let likeBackDailyBusy = false;
-
 async function likeBackAutoTick (ctx) {
-  if (likeBackAutoBusy || currentConfig.likeBackAutoEnabled !== true) return null;
-  likeBackAutoBusy = true;
+  const flags = runningFlags();
+  if (flags.likeBackAuto || currentConfig.likeBackAutoEnabled !== true) return null;
+  flags.likeBackAuto = true;
   try {
     const uin = String((ctx.core.selfInfo || {}).uin || '');
     if (!uin) return null;
@@ -3915,16 +3927,17 @@ async function likeBackAutoTick (ctx) {
     ctx.logger.warn('[名片赞] 自动回赞检查失败: ' + ((e && e.message) || e));
     return null;
   } finally {
-    likeBackAutoBusy = false;
+    flags.likeBackAuto = false;
   }
 }
 
 async function likeBackDailyTick (ctx, options = {}) {
-  if (likeBackDailyBusy) return null;
+  const flags = runningFlags();
+  if (flags.likeBackDaily) return null;
   if (currentConfig.likeBackDailyEnabled !== true && !options.force) return null;
   const targets = likeBackTargets();
   if (!targets.length) return null;
-  likeBackDailyBusy = true;
+  flags.likeBackDaily = true;
   try {
     const count = Math.min(20, Math.max(1, Number(currentConfig.likeBackDailyCount) || 1));
     const out = { targets: targets.length, liked: [], failed: [] };
@@ -3944,7 +3957,7 @@ async function likeBackDailyTick (ctx, options = {}) {
     ctx.logger.warn('[名片赞] 定时点赞失败: ' + ((e && e.message) || e));
     return null;
   } finally {
-    likeBackDailyBusy = false;
+    flags.likeBackDaily = false;
   }
 }
 
