@@ -248,7 +248,7 @@ const InstancesPage = () => {
       <Card className='backdrop-blur-sm border border-white/40 dark:border-white/10 shadow-sm'>
         <CardHeader className='flex flex-row items-center justify-between gap-3 pb-2'>
           <p className='text-xs leading-relaxed text-default-500'>
-            所有实例共用同一份配置与插件，仅 QQ 登录数据按账号分开存储。新建实例会自动启动，重启面板后自动拉起已开启自动启动的实例。
+            所有实例都加载内置插件并共用同一份设置，各自运行自己账号的功能。新建实例会自动启动，重启面板后自动拉起已开启自动启动的实例。
           </p>
           <Button
             size='sm'
@@ -415,7 +415,7 @@ const InstancesPage = () => {
             <Input
               label='绑定账号（可选）'
               placeholder='例如 123456789'
-              description='填写后该实例只会登录这个 QQ 号，避免多个实例抢同一个号'
+              description='填写后该实例只会登录这个 QQ 号，避免多个实例抢同一个号；新实例不加载插件'
               value={newAccount}
               onChange={(e) => setNewAccount(e.target.value.replace(/\D/g, ''))}
             />

@@ -95,6 +95,80 @@ function instanceDir(name) {
   return path.join(INSTANCE_ROOT, name);
 }
 
+// 所有实例都挂载插件：插件代码软链到共享目录，设置(config.json)软链到同一份共享文件，
+// 每个实例保留自己的插件数据目录（抢包统计、今日已做标记等状态文件按实例隔离）。
+function enableInstancePlugins(name) {
+  linkSharedInstanceConfigs(name);
+  ensureInstancePlugins(name);
+}
+
+// 共享设置文件：面板与所有实例读写同一份，改一处全部生效。
+function sharedPluginConfigPath(id) {
+  return path.join(PANEL_PLUGIN_CONFIG_DIR, id, 'config.json');
+}
+
+// 确保实例具备插件运行条件：代码目录 + 每实例状态目录 + config.json 指向共享设置。
+function ensureInstancePlugins(name) {
+  const dir = instanceDir(name);
+  const cfgDir = path.join(dir, 'config');
+
+  // 恢复历史上被「默认实例方案」移走的目录，避免升级后插件不再加载
+  for (const [src, dst] of [
+    [path.join(dir, 'plugins.disabled'), path.join(dir, 'plugins')],
+    [path.join(cfgDir, 'plugins.disabled'), path.join(cfgDir, 'plugins')],
+    [path.join(cfgDir, 'plugins.json.disabled'), path.join(cfgDir, 'plugins.json')]
+  ]) {
+    if (fs.existsSync(src) && !fs.existsSync(dst)) {
+      try { fs.renameSync(src, dst); } catch (e) {}
+    }
+  }
+
+  // 1) 插件代码：软链到共享代码目录
+  const mainPluginsCode = path.join(INSTANCE_ROOT, 'hulibot', 'plugins');
+  const codeSrc = fs.existsSync(mainPluginsCode)
+    ? mainPluginsCode
+    : (PANEL_PLUGIN_DIR && fs.existsSync(PANEL_PLUGIN_DIR) ? PANEL_PLUGIN_DIR : '');
+  const dstPlugins = path.join(dir, 'plugins');
+  if (codeSrc && !fs.existsSync(dstPlugins)) {
+    try { fs.symlinkSync(codeSrc, dstPlugins); } catch (e) {}
+  }
+
+  // 2) 每个实例独立的插件数据目录，只把 config.json 指向共享设置
+  const pluginDataDir = path.join(cfgDir, 'plugins', 'hulibot-plugin-builtin');
+  try { fs.mkdirSync(pluginDataDir, { recursive: true }); } catch (e) {}
+  const sharedCfg = sharedPluginConfigPath('hulibot-plugin-builtin');
+  try { fs.mkdirSync(path.dirname(sharedCfg), { recursive: true }); } catch (e) {}
+  const dstCfg = path.join(pluginDataDir, 'config.json');
+  const dstStat = (() => { try { return fs.lstatSync(dstCfg); } catch (e) { return null; } })();
+  if (!dstStat) {
+    if (!fs.existsSync(sharedCfg)) {
+      try { fs.writeFileSync(sharedCfg, '{}\n'); } catch (e) {}
+    }
+    try { fs.symlinkSync(sharedCfg, dstCfg); } catch (e) {}
+  } else if (!dstStat.isSymbolicLink() && dstStat.isFile()) {
+    // 旧版本是实例私有配置：合并进共享设置后，改名备份并换成软链（不删除原文件）
+    try {
+      if (!fs.existsSync(sharedCfg)) {
+        fs.copyFileSync(dstCfg, sharedCfg);
+      } else {
+        const shared = readJsonFile(sharedCfg, {}) || {};
+        const local = readJsonFile(dstCfg, {}) || {};
+        writeJsonFile(sharedCfg, { ...shared, ...local });
+      }
+      fs.renameSync(dstCfg, dstCfg + '.pre-share-' + Date.now());
+      fs.symlinkSync(sharedCfg, dstCfg);
+    } catch (e) {}
+  }
+
+  // 3) 实例插件启用状态：内置插件默认启用（实例侧 plugins.json 为 {id:true} 格式）
+  const statusFile = path.join(cfgDir, 'plugins.json');
+  const status = readJsonFile(statusFile, {}) || {};
+  if (status['hulibot-plugin-builtin'] !== true) {
+    status['hulibot-plugin-builtin'] = true;
+    try { writeJsonFile(statusFile, status); } catch (e) {}
+  }
+}
+
 function readInstanceConfig(name) {
   try {
     return JSON.parse(fs.readFileSync(path.join(instanceDir(name), 'config/webui.json'), 'utf-8')) || {};
@@ -428,32 +502,6 @@ function linkSharedInstanceConfigs(name) {
       fs.symlinkSync(src, dst);
     } catch (e) {}
   }
-  const mainPluginsCode = path.join(INSTANCE_ROOT, 'hulibot', 'plugins');
-  const dstPlugins = path.join(instanceDir(name), 'plugins');
-  const pluginCodeSrc = fs.existsSync(mainPluginsCode)
-    ? mainPluginsCode
-    : (PANEL_PLUGIN_DIR && fs.existsSync(PANEL_PLUGIN_DIR) ? PANEL_PLUGIN_DIR : '');
-  if (pluginCodeSrc && !fs.existsSync(dstPlugins)) {
-    try {
-      fs.symlinkSync(pluginCodeSrc, dstPlugins);
-    } catch (e) {}
-  }
-
-  // 还没有主实例时，用面板自己的插件配置兜底，避免新实例没有插件可用
-  const panelPluginsCfg = path.join(PANEL_PLUGIN_CONFIG_DIR, 'plugins');
-  const panelPluginsJson = path.join(PANEL_PLUGIN_CONFIG_DIR, 'plugins.json');
-  const dstPluginsCfg = path.join(target, 'plugins');
-  const dstPluginsJson = path.join(target, 'plugins.json');
-  if (fs.existsSync(panelPluginsCfg) && !fs.existsSync(dstPluginsCfg)) {
-    try {
-      fs.symlinkSync(panelPluginsCfg, dstPluginsCfg);
-    } catch (e) {}
-  }
-  if (fs.existsSync(panelPluginsJson) && !fs.existsSync(dstPluginsJson)) {
-    try {
-      fs.symlinkSync(panelPluginsJson, dstPluginsJson);
-    } catch (e) {}
-  }
 }
 
 function seedInstanceConfigs(name, account) {
@@ -638,8 +686,8 @@ async function doSpawnInstance(name, qqBinary) {
   if (!cfg.port || !(await isPortFree(cfg.port))) cfg.port = await pickInstancePort();
   if (cfg.autoStart === undefined) cfg.autoStart = true;
   writeInstanceConfig(name, cfg);
-  // 主实例目录不存在时也要补齐插件目录，否则实例起来后没有任何插件
-  linkSharedInstanceConfigs(name);
+  // 所有实例都加载插件：代码共享、设置共享，状态按实例隔离
+  enableInstancePlugins(name);
   fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
   // 清掉上一次的运行时记录，避免旧的 pid 让「运行中」判断失真
   fs.writeFileSync(path.join(dir, 'config/webui-runtime.json'), '{}');
@@ -702,7 +750,7 @@ async function createInstance(rawName, account) {
     autoStart: true
   });
   seedInstanceConfigs(dirName, account);
-  linkSharedInstanceConfigs(dirName);
+  enableInstancePlugins(dirName);
   const started = await spawnInstance(dirName);
   if (started.error) {
     // 启动失败时把半成品移到 /tmp，避免同名目录导致下次创建一直报「已存在」
@@ -2141,13 +2189,41 @@ async function handle(req, res) {
     return;
   }
   if (url.pathname.startsWith('/plugin/')) {
-    const port = instancePort();
+    // 允许 WebUI 指定目标实例（多账号场景下切换账号），默认取第一个运行中的实例
+    let name = '';
+    const wantInst = url.searchParams.get('instance');
+    if (wantInst) {
+      const n = normalizeInstanceName(wantInst);
+      const s = n ? instanceState(n) : null;
+      if (s && s.running && s.port) name = n;
+    }
+    let port = name ? instanceState(name).port : instancePort();
     if (!port) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ code: -1, message: 'no instance' }));
       return;
     }
-    proxyToInstance(req, res, port);
+    if (!name) name = instanceNames().find((n) => { const s = instanceState(n); return s.port === port && s.running; }) || '';
+    // 客户端凭证是用某一个实例的密钥签的，转发到别的实例会验签失败，这里按目标实例重新签发
+    let cred = '';
+    if (name) cred = await instanceCredential(port, instanceState(name).cfg.token || '');
+    const headers = { ...req.headers, host: '127.0.0.1:' + port };
+    delete headers.cookie;
+    if (cred) headers.Authorization = 'Bearer ' + cred;
+    const p = http.request(
+      { host: '127.0.0.1', port, path: req.url, method: req.method, headers },
+      (pr) => {
+        if (!res.headersSent) res.writeHead(pr.statusCode || 502, pr.headers);
+        pr.pipe(res);
+        pr.on('error', () => { try { res.end(); } catch (e) {} });
+      }
+    );
+    p.on('error', () => {
+      if (res.headersSent) { try { res.end(); } catch (e) {} return; }
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: 'instance not reachable' }));
+    });
+    req.pipe(p);
     return;
   }
   // 前端有些地方用根路径引用资源，同样从 static 目录取
@@ -2193,6 +2269,14 @@ server.listen(PORT, '0.0.0.0', () => {
 
 // 面板启动即加载插件，不需要等 QQ 实例
 loadPanelPlugins();
+// 对已有实例做一次插件挂载收敛（升级场景：老实例还是私有配置/未挂插件）
+for (const name of instanceNames()) {
+  try {
+    enableInstancePlugins(name);
+  } catch (e) {
+    console.log('[panel] enableInstancePlugins ' + name + ' failed: ' + ((e && e.message) || e));
+  }
+}
 // 重启后默认拉起所有「自动启动」打开的实例
 autoStartInstances().catch((e) => {
   console.log('[panel] autostart error: ' + ((e && e.message) || e));

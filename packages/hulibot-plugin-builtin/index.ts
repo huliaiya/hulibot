@@ -15,6 +15,8 @@ let grabFnRef = null;
 let msgListenerId = null;
 let msgServiceRef = null;
 let levelAccelRunning = false;
+const vipLevelCache = new Map();
+let vipBlockedUntil = 0;
 
 // 配置热加载：多个实例共用同一个 config.json，但各自内存里是副本。
 // 在一个实例的 WebUI 改完设置，其他实例不重启就还是旧值，
@@ -36,6 +38,7 @@ function refreshConfigIfChanged (ctx) {
     if (saved && typeof saved === 'object') {
       Object.assign(currentConfig, saved);
       syncDragonTagState();
+      syncImageTamperState();
       ctx.logger.info('[红包设置] 配置已热加载（其他实例修改了设置）');
     }
   } catch (e) {
@@ -237,6 +240,50 @@ function bknHash (key) {
   let h = 5381;
   for (let i = 0; i < key.length; i++) h += (h << 5) + key.charCodeAt(i);
   return h & 0x7fffffff;
+}
+
+async function queryVipQQLevel (ctx, uin) {
+  const hit = vipLevelCache.get(uin);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.value;
+  if (Date.now() < vipBlockedUntil) return null;
+  try {
+    const selfUin = String((ctx.core.selfInfo || {}).uin || '');
+    if (!selfUin || !uin) return null;
+    const cookies = await ctx.core.apis.UserApi.getCookies('vip.qq.com');
+    const pskey = String(cookies['p_skey'] || '');
+    if (!pskey) { logger?.warn('[等级] VIP 接口取不到 p_skey'); return null; }
+    const cookie = Object.entries(cookies || {})
+      .filter(([, v]) => v !== undefined && v !== null && v !== '')
+      .map(([k, v]) => k + '=' + String(v))
+      .concat(['uin=o' + selfUin, 'p_uin=o' + selfUin])
+      .join('; ');
+    const requestBody = encodeURIComponent(JSON.stringify({ iUin: uin }));
+    const resp = await fetch('https://club.vip.qq.com/api/vip/getQQLevelInfo?requestBody=' + requestBody + '&g_tk=' + bknHash(pskey), {
+      headers: {
+        Accept: 'application/json, text/plain, */*',
+        Cookie: cookie,
+        Origin: 'https://club.vip.qq.com',
+        Referer: 'https://club.vip.qq.com/',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      const t = await resp.text();
+      logger?.warn('[等级] VIP 接口 HTTP ' + resp.status + ' ' + t.slice(0, 160));
+      if (resp.status === 403 || resp.status === 501) vipBlockedUntil = Date.now() + 15 * 60 * 1000;
+      return null;
+    }
+    const json = await resp.json();
+    const m = json && json.data && json.data.mRes;
+    const level = Number(m && m.iQQLevel);
+    if (!Number.isFinite(level) || level <= 0) return null;
+    const value = { level, nick: String(m.sNickName || '') };
+    vipLevelCache.set(uin, { at: Date.now(), value });
+    return value;
+  } catch {
+    return null;
+  }
 }
 
 async function qzoneAuth (ctx) {
@@ -1388,7 +1435,7 @@ async function blindBoxPublish (ctx) {
 }
 
 async function runLevelAcceleration (ctx) {
-  const out = { sign: null, browse: null, claim: null, benefit: null };
+  const out = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null };
   try {
     out.sign = await qqSignTick(ctx, { force: true });
   } catch (e) {
@@ -1411,6 +1458,19 @@ async function runLevelAcceleration (ctx) {
     out.benefit = await claimBenefitCoupon(ctx);
   } catch (e) {
     out.benefitError = String((e && e.message) || e);
+  }
+  await humanPause(2500, 7000);
+  try {
+    out.bigVip = await bigVipRun(ctx);
+  } catch (e) {
+    out.bigVipError = String((e && e.message) || e);
+  }
+  await humanPause(2500, 7000);
+  try {
+    // 等级任务要求「参与盲盒签并成功发布至空间」，只抽不发不算完成
+    out.blindBox = await blindBoxPublish(ctx);
+  } catch (e) {
+    out.blindBoxError = String((e && e.message) || e);
   }
   writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
   return out;
@@ -1454,6 +1514,22 @@ function formatLevelReport (out) {
   } else {
     lines.push('福利券：失败' + (out.benefitError ? ' - ' + out.benefitError : ''));
   }
+
+  if (out.bigVip) {
+    const parts = (out.bigVip.results || []).map((r) => {
+      const label = r.status === 'success' ? '成功' : r.status === 'already' ? '已完成' : r.status === 'skipped' ? '跳过' : '失败';
+      return r.name + '：' + label + (r.status === 'failed' && r.message ? '（' + r.message + '）' : '');
+    });
+    lines.push('大会员：' + (parts.length ? parts.join('；') : '无'));
+  } else {
+    lines.push('大会员：失败' + (out.bigVipError ? ' - ' + out.bigVipError : ''));
+  }
+
+  if (out.blindBox) {
+    lines.push('盲盒：已抽取并发布到空间' + (out.blindBox.draw && out.blindBox.draw.theme ? '（' + out.blindBox.draw.theme + '）' : ''));
+  } else {
+    lines.push('盲盒：失败' + (out.blindBoxError ? ' - ' + out.blindBoxError : ''));
+  }
   return lines.join('\n');
 }
 
@@ -1466,29 +1542,9 @@ function startQqSignLoop (ctx) {
     const today = qqSignDayKey();
     if (String(readRunMark(ctx, 'qqsign-last.json').date || '') === today) return;
     qqSignRunning = true;
-    qqSignTick(ctx)
-      .then(async () => {
-        writeRunMark(ctx, 'qqsign-last.json', { date: today });
-        await humanPause(2000, 6000);
-        try {
-          await browseFriendFeeds(ctx, 10);
-        } catch (e) {
-          ctx.logger.warn('[等级] 浏览好友说说失败: ' + ((e && e.message) || e));
-        }
-        await humanPause(2500, 7000);
-        try {
-          const r = await claimLevelRewards(ctx);
-          if (r.pending) ctx.logger.info('[等级] 领取结果 ' + JSON.stringify(r));
-        } catch (e) {
-          ctx.logger.warn('[等级] 领取加速失败: ' + ((e && e.message) || e));
-        }
-        await humanPause(2500, 7000);
-        try {
-          const b = await claimBenefitCoupon(ctx);
-          if (b.claimed) ctx.logger.info('[福利社] 领取结果 ' + JSON.stringify(b));
-        } catch (e) {
-          ctx.logger.warn('[福利社] 领券失败: ' + ((e && e.message) || e));
-        }
+    runLevelAcceleration(ctx)
+      .then((out) => {
+        ctx.logger.info('[等级] 自动任务完成\n' + formatLevelReport(out));
       })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
       .finally(() => { qqSignRunning = false; });
@@ -2258,81 +2314,19 @@ let currentConfig = {
   blindBoxChannel: "qiandao",
   blindBoxShareText: "我抽到了今日专属盲盒签，快来试试～ #抽取今日专属盲盒签#",
   // 假接龙标签：开启后本框架发出的所有消息都带群接龙 TAG
-  dragonTagEnabled: false
+  dragonTagEnabled: false,
+  // 篡改图片比例：发送时改写 picWidth/picHeight，0=关闭，1=1x1，-1=每次随机档位，其他为长边像素
+  imageTamperSize: 0,
+  // 表情回应：开启后对白名单人 / 白名单群的消息自动点表情
+  emojiReactionEnabled: false,
+  emojiReactionUsers: "",
+  emojiReactionGroups: "",
+  emojiReactionEmojiId: "46",
+  emojiReactionRandom: false,
+  emojiReactionRandomCount: 5
 };
 let plugin_config_ui = [];
 
-// 按账号区分的开关：同一个号切到别处保持自己的设置
-const ACCOUNT_KEYS = [
-  'qqSignAutoEnabled',
-  'qqSignAutoTime',
-  'qqSignPanelScheduled',
-  'friendAutoAcceptEnabled',
-  'levelCmdEnabled',
-  'levelAccelCmdOwner',
-  'likeBackAutoEnabled',
-  'likeBackMatchReceived',
-  'likeBackMaxPerUser',
-  'likeBackDailyEnabled',
-  'likeBackDailyTime',
-  'likeBackDailyTargets',
-  'likeBackDailyCount',
-  'blindBoxNickname',
-  'blindBoxTheme',
-  'blindBoxChannel',
-  'blindBoxShareText',
-  'dragonTagEnabled',
-  'qzoneLikeEnabled',
-  'qzoneLikeIntervalMin',
-  'qzoneCommentEnabled',
-  'qzonePostEnabled',
-  'qzonePostMode',
-  'qzonePostIntervalMin',
-  'qzonePostTime'
-];
-
-let accountUin = '';
-
-function currentUinOf (ctx) {
-  try {
-    return String((ctx.core && ctx.core.selfInfo && ctx.core.selfInfo.uin) || '');
-  } catch (e) {
-    return '';
-  }
-}
-
-function accountSwitchesPath (ctx, uin) {
-  return path.join(ctx.dataPath, 'switches-' + uin + '.json');
-}
-
-function readAccountSwitches (ctx, uin) {
-  if (!uin) return {};
-  try {
-    const d = JSON.parse(fs.readFileSync(accountSwitchesPath(ctx, uin), 'utf-8'));
-    return d && typeof d === 'object' ? d : {};
-  } catch (e) {
-    return {};
-  }
-}
-
-function writeAccountSwitches (ctx, uin, obj) {
-  if (!uin) return;
-  try {
-    fs.writeFileSync(accountSwitchesPath(ctx, uin), JSON.stringify(obj, null, 2));
-  } catch (e) {}
-}
-
-// 登录号变化时，把该号的开关覆盖到当前配置上
-function syncAccountSwitches (ctx) {
-  const uin = currentUinOf(ctx);
-  if (!uin || uin === accountUin) return;
-  const ov = readAccountSwitches(ctx, uin);
-  for (const k of ACCOUNT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(ov, k)) currentConfig[k] = ov[k];
-  }
-  accountUin = uin;
-  logger?.info('[配置] 已加载账号 ' + uin + ' 的开关');
-}
 // 假接龙标签：拦截框架的统一发送事件，给消息属性追加 type=21 的群接龙属性
 const DRAGON_TAG_LADDER_ID = 1919810;
 
@@ -2356,37 +2350,202 @@ function syncDragonTagState () {
   dragonTagState().enabled = currentConfig.dragonTagEnabled === true;
 }
 
+const SEND_HOOK_VERSION = 2;
+function imageTamperState () {
+  const g = globalThis;
+  if (!g.__hulibotImageTamperState) g.__hulibotImageTamperState = { size: 0 };
+  return g.__hulibotImageTamperState;
+}
+
+const IMAGE_TAMPER_RANDOM_TIERS = [1, 64, 512, 1024];
+
+function syncImageTamperState () {
+  const n = Number(currentConfig.imageTamperSize);
+  imageTamperState().size = Number.isFinite(n) && n === -1
+    ? -1
+    : (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+}
+
+function pickImageTamperSize () {
+  const configured = imageTamperState().size;
+  if (configured !== -1) return configured;
+  return IMAGE_TAMPER_RANDOM_TIERS[Math.floor(Math.random() * IMAGE_TAMPER_RANDOM_TIERS.length)];
+}
+
+// 只改发送时上行的宽高声明，不动图片文件本身
+function tamperImageElements (msgElements, peer) {
+  const size = pickImageTamperSize();
+  if (!size || !Array.isArray(msgElements)) return msgElements;
+  let changed = false;
+  const next = msgElements.map((element) => {
+    if (!element || element.elementType !== 2 || !element.picElement) return element;
+    const pic = element.picElement;
+    const w = Number(pic.picWidth);
+    const h = Number(pic.picHeight);
+    if (!(w > 0) || !(h > 0)) return element;
+    let nw;
+    let nh;
+    if (size === 1) {
+      nw = 1;
+      nh = 1;
+    } else if (w >= h) {
+      nw = size;
+      nh = Math.max(1, Math.round((h * size) / w));
+    } else {
+      nh = size;
+      nw = Math.max(1, Math.round((w * size) / h));
+    }
+    if (nw === w && nh === h && peer && peer.chatType === 4) return element;
+    const nextPic = { ...pic, picWidth: nw, picHeight: nh };
+    if (peer && peer.chatType !== 4) nextPic.picSubType = 0;
+    changed = true;
+    return { ...element, picElement: nextPic };
+  });
+  return changed ? next : msgElements;
+}
+
+let imageTamperObApiRef: any = null;
+let imageTamperObOrig: any = null;
+let imageTamperCoreApiRef: any = null;
+let imageTamperCoreOrig: any = null;
+
+function installImageTamperHook (ctx) {
+  const apply = (elements, peer) => {
+    try { refreshConfigIfChanged(ctx); } catch (e) {}
+    try { syncImageTamperState(); } catch (e) {}
+    return tamperImageElements(elements, peer);
+  };
+
+  try {
+    const obApi = ctx && ctx.oneBot && ctx.oneBot.apis && ctx.oneBot.apis.MsgApi;
+    if (obApi && typeof obApi.sendMsgWithOb11UniqueId === 'function' && obApi.__hulibotImageTamperObVersion !== 1) {
+      const orig = obApi.sendMsgWithOb11UniqueId.bind(obApi);
+      obApi.sendMsgWithOb11UniqueId = async function (peer, sendElements, deleteAfterSentFiles, timeoutOverride) {
+        return orig(peer, apply(sendElements, peer), deleteAfterSentFiles, timeoutOverride);
+      };
+      obApi.__hulibotImageTamperObVersion = 1;
+      imageTamperObApiRef = obApi;
+      imageTamperObOrig = orig;
+      logger?.info('[图片比例] 已挂载发送钩子');
+    }
+  } catch (e) {}
+
+  try {
+    const api = ctx && ctx.core && ctx.core.apis && ctx.core.apis.MsgApi;
+    if (api && typeof api.sendMsg === 'function' && api.__hulibotImageTamperCoreVersion !== 1) {
+      const orig = api.sendMsg.bind(api);
+      api.sendMsg = async function (peer, msgElements, timeout) {
+        return orig(peer, apply(msgElements, peer), timeout);
+      };
+      api.__hulibotImageTamperCoreVersion = 1;
+      imageTamperCoreApiRef = api;
+      imageTamperCoreOrig = orig;
+    }
+  } catch (e) {}
+}
+
 function installDragonTagHook (ctx) {
   syncDragonTagState();
   const ew = ctx && ctx.core && ctx.core.eventWrapper;
-  if (!ew || typeof ew.callNormalEventV2 !== 'function' || ew.__hulibotDragonTagHooked) return;
-  const orig = ew.callNormalEventV2;
+  if (!ew || typeof ew.callNormalEventV2 !== 'function') return;
+  if (ew.__hulibotSendHookVersion === SEND_HOOK_VERSION) return;
+  // 旧版本钩子可能已经包在 callNormalEventV2 上，先保留当前实现作为底层
+  if (!ew.__hulibotOrigCallNormalEventV2) ew.__hulibotOrigCallNormalEventV2 = ew.callNormalEventV2;
+  const orig = ew.__hulibotOrigCallNormalEventV2;
   ew.callNormalEventV2 = async function (eventName, cbEventName, args, ...rest) {
     if (eventName === 'NodeIKernelMsgService/sendMsg' && Array.isArray(args)) {
       try {
         refreshConfigIfChanged(ctx);
       } catch (e) {}
+      let nextArgs = args;
       if (dragonTagState().enabled === true) {
-        const nextArgs = args.slice();
+        if (nextArgs === args) nextArgs = args.slice();
         nextArgs[3] = buildDragonAttrMap(nextArgs[3]);
+      }
+      if (nextArgs !== args) {
         return orig.call(this, eventName, cbEventName, nextArgs, ...rest);
       }
     }
     return orig.call(this, eventName, cbEventName, args, ...rest);
   };
   ew.__hulibotDragonTagHooked = true;
-  logger?.info('[假接龙] 已挂载发送钩子');
+  ew.__hulibotSendHookVersion = SEND_HOOK_VERSION;
+  logger?.info('[假接龙] 已挂载发送钩子 v' + SEND_HOOK_VERSION);
+}
+
+
+// 表情回应的预览图必须和 QQ 客户端一致，否则同一个 ID 看起来像另一张脸。
+// 直接读取 QQ 自带的 default-emojis 资源，取不到时前端再回退到在线图床。
+let qqEmojiDirCache = null;
+let qqEmojiListCache = null;
+let qqEmojiListCachedAt = 0;
+
+function findQQEmojiDir () {
+  if (qqEmojiDirCache !== null) return qqEmojiDirCache;
+  const candidates = [];
+  if (process.env.HULIBOT_QQ_EMOJI_DIR) candidates.push(process.env.HULIBOT_QQ_EMOJI_DIR);
+  try {
+    candidates.push(path.join(path.dirname(process.execPath), 'resources', 'app', 'resource', 'default-emojis'));
+  } catch (e) {}
+  candidates.push(
+    '/opt/QQ/resources/app/resource/default-emojis',
+    '/usr/share/qq/resources/app/resource/default-emojis',
+    '/Applications/QQ.app/Contents/Resources/app/resource/default-emojis',
+    'C:\\Program Files\\Tencent\\QQNT\\resources\\app\\resource\\default-emojis',
+    'C:\\Program Files (x86)\\Tencent\\QQNT\\resources\\app\\resource\\default-emojis'
+  );
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(path.join(dir, 'default_config.json'))) {
+        qqEmojiDirCache = dir;
+        return dir;
+      }
+    } catch (e) {}
+  }
+  qqEmojiDirCache = '';
+  return '';
+}
+
+function readQQEmojiList () {
+  const now = Date.now();
+  if (qqEmojiListCache && now - qqEmojiListCachedAt < 10 * 60 * 1000) return qqEmojiListCache;
+  const dir = findQQEmojiDir();
+  if (!dir) return [];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'default_config.json'), 'utf-8'));
+    const groups = (cfg.normalPanelResult && cfg.normalPanelResult.SysEmojiGroupList) || [];
+    const seen = new Set();
+    const list = [];
+    for (const group of groups) {
+      for (const item of (group.SysEmojiList || [])) {
+        const id = String(item.emojiId || '').replace(/\D/g, '');
+        if (!id || seen.has(id)) continue;
+        const file = path.join(dir, id + '.png');
+        if (!fs.existsSync(file)) continue;
+        seen.add(id);
+        list.push({
+          id,
+          name: String(item.describe || '').replace(/^\//, ''),
+          type: Number(item.emojiType) || 0,
+          icon: 'data:image/png;base64,' + fs.readFileSync(file).toString('base64')
+        });
+      }
+    }
+    list.sort((a, b) => Number(a.id) - Number(b.id));
+    qqEmojiListCache = list;
+    qqEmojiListCachedAt = now;
+    return list;
+  } catch (e) {
+    return [];
+  }
 }
 
 const plugin_init = async (ctx) => {
   logger = ctx.logger;
   logger.info("hulibot 内置插件已初始化");
-  syncAccountSwitches(ctx);
+  syncImageTamperState();
   installDragonTagHook(ctx);
-  const switcher = setInterval(() => {
-    try { syncAccountSwitches(ctx); } catch (e) {}
-  }, 30000);
-  if (switcher.unref) switcher.unref();
+  installImageTamperHook(ctx);
   // 插件可能在扫码登录前就初始化，拿不到 msgService；登录后再挂探针并激活群会话
   let sessionReady = false;
   let sessionTimer = null;
@@ -2443,8 +2602,8 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
     ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
-    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动完成上述任务，切换后立即生效"),
-    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm，例如 00:00 表示每天凌晨零点"),
+    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动执行整套等级任务：打卡、浏览、领奖、领券、大会员签到、AI 盲盒签"),
+    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm；到点后今日打卡、AI 盲盒、大会员签到等全部等级任务一起执行"),
     ctx.HulibotConfig.boolean("qqSignPanelScheduled", "由面板调度", false, "开启后插件内部定时器不再触发，改由 1314 面板到点调用（面板常驻，实例重启后也能补跑）"),
     ctx.HulibotConfig.boolean("friendAutoAcceptEnabled", "自动通过好友申请", false, "开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务"),
     ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
@@ -2483,6 +2642,9 @@ const plugin_init = async (ctx) => {
         savedConfig.grabExclusive = savedConfig.grabNormal !== false;
       }
       Object.assign(currentConfig, savedConfig);
+      // 钩子在配置加载之前就已安装，这里必须把开关同步到全局状态
+      syncDragonTagState();
+      syncImageTamperState();
       // 记录初始 mtime，供热加载判断是否变更
       cfgPathRef = ctx.configPath;
       try {
@@ -2544,6 +2706,7 @@ Path: ${ctx.pluginPath}`
       const newConfig = req.body;
       Object.assign(currentConfig, newConfig);
       syncDragonTagState();
+      syncImageTamperState();
       const configDir = path.dirname(ctx.configPath);
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
@@ -2866,21 +3029,6 @@ Path: ${ctx.pluginPath}`
     });
   });
 
-  // 临时诊断：按群号和消息序号回查完整消息，确认语音红包是否真的不带钱包字段
-  ctx.router.getNoAuth("/dump-msg", async (req, res) => {
-    try {
-      const peer = String(req.query.peer || '');
-      const seq = String(req.query.seq || '');
-      const count = Number(req.query.count || 1);
-      const ms = ctx.core?.context?.session?.getMsgService?.();
-      if (!ms) return res.status(500).json({ code: -1, message: 'no msgService' });
-      const r = await ms.getMsgsBySeqAndCount({ chatType: 2, peerUid: peer, guildId: '' }, seq, count, false, false);
-      res.json({ code: 0, data: r });
-    } catch (e) {
-      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
-    }
-  });
-
   // 临时诊断：验证 QQ 空间取票与好友动态拉取是否可用
   ctx.router.getNoAuth("/qzone/probe", async (_req, res) => {
     const out = {};
@@ -3093,6 +3241,27 @@ Path: ${ctx.pluginPath}`
   });
 
   // 临时诊断：触发会话激活，确认后删除
+  ctx.router.getNoAuth("/emoji/list", (_req, res) => {
+    res.json({ code: 0, data: readQQEmojiList() });
+  });
+
+  ctx.router.getNoAuth("/emoji/icon", (req, res) => {
+    try {
+      const id = String(req.query.id || "").replace(/\D/g, "");
+      const dir = findQQEmojiDir();
+      const file = id && dir ? path.join(dir, id + ".png") : "";
+      if (!file || !fs.existsSync(file)) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      res.status(500).end();
+    }
+  });
+
   ctx.router.getNoAuth("/activate", async (req, res) => {
     try {
       const out = await activateGroupChats(ctx, String(req.query.scan || "") === "1");
@@ -3159,18 +3328,9 @@ const plugin_get_config = async () => {
   return currentConfig;
 };
 const plugin_set_config = async (ctx, config) => {
-  const uin = ctx ? currentUinOf(ctx) : accountUin;
   const merged = Object.assign({}, currentConfig, config);
-  if (ctx && uin) {
-    // 账号相关开关存到该号自己的文件
-    const ov = readAccountSwitches(ctx, uin);
-    for (const k of ACCOUNT_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(config, k)) ov[k] = config[k];
-    }
-    writeAccountSwitches(ctx, uin, ov);
-    accountUin = uin;
-  }
   currentConfig = merged;
+  syncImageTamperState();
   if (ctx && ctx.configPath) {
     try {
       const configPath = ctx.configPath;
@@ -3178,10 +3338,8 @@ const plugin_set_config = async (ctx, config) => {
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
       }
-      // 全局配置只写非账号键，避免切号时串设置
-      const globalOnly = Object.assign({}, currentConfig);
-      for (const k of ACCOUNT_KEYS) delete globalOnly[k];
-      fs.writeFileSync(configPath, JSON.stringify(globalOnly, null, 2), "utf-8");
+      // 所有实例共用同一份设置，全量写入，改一处全部生效
+      fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
       // 自己写的配置不算“其他实例修改”，同步 mtime 避免无意义的热加载日志
       cfgPathRef = configPath;
       try {
@@ -3672,7 +3830,77 @@ function startLikeBackLoop (ctx) {
   if (dailyTimer.unref) dailyTimer.unref();
 }
 
+function parseIdList (value) {
+  return String(value || '')
+    .split(/[^0-9]+/)
+    .map(v => v.trim())
+    .filter(Boolean);
+}
+
+function shufflePick (list, count) {
+  const pool = list.slice();
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, count);
+}
+
+async function maybeReactEmojiLike (ctx, event) {
+  if (currentConfig.emojiReactionEnabled !== true) return;
+  if (event.post_type !== EventType.MESSAGE || event.message_type !== 'group') return;
+  const groupId = String(event.group_id || '').replace(/\D/g, '');
+  const senderUin = String((event.sender && event.sender.user_id) || event.user_id || '').replace(/\D/g, '');
+  if (!groupId || !senderUin) return;
+  const selfUin = String((ctx.core && ctx.core.selfInfo && ctx.core.selfInfo.uin) || '');
+  if (selfUin && senderUin === selfUin) return;
+  const users = parseIdList(currentConfig.emojiReactionUsers);
+  const groups = parseIdList(currentConfig.emojiReactionGroups);
+  if (!users.length && !groups.length) return;
+  if (!users.includes(senderUin) && !groups.includes(groupId)) return;
+  const msgSeq = String(event.real_seq || event.message_seq || '');
+  if (!msgSeq) return;
+  let emojiIds = Array.from(new Set(
+    parseIdList(currentConfig.emojiReactionEmojiId).map(v => v.replace(/\D/g, '')).filter(Boolean)
+  ));
+  if (!emojiIds.length) emojiIds.push('46');
+  if (currentConfig.emojiReactionRandom === true) {
+    // 随机模式忽略配置的表情 ID，从 QQ 官方静态表情（type 0/1）里抽取，数量跟随「随机回应数量」
+    // type 2/3 为动态/超级表情，本地 PNG 只是首帧，纳进来会让预览与客户端不一致
+    const official = readQQEmojiList()
+      .filter((item) => item.type === 0 || item.type === 1)
+      .map((item) => item.id);
+    const pool = official.length ? official : emojiIds;
+    const count = Math.max(1, Math.min(20, Number(currentConfig.emojiReactionRandomCount) || 5));
+    emojiIds = shufflePick(pool, Math.min(count, pool.length));
+  } else {
+    emojiIds = emojiIds.slice(0, 20);
+  }
+  for (const emojiId of emojiIds) {
+    try {
+      const ret = await ctx.core.apis.MsgApi.setEmojiLike(
+        { chatType: 2, peerUid: groupId, guildId: '' },
+        msgSeq,
+        emojiId,
+        true
+      );
+      if (ret && ret.result === 65002) {
+        // 已经回应过该表情，属于重复触发的正常情况
+        continue;
+      }
+      if (ret && ret.result !== 0) {
+        logger?.warn('[表情回应] 回应失败 seq=' + msgSeq + ' id=' + emojiId + ' code=' + ret.result + ' ' + (ret.errMsg || ''));
+      }
+    } catch (e) {
+      logger?.warn('[表情回应] 回应异常 id=' + emojiId + ': ' + ((e && e.message) || e));
+    }
+  }
+}
+
 const plugin_onmessage = async (_ctx, event) => {
+  // ===== 表情回应 =====
+  await maybeReactEmojiLike(_ctx, event);
+
   // ===== 红包统计指令 =====
   if (event.post_type === EventType.MESSAGE && /^#红包统计$/.test(String(event.raw_message || '').trim())) {
     try {
@@ -3737,19 +3965,25 @@ const plugin_onmessage = async (_ctx, event) => {
         return;
       }
       const info = await _ctx.core.apis.UserApi.getUserDetailInfoByUin(uin);
-      const lv = info && info.detail && info.detail.commonExt && info.detail.commonExt.qqLevel;
-      if (!lv) {
-        await sendMessage(_ctx.actions, event, '查询失败：资料不可见（可能对方设置了隐私）', _ctx.adapterName, _ctx.pluginManager.config);
-        return;
+      const detail = (info && info.detail) || {};
+      const lv = detail.commonExt && detail.commonExt.qqLevel;
+      const crown = Number(lv && lv.crownNum) || 0;
+      const sun = Number(lv && lv.sunNum) || 0;
+      const moon = Number(lv && lv.moonNum) || 0;
+      const star = Number(lv && lv.starNum) || 0;
+      const penguin = Number(lv && lv.penguinNum) || 0;
+      let level = penguin * 256 + crown * 64 + sun * 16 + moon * 4 + star;
+      let nick = (detail.simpleInfo && detail.simpleInfo.coreInfo && detail.simpleInfo.coreInfo.nick) || '';
+      let icons = '🐧'.repeat(Math.min(penguin, 4)) + '👑'.repeat(Math.min(crown, 4)) + '☀️'.repeat(Math.min(sun, 4)) + '🌙'.repeat(Math.min(moon, 4)) + '⭐'.repeat(Math.min(star, 4));
+      if (level === 0) {
+        const alt = await queryVipQQLevel(_ctx, uin);
+        if (alt) {
+          level = alt.level;
+          icons = '';
+          if (!nick) nick = alt.nick;
+        }
       }
-      const crown = Number(lv.crownNum) || 0;
-      const sun = Number(lv.sunNum) || 0;
-      const moon = Number(lv.moonNum) || 0;
-      const star = Number(lv.starNum) || 0;
-      const penguin = Number(lv.penguinNum) || 0;
-      const level = penguin * 256 + crown * 64 + sun * 16 + moon * 4 + star;
-      const nick = (info.detail.simpleInfo && info.detail.simpleInfo.coreInfo && info.detail.simpleInfo.coreInfo.nick) || (event.sender && event.sender.nickname) || uin;
-      const icons = '🐧'.repeat(Math.min(penguin, 4)) + '👑'.repeat(Math.min(crown, 4)) + '☀️'.repeat(Math.min(sun, 4)) + '🌙'.repeat(Math.min(moon, 4)) + '⭐'.repeat(Math.min(star, 4));
+      nick = nick || (event.sender && event.sender.nickname) || uin;
       const msg = nick + ' 的 QQ 等级：LV' + level + (icons ? '\n' + icons : '');
       await sendMessage(_ctx.actions, event, msg, _ctx.adapterName, _ctx.pluginManager.config);
     } catch (e) {
@@ -3850,6 +4084,22 @@ const plugin_cleanup = async () => {
   }
   msgListenerId = null;
   msgServiceRef = null;
+  try {
+    if (imageTamperObApiRef && typeof imageTamperObOrig === 'function') {
+      imageTamperObApiRef.sendMsgWithOb11UniqueId = imageTamperObOrig;
+      delete imageTamperObApiRef.__hulibotImageTamperObVersion;
+    }
+  } catch (e) {}
+  imageTamperObApiRef = null;
+  imageTamperObOrig = null;
+  try {
+    if (imageTamperCoreApiRef && typeof imageTamperCoreOrig === 'function') {
+      imageTamperCoreApiRef.sendMsg = imageTamperCoreOrig;
+      delete imageTamperCoreApiRef.__hulibotImageTamperCoreVersion;
+    }
+  } catch (e) {}
+  imageTamperCoreApiRef = null;
+  imageTamperCoreOrig = null;
 };
 
 export { plugin_cleanup, plugin_config_controller, plugin_config_ui, plugin_get_config, plugin_init, plugin_on_config_change, plugin_onmessage, plugin_onevent, plugin_set_config };
