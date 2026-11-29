@@ -231,10 +231,39 @@ const QZONE_BUILTIN_COMMENTS = [
 // 定时拉取好友动态（GetFriendFeeds），给最近发的新说说点赞（DoLike）。
 // 依赖 QQ 空间网页侧的 p_skey / skey，由内核的 getCookies 提供。
 
-let qzoneLastRunAt = 0;
-let qzoneRunning = false;
 let qzonePostRunning = false;
 let qqSignRunning = false;
+
+// 插件热重载会重新 import 本模块并再跑一遍 plugin_init，但旧模块实例的
+// setInterval 不会自动停。若不统一登记并清理，重载几次就会有好几套定时器
+// 并发跑同一批动态，导致同一条说说被重复点赞/评论。
+// 定时器集合挂在 globalThis 上，这样新实例初始化时能清掉旧实例遗留的定时器。
+const LOOP_TIMERS_KEY = Symbol.for('hulibot.builtin.loopTimers');
+function loopTimerSet () {
+  if (!globalThis[LOOP_TIMERS_KEY]) globalThis[LOOP_TIMERS_KEY] = new Set();
+  return globalThis[LOOP_TIMERS_KEY];
+}
+function trackTimer (timer) {
+  loopTimerSet().add(timer);
+  return timer;
+}
+function clearLoopTimers () {
+  const set = loopTimerSet();
+  for (const timer of set) {
+    try { clearInterval(timer); } catch (e) {}
+  }
+  set.clear();
+}
+
+// 秒赞的运行态同样跨模块实例共享，避免重载后新实例认不出旧实例正在跑。
+const QZONE_LOOP_STATE_KEY = Symbol.for('hulibot.builtin.qzoneLoopState');
+function qzoneLoopState () {
+  if (!globalThis[QZONE_LOOP_STATE_KEY]) {
+    globalThis[QZONE_LOOP_STATE_KEY] = { lastRunAt: 0, running: false };
+  }
+  return globalThis[QZONE_LOOP_STATE_KEY];
+}
+const QZONE_TICK_LOCK_KEY = Symbol.for('hulibot.builtin.qzoneTickLock');
 
 function bknHash (key) {
   let h = 5381;
@@ -669,6 +698,21 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
 
 /** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
 async function qzoneLikeTick (ctx, options = {}) {
+  // 进程内互斥：自动循环、手动触发、以及重载前未跑完的旧一轮，都可能同时进来，
+  // 若并发处理同一批动态就会对同一条说说重复点赞/评论。
+  const lock = globalThis[QZONE_TICK_LOCK_KEY] || (globalThis[QZONE_TICK_LOCK_KEY] = { busy: false });
+  if (lock.busy) {
+    return { total: 0, liked: 0, commented: 0, skipped: 0, failed: 0, busy: true };
+  }
+  lock.busy = true;
+  try {
+    return await qzoneLikeTickInner(ctx, options);
+  } finally {
+    lock.busy = false;
+  }
+}
+
+async function qzoneLikeTickInner (ctx, options = {}) {
   const auth = await qzoneAuth(ctx);
   const data = await qzoneRpc(
     auth,
@@ -805,21 +849,22 @@ async function qzoneLikeTick (ctx, options = {}) {
 
 /** 30 秒心跳：开关和间隔都读 currentConfig，配置热加载后自动生效 */
 function startQzoneLikeLoop (ctx) {
-  setInterval(() => {
+  trackTimer(setInterval(() => {
     const anyEnabled = currentConfig.qzoneLikeEnabled === true || currentConfig.qzoneCommentEnabled === true;
     if (!anyEnabled) return;
     const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
     // 间隔上下浮动 15%，避免每次都在同一时间点醒来
     const intervalJitter = 0.85 + Math.random() * 0.3;
-    if (Date.now() - qzoneLastRunAt < intervalMin * 60000 * intervalJitter) return;
-    if (qzoneRunning) return;
-    qzoneRunning = true;
-    qzoneLastRunAt = Date.now();
+    const state = qzoneLoopState();
+    if (Date.now() - state.lastRunAt < intervalMin * 60000 * intervalJitter) return;
+    if (state.running) return;
+    state.running = true;
+    state.lastRunAt = Date.now();
     qzoneLikeTick(ctx)
       .then((r) => ctx.logger.info('[秒赞] 本轮完成 ' + JSON.stringify(r)))
       .catch((e) => ctx.logger.warn('[秒赞] 执行失败: ' + ((e && e.message) || e)))
-      .finally(() => { qzoneRunning = false; });
-  }, 30000);
+      .finally(() => { state.running = false; });
+  }, 30000));
 }
 
 // ==================== QQ 等级加速（每日打卡） ====================
@@ -1652,7 +1697,7 @@ function formatLevelReport (out) {
 }
 
 function startQqSignLoop (ctx) {
-  setInterval(() => {
+  trackTimer(setInterval(() => {
     if (currentConfig.qqSignAutoEnabled !== true) return;
     if (currentConfig.qqSignPanelScheduled === true) return;
     if (qqSignRunning) return;
@@ -1666,7 +1711,7 @@ function startQqSignLoop (ctx) {
       })
       .catch((e) => ctx.logger.warn('[打卡] 执行失败: ' + ((e && e.message) || e)))
       .finally(() => { qqSignRunning = false; });
-  }, 60000);
+  }, 60000));
 }
 
 // ==================== QQ 空间自动发说说 ====================
@@ -1856,7 +1901,7 @@ async function qzonePublishOnce (ctx) {
 }
 
 function startPostCleanupLoop (ctx) {
-  setInterval(async () => {
+  trackTimer(setInterval(async () => {
     const list = loadPostPending(ctx);
     if (!list.length) return;
     const now = Date.now();
@@ -1881,12 +1926,12 @@ function startPostCleanupLoop (ctx) {
       }
     }
     savePostPending(ctx, rest);
-  }, 60000);
+  }, 60000));
 }
 
 
 function startQzonePostLoop (ctx) {
-  setInterval(() => {
+  trackTimer(setInterval(() => {
     if (currentConfig.qzonePostEnabled !== true) return;
     const hasText = String(currentConfig.qzonePostText || '').trim().length > 0;
     const hasImages = String(currentConfig.qzonePostImages || '').trim().length > 0;
@@ -1917,7 +1962,7 @@ function startQzonePostLoop (ctx) {
       })
       .catch((e) => ctx.logger.warn('[说说] 发布失败: ' + ((e && e.message) || e)))
       .finally(() => { qzonePostRunning = false; });
-  }, 60000);
+  }, 60000));
 }
 
 // 日志上限 2MB，超过就只保留最后 256KB，避免长期运行把磁盘写满
@@ -2660,6 +2705,8 @@ function readQQEmojiList () {
 
 const plugin_init = async (ctx) => {
   logger = ctx.logger;
+  // 热重载时旧模块实例的定时器不会自己停，先清掉再重新挂，避免多套循环并发。
+  clearLoopTimers();
   logger.info("hulibot 内置插件已初始化");
   syncImageTamperState();
   installDragonTagHook(ctx);
@@ -2678,7 +2725,7 @@ const plugin_init = async (ctx) => {
   };
   onSessionReady();
   if (!sessionReady) {
-    sessionTimer = setInterval(onSessionReady, 5000);
+    sessionTimer = trackTimer(setInterval(onSessionReady, 5000));
     if (sessionTimer.unref) sessionTimer.unref();
   }
   plugin_config_ui = ctx.HulibotConfig.combine(
@@ -3890,11 +3937,11 @@ async function likeBackDailyTick (ctx, options = {}) {
 }
 
 function startLikeBackLoop (ctx) {
-  const autoTimer = setInterval(() => {
+  const autoTimer = trackTimer(setInterval(() => {
     likeBackAutoTick(ctx).catch(() => {});
-  }, 60000);
+  }, 60000));
   if (autoTimer.unref) autoTimer.unref();
-  const dailyTimer = setInterval(() => {
+  const dailyTimer = trackTimer(setInterval(() => {
     if (currentConfig.likeBackDailyEnabled !== true) return;
     if (Date.now() < likeBackScheduledAt()) return;
     const today = dayKey();
@@ -3902,7 +3949,7 @@ function startLikeBackLoop (ctx) {
     likeBackDailyTick(ctx).then((r) => {
       if (r) writeRunMark(ctx, 'likeback-daily-last.json', { date: today });
     }).catch(() => {});
-  }, 30000);
+  }, 30000));
   if (dailyTimer.unref) dailyTimer.unref();
 }
 
@@ -4150,6 +4197,8 @@ async function sendMessage(actions, event, message, adapter, config) {
 
 /** 卸载时摘掉消息监听，避免重载后重复挂载 */
 const plugin_cleanup = async () => {
+  // 清掉所有定时器，否则重载后旧循环会继续跑，和新的循环一起重复点赞/评论。
+  clearLoopTimers();
   try {
     if (msgServiceRef && msgListenerId !== null && typeof msgServiceRef.removeKernelMsgListener === 'function') {
       msgServiceRef.removeKernelMsgListener(String(msgListenerId));
