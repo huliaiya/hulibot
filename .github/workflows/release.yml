@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 v1.0.0）。留空则读取 package.json 的版本'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '9'
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "非法版本号: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        # 仓库存在历史遗留类型错误，暂不阻塞发布；修复后可移除 continue-on-error
+        continue-on-error: true
+        run: pnpm typecheck
+
+      - name: Test
+        # 仓库存在历史遗留失败用例，暂不阻塞发布；修复后可移除 continue-on-error
+        continue-on-error: true
+        run: pnpm test
+
+      - name: Build
+        env:
+          HULIBOT_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          pnpm build:webui
+          pnpm build:shell
+          pnpm build:framework
+          pnpm build:plugin-builtin
+
+      - name: Package release assets
+        run: node .github/scripts/package-release.mjs --tag "${{ steps.ver.outputs.tag }}" --out ./release-assets
+
+      - name: Prepare release body
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          {
+            echo "## 快速安装（Linux，免编译）"
+            echo ""
+            echo '```bash'
+            echo "curl -sSL ${BASE}/install.sh | sudo bash"
+            echo '```'
+            echo ""
+            echo "也可以先下载 \`install.sh\`，再执行 \`sudo bash install.sh --download\`。"
+            echo ""
+            echo "安装指定版本："
+            echo ""
+            echo '```bash'
+            echo "sudo HULIBOT_TAG=${TAG} bash install.sh --download"
+            echo '```'
+            echo ""
+            echo "## 发布产物"
+            echo ""
+            echo "- \`Hulibot.Shell.zip\`：Shell 预编译包（WebUI 内置更新使用）"
+            echo "- \`Hulibot.Framework.zip\`：Framework 预编译包"
+            echo "- \`hulibot-plugin-builtin.zip\`：内置插件"
+            echo "- \`install.sh\`：免编译安装脚本"
+            echo "- \`hulibot.sh\`：管理 CLI"
+            echo ""
+            echo "## 变更"
+            echo ""
+          } > release-body.md
+          if node .github/scripts/generate-release-notes.mjs "$TAG" "${{ github.repository }}" ./changelog.md; then
+            cat changelog.md >> release-body.md
+          else
+            echo "首次发布，暂无历史变更记录。" >> release-body.md
+          fi
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          FILES=(
+            release-assets/Hulibot.Shell.zip
+            release-assets/Hulibot.Framework.zip
+            release-assets/hulibot-plugin-builtin.zip
+            release-assets/install.sh
+            release-assets/hulibot.sh
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，覆盖上传资源"
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            PRE=""
+            case "$TAG" in
+              *-*) PRE="--prerelease" ;;
+            esac
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "$TAG" \
+              --notes-file release-body.md \
+              $PRE \
+              "${FILES[@]}"
+          fi

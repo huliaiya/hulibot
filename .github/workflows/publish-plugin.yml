@@ -1,0 +1,200 @@
+name: Publish Plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: '插件 ID（package.json 的 name）'
+        required: true
+        default: 'hulibot-plugin-builtin'
+        type: string
+      name:
+        description: '插件显示名称'
+        required: true
+        default: '内置插件'
+        type: string
+      version:
+        description: '插件版本（如 1.0.0）'
+        required: true
+        default: '1.0.0'
+        type: string
+      description:
+        description: '插件简介'
+        required: true
+        default: 'hulibot 内置插件'
+        type: string
+      author:
+        description: '作者'
+        required: true
+        default: 'hulibot'
+        type: string
+      tags:
+        description: '标签，逗号分隔（可留空）'
+        required: false
+        default: ''
+        type: string
+      min_version:
+        description: '最低支持的 hulibot 版本（可留空）'
+        required: false
+        default: ''
+        type: string
+      homepage:
+        description: '项目主页（可留空）'
+        required: false
+        default: ''
+        type: string
+      download_url:
+        description: '自定义下载地址（留空则构建内置插件并上传 Release）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-plugin
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '9'
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.id }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Validate inputs
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ inputs.id }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$PLUGIN_ID" | grep -Eq '^[a-z0-9][a-z0-9._-]*$'; then
+            echo "非法插件 ID: $PLUGIN_ID" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$PLUGIN_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "非法版本号: $PLUGIN_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Build builtin plugin
+        if: ${{ inputs.download_url == '' && inputs.id == 'hulibot-plugin-builtin' }}
+        env:
+          HULIBOT_VERSION: ${{ inputs.version }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:webui
+          pnpm build:plugin-builtin
+
+      - name: Package plugin
+        if: ${{ inputs.download_url == '' && inputs.id == 'hulibot-plugin-builtin' }}
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ inputs.id }}
+        run: |
+          set -euo pipefail
+          SRC="packages/hulibot-plugin-builtin"
+          OUT="plugin-package"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          cp "$SRC/dist/index.mjs" "$OUT/index.mjs"
+          cp "$SRC/package.json" "$OUT/package.json"
+          if [ -d "$SRC/webui" ]; then cp -r "$SRC/webui" "$OUT/webui"; fi
+          ( cd "$OUT" && zip -qr "../${PLUGIN_ID}.zip" . )
+
+      - name: Publish plugin release
+        if: ${{ inputs.download_url == '' && inputs.id == 'hulibot-plugin-builtin' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ inputs.id }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="plugin-${PLUGIN_ID}-v${PLUGIN_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${PLUGIN_ID}.zip" --clobber
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Plugin ${PLUGIN_ID} v${PLUGIN_VERSION}" \
+              --notes "插件 ${PLUGIN_ID} v${PLUGIN_VERSION}" \
+              "${PLUGIN_ID}.zip"
+          fi
+
+      - name: Resolve download URL
+        id: url
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ inputs.id }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+          INPUT_DOWNLOAD_URL: ${{ inputs.download_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_DOWNLOAD_URL" ]; then
+            URL="$INPUT_DOWNLOAD_URL"
+          else
+            URL="https://github.com/${{ github.repository }}/releases/download/plugin-${PLUGIN_ID}-v${PLUGIN_VERSION}/${PLUGIN_ID}.zip"
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "下载地址: $URL"
+
+      - name: Update plugins branch index
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ inputs.id }}
+          PLUGIN_NAME: ${{ inputs.name }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+          PLUGIN_DESC: ${{ inputs.description }}
+          PLUGIN_AUTHOR: ${{ inputs.author }}
+          PLUGIN_TAGS: ${{ inputs.tags }}
+          PLUGIN_MIN_VERSION: ${{ inputs.min_version }}
+          PLUGIN_HOMEPAGE: ${{ inputs.homepage }}
+          PLUGIN_DOWNLOAD_URL: ${{ steps.url.outputs.url }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          git fetch origin plugins
+          git worktree add -B plugins-publish "$WORK/plugins-branch" origin/plugins
+          node .github/scripts/update-plugin-index.mjs \
+            --file "$WORK/plugins-branch/plugins.v4.json" \
+            --id "$PLUGIN_ID" \
+            --name "$PLUGIN_NAME" \
+            --version "$PLUGIN_VERSION" \
+            --description "$PLUGIN_DESC" \
+            --author "$PLUGIN_AUTHOR" \
+            --download-url "$PLUGIN_DOWNLOAD_URL" \
+            --tags "$PLUGIN_TAGS" \
+            --min-version "$PLUGIN_MIN_VERSION" \
+            --homepage "$PLUGIN_HOMEPAGE"
+          cd "$WORK/plugins-branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add plugins.v4.json
+          if git diff --cached --quiet; then
+            echo "索引无变化，跳过提交"
+          else
+            git commit -m "chore: publish plugin ${PLUGIN_ID} v${PLUGIN_VERSION}"
+            git push origin HEAD:plugins
+          fi

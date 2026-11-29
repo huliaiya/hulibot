@@ -32,3 +32,8 @@ packages/hulibot-develop/config/.env
 
 # AI tooling runtime output
 .aicode/
+
+# Release packaging output
+/release-assets/
+/plugin-package/
+*.zip
