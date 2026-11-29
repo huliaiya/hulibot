@@ -1078,6 +1078,117 @@ const DockerUpdateDialogContent: React.FC<{
   );
 };
 
+const NativeUpdateDialogContent: React.FC<{
+  currentVersion: string;
+  onClose: () => void;
+}> = ({ currentVersion, onClose }) => {
+  const [view, setView] = useState<'home' | 'versions'>('home');
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
+  const [errorMessage, setErrorMessage] = useState('');
+  const {
+    data: latestVersion,
+    loading: latestLoading,
+    error: latestError,
+  } = useRequest(WebUIManager.getLatestTag, {
+    cacheKey: 'hulibot-latest-tag',
+    staleTime: 10 * 60 * 1000,
+    cacheTime: 30 * 60 * 1000,
+  });
+
+  const hasNewer = !!(latestVersion && currentVersion && hasNewVersion(currentVersion, latestVersion));
+
+  const handleUpdate = async () => {
+    setUpdateStatus('updating');
+    setErrorMessage('');
+    try {
+      await WebUIManager.UpdateHulibot();
+      setUpdateStatus('success');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : '未知错误');
+      setUpdateStatus('error');
+    }
+  };
+
+  if (view === 'versions') {
+    return (
+      <VersionSelectDialogContent
+        currentVersion={currentVersion}
+        onClose={onClose}
+      />
+    );
+  }
+
+  if (updateStatus !== 'idle') {
+    return (
+      <UpdateDialogContent
+        currentVersion={currentVersion}
+        latestVersion={latestVersion || currentVersion || '--'}
+        status={updateStatus}
+        errorMessage={errorMessage}
+      />
+    );
+  }
+
+  return (
+    <div className='space-y-5'>
+      <div className='px-5 py-4 rounded-xl bg-default-50 dark:bg-default-100/5 border border-default-100 dark:border-default-100/10'>
+        <div className='flex items-center justify-between gap-4'>
+          <div>
+            <p className='text-xs text-default-500 uppercase tracking-wider'>当前版本</p>
+            <p className='text-lg font-mono font-bold'>v{currentVersion || '未知'}</p>
+          </div>
+          <div className='text-right'>
+            <p className='text-xs text-default-500'>最新版本</p>
+            {latestLoading
+              ? <Spinner size='sm' />
+              : latestError
+                ? <p className='text-sm font-medium text-default-400'>未知</p>
+                : (
+                  <p className={clsx('text-sm font-medium', hasNewer ? 'text-primary-500' : 'text-default-600')}>
+                    {latestVersion ? `v${latestVersion}` : '--'}
+                  </p>
+                )}
+          </div>
+        </div>
+      </div>
+
+      {latestError && (
+        <p className='text-xs text-warning-600 dark:text-warning-400 leading-relaxed'>
+          无法检查最新版本（{latestError.message}）。可直接更新到最新，或手动选择其它版本。
+        </p>
+      )}
+
+      <p className='text-xs text-default-500 leading-relaxed'>
+        更新会下载并替换程序文件，完成后需要重启 hulibot 生效。配置与登录态会保留。
+      </p>
+
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <button
+          className='text-xs text-default-500 hover:text-primary-500 underline decoration-dashed underline-offset-2 transition-colors'
+          onClick={() => setView('versions')}
+        >
+          选择其它版本…
+        </button>
+        <div className='flex gap-3'>
+          <button
+            className='px-4 py-2 text-sm rounded-lg bg-default-100 hover:bg-default-200 transition-colors text-default-700'
+            onClick={onClose}
+          >
+            取消
+          </button>
+          <button
+            className='px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed'
+            disabled={!latestError && !!latestVersion && !hasNewer}
+            onClick={handleUpdate}
+          >
+            {latestVersion && hasNewer ? `更新到 v${latestVersion}` : '更新到最新版本'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface HulibotVersionProps {
   hasBackground?: boolean;
 }
@@ -1123,7 +1234,7 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
                 <Spinner size='sm' />
               )
               : (
-                <Tooltip content={isDockerDeploy ? '点击更新' : '点击管理版本'}>
+                <Tooltip content='点击更新'>
                   <span
                     className='cursor-pointer hover:text-primary-500 transition-colors underline decoration-dashed underline-offset-2'
                     onClick={handleVersionClick}
@@ -1137,7 +1248,7 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
       />
       {isVersionModalOpen && (
         <Modal
-          title={isDockerDeploy ? 'hulibot 更新' : '版本管理'}
+          title={isDockerDeploy ? 'hulibot 更新' : '更新 hulibot'}
           size='lg'
           hideFooter
           onClose={() => setIsVersionModalOpen(false)}
@@ -1150,7 +1261,7 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
                 />
               )
               : (
-                <VersionSelectDialogContent
+                <NativeUpdateDialogContent
                   currentVersion={currentVersion || ''}
                   onClose={() => setIsVersionModalOpen(false)}
                 />
