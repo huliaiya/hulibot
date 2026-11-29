@@ -2,6 +2,14 @@
 
 hulibot 的 Docker 部署方式。另一种部署方式是原生一键脚本，见项目根目录的 `install.sh` 和 `README.md`。
 
+`install.sh` 是统一入口，会自动识别系统环境：原生可用时默认原生部署，原生不可用（Alpine/musl、内存不足、无包管理器）且已装 Docker 时自动改用 Docker，也可用 `--docker` 强制容器部署。
+
+```bash
+sudo bash install.sh --docker   # 自动生成 compose 配置、构建并启动容器
+sudo bash install.sh --update   # 重新构建并重启
+sudo bash install.sh --uninstall
+```
+
 ## 支持矩阵
 
 | 目标 | 状态 | 说明 |
@@ -42,6 +50,8 @@ docker compose up -d --build
 docker logs -f hulibot
 ```
 
+如果手里只有 `install.sh`（没有源码），执行 `sudo bash install.sh --docker` 即可：脚本会下载源码到 `/opt/hulibot-docker`（可用 `HULIBOT_DOCKER_DIR` 覆盖）并完成构建启动。
+
 日志里会出现：
 
 ```
@@ -56,6 +66,8 @@ docker logs -f hulibot
 1. 首次登录会强制修改 WebUI 密码；
 2. 进入「QQ 登录」扫码；
 3. 进入「网络配置 → 新建 → WebSocket 客户端」，填你机器人框架的地址。
+
+Docker 与原生安装产出的 `Hulibot.Shell.zip` 使用同一份构建产物；WebUI 的「更新 hulibot」在容器模式下会写更新请求文件，由容器内的 `docker/host-updater.sh` 与 `hulibot-updater.timer` 在宿主机侧完成替换，容器本身不需要重新 `build`。
 
 ## 接入框架
 
@@ -130,8 +142,15 @@ HULIBOT_IMAGE=registry.example.com/you/hulibot:0.0.1 ./update.sh --pull
 原生安装的更新：
 
 ```bash
+# 下载模式：重新拉取最新预编译包（免编译）
+sudo bash install.sh --update
+
+# 源码模式：拉取源码后重新编译
 git pull --ff-only
 sudo bash install.sh --update
+
+# 安装指定版本
+sudo HULIBOT_TAG=v1.0.0 bash install.sh --download
 ```
 
 ## 构建参数

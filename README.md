@@ -14,33 +14,62 @@
 
 ## 快速开始
 
-源码不包含 QQ 安装包，两种方式都会在安装或构建时自动下载并安装 LinuxQQ。
+源码不包含 QQ 安装包，安装脚本会在安装时自动下载并安装 LinuxQQ。
 
-原生安装（Debian / Ubuntu、RHEL / Fedora，需要 root）：
+`install.sh` 是唯一的安装入口，会自动识别系统环境并选择原生或 Docker 部署：
+
+- 原生可用时默认原生安装；检测到 Docker 时，交互式安装会询问是否改用 Docker。
+- 原生不可用（Alpine/musl、内存不足、无 apt/dnf）且已装 Docker 时自动改用 Docker。
+- 也可用 `--native` / `--docker` 强制指定部署方式。
+
+### 方式一：下载预编译包安装（推荐，免编译）
+
+每个 `v*` 版本都会由 GitHub Actions 自动构建并发布，安装机器上不需要 Node.js / pnpm：
 
 ```bash
-sudo bash install.sh --check   # 只检查环境，不改动系统
-sudo bash install.sh           # 装 QQ + 编译 + 部署 + 注册 systemd（无 systemd 时用进程模式）
+curl -sSL https://github.com/huliaiya/hulibot/releases/latest/download/install.sh | sudo bash
+```
+
+也可以先下载 `install.sh`，再显式走下载模式：
+
+```bash
+sudo bash install.sh --download
+```
+
+安装指定版本：
+
+```bash
+sudo HULIBOT_TAG=v1.0.0 bash install.sh --download
+```
+
+`--download` 会从 Release 下载 `Hulibot.Shell.zip` 并解压部署，跳过编译；内置插件与管理 CLI 也会一并安装。
+
+### 方式二：源码安装（开发或自定义）
+
+```bash
+sudo bash install.sh --check   # 只检查环境与可用部署方式，不改动系统
+sudo bash install.sh           # 自动选择原生/Docker：装 QQ + 编译 + 部署 + 注册 systemd（无 systemd 时用进程模式）
 hulibot start                  # systemd 会自启动；无 systemd 时用这一步拉起
 hulibot webui                  # 打印带 token 的 WebUI 地址
 hulibot doctor                 # 安装后自检
 ```
 
-更新与卸载：
+### Docker 部署
+
+在源码目录或独立脚本都可以直接走容器部署（自动生成 compose 配置并启动）：
 
 ```bash
-sudo bash install.sh --update
+sudo bash install.sh --docker
+```
+
+装完后 `--update`、`--uninstall`、`--doctor` 在 Docker 模式下同样可用；数据落在 `./data` 与 `./qq-config`，更新不会丢登录态。更详细的容器说明见 [docker/README.md](docker/README.md)。
+
+### 更新与卸载
+
+```bash
+sudo bash install.sh --update   # 原生：下载模式重新下载、源码模式 git pull 重编；Docker：重新构建并重启
 sudo bash install.sh --uninstall
 ```
-
-Docker（镜像内自带 QQ）：
-
-```bash
-docker compose up -d --build
-docker logs -f hulibot
-```
-
-更详细的容器说明见 [docker/README.md](docker/README.md)。
 
 ---
 
@@ -74,7 +103,7 @@ qq 可执行文件（Electron）
   → hulibot-onebot（协议适配：OneBot 11 action 分发与事件上报）
 ```
 
-**一个 QQ 进程 = 一个账号 = 一个实例**。每个实例自带独立的 WebUI 端口与令牌，多个实例之间通过共享配置目录保持一致，通过独立 `HOME` 隔离 QQ 数据。
+**一个 QQ 进程 = 一个账号 = 一个实例**。多个实例共享同一套配置与插件，QQ 数据通过独立 `HOME` 隔离；对外只有一个 WebUI 面板入口，由面板统一代理各实例。
 
 ---
 
@@ -116,6 +145,7 @@ pnpm install
 
 pnpm build:webui           # WebUI 前端 → packages/hulibot-webui-frontend/dist
 pnpm build:shell           # 后端 + 宿主层 → packages/hulibot-shell/dist/hulibot.mjs
+pnpm build:framework       # Framework 宿主层 → packages/hulibot-framework/dist/hulibot.mjs
 pnpm build:plugin-builtin  # 内置插件 → packages/hulibot-plugin-builtin/dist/index.mjs
 pnpm build:openapi         # 生成 OpenAPI 文档
 ```
@@ -174,12 +204,41 @@ DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot \
 ### 3.5 Docker
 
 ```bash
+sudo bash install.sh --docker   # 自动生成 compose 配置、构建镜像并启动容器
+sudo bash install.sh --update   # 重新构建并重启容器
+sudo bash install.sh --doctor   # 查看容器状态与日志
+```
+
+也可以手动在源码目录执行：
+
+```bash
 docker compose up -d --build
 docker logs -f hulibot
 ./update.sh          # 更新已部署容器
 ```
 
 多架构构建、端口映射、数据卷说明见 [docker/README.md](docker/README.md)。
+
+### 3.6 发布版本
+
+正式版本由 `.github/workflows/release.yml` 自动构建并发布，无需本地打包。
+
+触发方式二选一：
+
+- 推送 `v*` 标签（推荐）：`git tag v1.0.0 && git push origin v1.0.0`
+- 在 Actions 页面手动运行 `Release` 工作流，填写版本号
+
+工作流会依次执行 `typecheck` → `test` → `build:webui`/`build:shell`/`build:framework`/`build:plugin-builtin`，再用 `.github/scripts/package-release.mjs` 打包并创建 GitHub Release。发布产物：
+
+| 产物 | 说明 |
+|---|---|
+| `Hulibot.Shell.zip` | Shell 预编译包（含 `loader.cjs` 与生产依赖），`install.sh --download` 和 WebUI 在线更新都用它 |
+| `Hulibot.Framework.zip` | Framework 预编译包 |
+| `hulibot-plugin-builtin.zip` | 内置插件包 |
+| `install.sh` | 已把 `HULIBOT_TAG` 固定到当前版本的安装脚本 |
+| `hulibot.sh` | 管理 CLI |
+
+带 `-` 的版本号（如 `v1.0.0-beta.1`）会自动标记为预发布。WebUI 的「更新 hulibot」按钮下载的正是这些资产。
 
 ---
 
@@ -190,7 +249,7 @@ docker logs -f hulibot
 | 维度 | 是否共享 | 说明 |
 |---|---|---|
 | QQ 数据目录 | ❌ 独立 | 每个实例独立 `HOME`，如 `/root/.config-b` |
-| WebUI 端口 / 令牌 | ❌ 独立 | 各自 `config/webui.json` |
+| WebUI 端口 / 令牌 | ✅ 单一入口 | 对外只有面板一个 WebUI（默认 1314），端口与 token 只需记这一份；实例内部监听端口由面板自动分配并代理 |
 | `hulibot.json` | ✅ 共享 | 软链到主实例，改一处全部生效 |
 | `onebot11.json` | ✅ 共享 | 同上 |
 | `hulibot_protocol.json` | ✅ 共享 | 同上 |
@@ -198,6 +257,8 @@ docker logs -f hulibot
 | `passkey.json` | ❌ 独立 | 通行密钥按实例保存 |
 
 实例目录形如 `/opt/hulibot`、`/opt/hulibot-b`、`/opt/hulibot-e`，配置文件在 `<workdir>/config/`，插件代码在 `<workdir>/plugins/`。
+
+用户只需要记住一个地址：`http://<服务器IP>:1314/webui`。切换账号在面板的「机器人实例」里选择，实例的后台进程会各自监听内部端口，由面板统一代理，无需分别访问。
 
 ### 4.2 创建与移除
 
@@ -209,7 +270,7 @@ POST /api/Instances/Remove   {"name":"hulibot-b"}
 POST /api/Instances/GetInstances
 ```
 
-创建时会自动完成：建目录、分配空闲端口、写入固定 token（默认 `hulibot123`，可用 `PANEL_INSTANCE_WEBUI_TOKEN` 覆盖）、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。创建弹窗提交后会立即关闭，启动过程在后台完成，列表轮询显示状态。
+创建时会自动完成：建目录、为实例分配内部监听端口、写入与面板一致的固定 token（默认 `hulibot123`，可用 `PANEL_INSTANCE_WEBUI_TOKEN` 覆盖）、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。创建弹窗提交后会立即关闭，启动过程在后台完成，列表轮询显示状态。
 
 新建实例的插件代码目录也会软链到主实例，避免出现「能收消息但没有插件响应」的情况。
 
@@ -488,6 +549,40 @@ ALL /api/Instances/Proxy/<实例名>/<原接口路径>
 
 实现细节见 [docs/抢红包插件实现说明.md](docs/抢红包插件实现说明.md)。
 
+### 7.4 插件商店与发布
+
+插件商店索引存放在本仓库的 `plugins` 分支，文件为 `plugins.v4.json`：
+
+```json
+{
+  "version": "1",
+  "updateTime": "2026-11-16T00:00:00.000Z",
+  "plugins": [
+    {
+      "id": "hulibot-plugin-builtin",
+      "name": "内置插件",
+      "version": "1.0.0",
+      "description": "hulibot 内置插件",
+      "author": "hulibot",
+      "downloadUrl": "https://github.com/huliaiya/hulibot/releases/download/plugin-xxx/hulibot-plugin-builtin.zip",
+      "tags": ["官方", "内置"],
+      "minVersion": "0.0.1"
+    }
+  ]
+}
+```
+
+WebUI 的插件商店从 `https://raw.githubusercontent.com/huliaiya/hulibot/plugins/plugins.v4.json` 读取索引（GitHub 不可达时自动走镜像），点击安装会下载 `downloadUrl` 指向的 zip 并解压到 `<workdir>/plugins/<id>/`，插件自带的 `data/` 目录在升级时会保留。
+
+发布插件到商店有两种方式：
+
+- 自动：在 Actions 页面运行 `Publish Plugin` 工作流，填写 id / 名称 / 版本 / 描述等。留空下载地址时，工作流会构建内置插件、上传到 `plugin-<id>-v<version>` 标签的 Release，再调用 `.github/scripts/update-plugin-index.mjs` 更新 `plugins` 分支索引。
+- 手动：把插件 zip 上传到你自己的 Release，然后运行同一个工作流并在「自定义下载地址」里填 zip 地址，工作流只更新索引。
+
+工作流提交索引时会直接推送 `plugins` 分支，索引更新后各实例在插件商店刷新即可看到新版本。
+
+完整机制、字段说明与手动发布步骤见 [docs/插件商店与plugins分支.md](docs/插件商店与plugins分支.md)。
+
 ---
 
 ## 八、配置与数据
@@ -496,8 +591,8 @@ ALL /api/Instances/Proxy/<实例名>/<原接口路径>
 
 | 文件 | 位置 | 说明 |
 |---|---|---|
-| `webui.json` | `<workdir>/config/` | 端口、token、主题、访问控制 |
-| `webui-runtime.json` | `<workdir>/config/` | 运行时实际端口与进程号 |
+| `webui.json` | `<workdir>/config/` | 端口、token、主题、访问控制（面板对外唯一入口使用主实例的这份） |
+| `webui-runtime.json` | `<workdir>/config/` | 实例内部运行时端口与进程号 |
 | `hulibot.json` | `<workdir>/config/` | 核心配置（日志级别、抓包后端、bypass） |
 | `hulibot_<uin>.json` | `<workdir>/config/` | 账号级核心配置 |
 | `onebot11_<uin>.json` | `<workdir>/config/` | OneBot 网络端点配置 |
@@ -518,6 +613,20 @@ ALL /api/Instances/Proxy/<实例名>/<原接口路径>
 | `HULIBOT_DISABLE_BYPASS` | 设为 `1` 时跳过 bypass 启用 |
 | `HULIBOT_QQ_BINARY` | QQ 可执行文件路径 |
 | `HULIBOT_ENABLE_VERBOSE_LOG` | 设为 `1` 打开原生层详细日志 |
+
+安装脚本相关变量（仅 `install.sh` 使用）：
+
+| 变量 | 作用 |
+|---|---|
+| `HULIBOT_DIR` | 数据目录，默认 `/opt/hulibot` |
+| `HULIBOT_REPO` | 预编译包仓库，默认 `huliaiya/hulibot` |
+| `HULIBOT_TAG` | 预编译包版本，默认 `latest`；Release 内的 `install.sh` 会固定为当前版本 |
+| `HULIBOT_DOWNLOAD_URL` | 直接指定 `Hulibot.Shell.zip` 地址，优先级最高 |
+| `HULIBOT_DOCKER_DIR` | Docker 部署目录（独立脚本无源码时），默认 `/opt/hulibot-docker` |
+| `HULIBOT_IMAGE` | Docker 镜像名，默认 `hulibot:0.0.1` |
+| `GITHUB_PROXY` | GitHub 下载加速前缀，作用于预编译包与 QQ 安装包 |
+| `NPM_REGISTRY` / `PNPM_HOME` | npm 镜像与 pnpm 安装目录 |
+| `HULIBOT_WEBUI_SECRET_KEY` | 安装时固定 WebUI token，默认 `hulibot123` |
 
 ### 8.3 运行数据
 
@@ -549,7 +658,7 @@ QQ 在令牌失效后会把账号从本地快捷登录列表里删掉。hulibot 
 
 **端口被占用**
 
-实例启动时端口会顺延，实际端口写在 `webui-runtime.json`，实例页显示的是运行时端口。
+实例内部监听端口由面板自动分配，被占用时会顺延，实际端口写在 `webui-runtime.json`；对外访问始终是面板的 1314 入口，实例页显示的只是内部端口，不影响使用。
 
 ---
 
