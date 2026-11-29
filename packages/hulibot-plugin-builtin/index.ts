@@ -1184,6 +1184,95 @@ async function claimBenefitCoupon (ctx, options = {}) {
   return { tried: Math.min(3, candidates.length), claimed: null, failed, total: items.length };
 }
 
+// ==================== 福利社 · 福利积分每日签到 ====================
+// club.vip.qq.com/qqvip/vip-score：GET 接口，g_tk 用 club.vip.qq.com 域的 p_skey 计算。
+// 先查 getTaskInfo.isTodaySigned，未签再 ExecAct；data.code === 0 成功，-4020 视为今日已签。
+const VIP_SCORE_BASE = 'https://club.vip.qq.com/qqvip/api/vip-score';
+const VIP_SCORE_REFERER = 'https://club.vip.qq.com/qqvip/vip-score/sign-in?_wwv=68&_wv=16777221';
+const VIP_SCORE_UA = 'Mozilla/5.0 (Linux; Android 11; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.8103.50 Mobile Safari/537.36 V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI WebP/0.4.1 AppId/537402595';
+const VIP_SCORE_SIGN_RULE = '63460_0ef7a815';
+
+async function vipScoreAuth (ctx) {
+  const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
+  if (!uin) throw new Error('未登录');
+  let cookies = {};
+  for (const domain of ['club.vip.qq.com', 'vip.qq.com', 'qzone.qq.com']) {
+    try {
+      const c = await ctx.core.apis.UserApi.getCookies(domain);
+      if (c && c.p_skey) { cookies = c; break; }
+    } catch {}
+  }
+  const pskey = String((cookies && cookies['p_skey']) || '');
+  if (!pskey) throw new Error('会员域取票失败');
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(cookies || {})) {
+    if (v === undefined || v === null || v === '') continue;
+    parts.push(k + '=' + String(v));
+  }
+  parts.push('uin=o' + uin, 'p_uin=o' + uin);
+  return { uin, gtk: bknHash(pskey), cookie: parts.join('; ') };
+}
+
+async function vipScoreGet (auth, name, extra) {
+  const url = VIP_SCORE_BASE + '/' + name + '?g_tk=' + auth.gtk + (extra ? '&' + extra : '');
+  const resp = await fetch(url, {
+    headers: {
+      Cookie: auth.cookie,
+      'User-Agent': VIP_SCORE_UA,
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      'X-Requested-With': 'com.tencent.mobileqq',
+      Referer: VIP_SCORE_REFERER
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  const text = await resp.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('响应非 JSON: ' + text.slice(0, 100));
+  }
+}
+
+async function vipScoreSign (ctx) {
+  const auth = await vipScoreAuth(ctx);
+  const task = await vipScoreGet(auth, 'getTaskInfo', '');
+  if (Number(task.code) !== 0 || !task.data) {
+    throw new Error('getTaskInfo 失败: code=' + task.code + ' ' + (task.message || ''));
+  }
+  const signInfo = task.data.signInfo || {};
+  const before = await vipScoreGet(auth, 'GetScore', '').catch(() => null);
+  const scoreBefore = before && before.data ? Number(before.data.score) : null;
+  if (signInfo.isTodaySigned === true) {
+    return { already: true, continuedDays: signInfo.continuedDays, score: scoreBefore, scoreBefore };
+  }
+  // 活动参数可能随活动轮换，优先从 getTaskInfo 里抓，兜底默认值
+  let rule: string = VIP_SCORE_SIGN_RULE;
+  try {
+    const m = /(\d{4,6}_[0-9a-f]{8})/.exec(JSON.stringify(task.data));
+    if (m && m[1]) rule = m[1];
+  } catch {}
+  const args = Buffer.from(JSON.stringify([rule]), 'utf-8').toString('base64');
+  const r = await vipScoreGet(auth, 'ExecAct', 'isomorphism-args=' + encodeURIComponent(args));
+  const inner = (r && r.data) || {};
+  const code = Number(inner.code);
+  if (Number(r.code) === 0 && code === 0) {
+    let packetName = '';
+    try {
+      packetName = String(inner.data.op[0].packet[0].name || '');
+    } catch {}
+    const after = await vipScoreGet(auth, 'GetScore', '').catch(() => null);
+    const scoreAfter = after && after.data ? Number(after.data.score) : null;
+    ctx.logger.info('[福利积分] 签到成功 ' + (packetName || '') + (scoreAfter !== null ? ' 积分 ' + scoreBefore + '→' + scoreAfter : ''));
+    return { already: false, success: true, packetName, billNo: inner.data && inner.data.bill_no, scoreBefore, scoreAfter };
+  }
+  if (code === -4020) {
+    ctx.logger.info('[福利积分] 今日已签（-4020）');
+    return { already: true, continuedDays: signInfo.continuedDays, score: scoreBefore, scoreBefore };
+  }
+  throw new Error('ExecAct 失败: code=' + code + ' ' + (inner.msg || inner.info || ''));
+}
+
 // ==================== QQ 大会员签到 ====================
 const BIG_VIP_BASE = 'https://h5.qzone.qq.com';
 const BIG_VIP_UA = 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36 V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI';
@@ -1435,7 +1524,7 @@ async function blindBoxPublish (ctx) {
 }
 
 async function runLevelAcceleration (ctx) {
-  const out = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null };
+  const out = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null, vipScore: null };
   try {
     out.sign = await qqSignTick(ctx, { force: true });
   } catch (e) {
@@ -1471,6 +1560,12 @@ async function runLevelAcceleration (ctx) {
     out.blindBox = await blindBoxPublish(ctx);
   } catch (e) {
     out.blindBoxError = String((e && e.message) || e);
+  }
+  await humanPause(2000, 5000);
+  try {
+    out.vipScore = await vipScoreSign(ctx);
+  } catch (e) {
+    out.vipScoreError = String((e && e.message) || e);
   }
   writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
   return out;
@@ -1529,6 +1624,22 @@ function formatLevelReport (out) {
     lines.push('盲盒：已抽取并发布到空间' + (out.blindBox.draw && out.blindBox.draw.theme ? '（' + out.blindBox.draw.theme + '）' : ''));
   } else {
     lines.push('盲盒：失败' + (out.blindBoxError ? ' - ' + out.blindBoxError : ''));
+  }
+
+  if (out.vipScore) {
+    const v = out.vipScore;
+    const parts = [];
+    if (v.already) parts.push('今日已签');
+    else if (v.success) parts.push('签到成功' + (v.packetName ? '（' + v.packetName + '）' : ''));
+    if (v.scoreAfter !== null && v.scoreAfter !== undefined) {
+      parts.push('积分 ' + (v.scoreBefore !== null && v.scoreBefore !== undefined ? v.scoreBefore + '→' : '') + v.scoreAfter);
+    } else if (v.score !== null && v.score !== undefined) {
+      parts.push('积分 ' + v.score);
+    }
+    if (v.continuedDays !== null && v.continuedDays !== undefined) parts.push('连续 ' + v.continuedDays + ' 天');
+    lines.push('福利社：' + (parts.length ? parts.join('，') : '无'));
+  } else {
+    lines.push('福利社：失败' + (out.vipScoreError ? ' - ' + out.vipScoreError : ''));
   }
   return lines.join('\n');
 }
@@ -2798,6 +2909,14 @@ Path: ${ctx.pluginPath}`
   ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
     try {
       res.json({ code: 0, data: await runLevelAcceleration(ctx) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/qqsign/vip-score-sign", async (_req, res) => {
+    try {
+      res.json({ code: 0, data: await vipScoreSign(ctx) });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }

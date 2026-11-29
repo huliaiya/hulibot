@@ -447,6 +447,29 @@ interface RunResult {
   failed?: number;
 }
 
+type VipScoreResult = {
+  already?: boolean;
+  success?: boolean;
+  packetName?: string;
+  score?: number | null;
+  scoreBefore?: number | null;
+  scoreAfter?: number | null;
+  continuedDays?: number | null;
+};
+
+const formatVipScore = (v: VipScoreResult): string => {
+  const parts: string[] = [];
+  if (v.already) parts.push('今日已签');
+  else if (v.success) parts.push('签到成功' + (v.packetName ? '（' + v.packetName + '）' : ''));
+  if (v.scoreAfter !== null && v.scoreAfter !== undefined) {
+    parts.push('积分 ' + (v.scoreBefore !== null && v.scoreBefore !== undefined ? v.scoreBefore + '→' : '') + v.scoreAfter);
+  } else if (v.score !== null && v.score !== undefined) {
+    parts.push('积分 ' + v.score);
+  }
+  if (v.continuedDays !== null && v.continuedDays !== undefined) parts.push('连续 ' + v.continuedDays + ' 天');
+  return parts.length ? parts.join('，') : '无';
+};
+
 const MorePage = () => {
   const [view, setView] = useState<'home' | 'qzone' | 'sign' | 'likemeback' | 'tool'>('home');
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -457,6 +480,7 @@ const MorePage = () => {
   const [running, setRunning] = useState(false);
   const [signRunning, setSignRunning] = useState(false);
   const [signResult, setSignResult] = useState('');
+  const [vipScoreRunning, setVipScoreRunning] = useState(false);
   const [postRunning, setPostRunning] = useState(false);
   const [postResult, setPostResult] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -856,7 +880,8 @@ const MorePage = () => {
         parts.push('大会员：' + vip.join('、'));
       }
       if (d.blindBox) parts.push('盲盒：已发布到空间');
-      const errs = [d.browseError, d.claimError, d.benefitError, d.bigVipError, d.blindBoxError].filter(Boolean);
+      if (d.vipScore) parts.push('福利社：' + formatVipScore(d.vipScore));
+      const errs = [d.browseError, d.claimError, d.benefitError, d.bigVipError, d.blindBoxError, d.vipScoreError].filter(Boolean);
       if (errs.length) parts.push('异常：' + errs.join('；'));
       const msg = parts.length ? parts.join('；') : '没有可执行的项目';
       setSignResult(msg);
@@ -867,6 +892,23 @@ const MorePage = () => {
     } finally {
       setSignRunning(false);
       fetchSignCards();
+    }
+  };
+
+  const runVipScore = async () => {
+    try {
+      setVipScoreRunning(true);
+      const resp = await pluginFetch('/qqsign/vip-score-sign', { method: 'GET' });
+      const data = await resp.json();
+      if (data.code !== 0) throw new Error(data.message || '执行失败');
+      const v = data.data || {};
+      const msg = '福利社：' + formatVipScore(v);
+      setSignResult(msg);
+      toast.success(msg);
+    } catch (e) {
+      toast.error('执行失败: ' + (e as Error).message);
+    } finally {
+      setVipScoreRunning(false);
     }
   };
 
@@ -1479,7 +1521,7 @@ const MorePage = () => {
         <CardHeader className='flex flex-col items-start gap-1'>
           <h3 className='text-lg font-semibold text-default-700'>QQ 等级加速</h3>
           <p className='text-sm text-default-500'>
-            到设定时间自动执行整套等级任务：每日打卡、浏览好友说说、领取加速奖励、福利社领券、大会员签到、AI 盲盒签。手动发送 #等级加速 或点「执行加速」也会一次跑完这些任务。
+            到设定时间自动执行整套等级任务：每日打卡、浏览好友说说、领取加速奖励、福利社领券、福利社积分签到、大会员签到、AI 盲盒签。手动发送 #等级加速 或点「执行加速」也会一次跑完这些任务。
           </p>
         </CardHeader>
         <CardBody className='flex flex-col gap-4'>
@@ -1499,16 +1541,28 @@ const MorePage = () => {
             description='24 小时制，00:00 表示每天凌晨零点，20:00 表示晚上八点；修改后失焦即保存'
           />
 
-          <Button
-            radius='full'
-            size='sm'
-            color='primary'
-            variant='flat'
-            isLoading={signRunning}
-            onPress={runSign}
-          >
-            执行加速
-          </Button>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              radius='full'
+              size='sm'
+              color='primary'
+              variant='flat'
+              isLoading={signRunning}
+              onPress={runSign}
+            >
+              执行加速
+            </Button>
+            <Button
+              radius='full'
+              size='sm'
+              color='secondary'
+              variant='flat'
+              isLoading={vipScoreRunning}
+              onPress={runVipScore}
+            >
+              福利社签到
+            </Button>
+          </div>
 
           {signResult && (
             <p className='text-xs text-default-500'>{signResult}</p>
