@@ -1,35 +1,42 @@
 #!/usr/bin/env bash
 #
-# hulibot 一键安装脚本（不使用 Docker）
+# hulibot 一键安装脚本
 #
-# 支持:
-#   - Debian / Ubuntu        (deb, apt)
-#   - RHEL / Fedora / Rocky / AlmaLinux (rpm, dnf/yum)
-#   - x86_64 (amd64)
-#   - aarch64 (arm64)
+# 一个脚本装完，自动识别系统环境并在原生 / Docker 两种部署方式中选择：
+#   - 原生：直接用宿主机的 LinuxQQ，支持 Debian / Ubuntu、RHEL / Fedora / Rocky / AlmaLinux
+#   - Docker：容器内自带 Debian 用户态与 glibc，Alpine/musl、内存较小或无 systemd 的机器都适用
 #
-# 不支持:
-#   - Alpine / musl：LinuxQQ 是 Electron 应用，依赖 glibc，musl 上无法启动。
-#     请改用本项目的 Docker 部署（docker compose up -d --build）。
+# 自动判断规则：
+#   - 原生可用时默认原生部署；检测到 Docker 时，交互式安装会询问是否改用 Docker
+#   - 原生不可用（Alpine/musl、内存不足、缺包管理器）且已装 Docker 时自动改用 Docker
+#   - 两种方式都不可用时报错并给出原因
 #
 # 用法:
-#   sudo bash install.sh                # 自动判断：有产物就直接装，没有就编译
-#   sudo bash install.sh --check        # 只检测当前系统能否安装，不做任何改动（无需 root）
-#   sudo bash install.sh --build        # 强制重新编译
-#   sudo bash install.sh --no-build     # 只用现成产物，不编译
-#   sudo bash install.sh --update       # git pull 最新代码后重新编译并部署
+#   sudo bash install.sh                # 自动选择部署方式：源码目录则编译，独立脚本则下载预编译包
+#   sudo bash install.sh --download     # 原生：下载 Release 预编译包安装（免编译，推荐）
+#   sudo bash install.sh --docker       # 强制用 Docker 部署（生成 compose 配置并启动容器）
+#   sudo bash install.sh --native       # 强制原生部署
+#   sudo bash install.sh --check        # 只检测系统与可用部署方式，不做任何改动（无需 root）
+#   sudo bash install.sh --build        # 原生：强制从源码重新编译
+#   sudo bash install.sh --no-build     # 原生：只用现成产物，不编译
+#   sudo bash install.sh --update       # 更新（原生：下载/重编；Docker：重新构建并重启）
 #   sudo bash install.sh --doctor       # 安装后环境自检
-#   sudo bash install.sh --uninstall    # 卸载（保留 /opt/hulibot 数据）
+#   sudo bash install.sh --uninstall    # 卸载（保留数据）
 #   sudo bash install.sh --uninstall --purge  # 卸载并删除数据
 #
 # 可选环境变量:
-#   HULIBOT_VERSION   版本号，默认 0.0.1
-#   HULIBOT_DIR       数据目录，默认 /opt/hulibot
-#   QQ_ROOT           QQ 安装目录，默认 /opt/QQ
-#   QQ_URL            手动指定 LinuxQQ 安装包地址
-#   NPM_REGISTRY      npm 镜像，默认 https://registry.npmmirror.com
-#   PNPM_HOME         pnpm 安装目录，默认 /opt/pnpm
-#   GITHUB_PROXY      QQ 安装包的 GitHub 加速前缀
+#   HULIBOT_VERSION       版本号，默认 0.0.1（源码编译时注入）
+#   HULIBOT_DIR           原生数据目录，默认 /opt/hulibot
+#   HULIBOT_REPO          预编译包仓库，默认 huliaiya/hulibot
+#   HULIBOT_TAG           预编译包版本，默认 latest
+#   HULIBOT_DOWNLOAD_URL  直接指定 Hulibot.Shell.zip 地址（优先级最高）
+#   HULIBOT_DOCKER_DIR    Docker 部署目录（独立脚本无源码时），默认 /opt/hulibot-docker
+#   HULIBOT_IMAGE         Docker 镜像名，默认 hulibot:0.0.1
+#   QQ_ROOT               QQ 安装目录，默认 /opt/QQ
+#   QQ_URL                手动指定 LinuxQQ 安装包地址
+#   NPM_REGISTRY          npm 镜像，默认 https://registry.npmmirror.com
+#   PNPM_HOME             pnpm 安装目录，默认 /opt/pnpm
+#   GITHUB_PROXY          GitHub 下载加速前缀（预编译包与 QQ 安装包）
 #
 set -Eeuo pipefail
 
@@ -41,14 +48,21 @@ SERVICE_NAME="hulibot"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 CLI_FILE="/usr/local/bin/hulibot"
 PNPM_HOME="${PNPM_HOME:-/opt/pnpm}"
+HULIBOT_REPO="${HULIBOT_REPO:-huliaiya/hulibot}"
+HULIBOT_TAG="${HULIBOT_TAG:-latest}"
+DOCKER_DIR="${HULIBOT_DOCKER_DIR:-/opt/hulibot-docker}"
+DOCKER_IMAGE="${HULIBOT_IMAGE:-hulibot:0.0.1}"
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$SRC_DIR/packages/hulibot-shell/dist"
 CLI_SRC="$SRC_DIR/scripts/hulibot.sh"
 
-DO_BUILD="auto"    # auto | force | never
+DO_BUILD="auto"      # auto | force | never
+INSTALL_MODE="auto"  # auto | source | download
+DEPLOY_MODE="auto"   # auto | native | docker
 ACTION="install"
 PURGE="no"
+DOWNLOAD_WORK_DIR=""
 
 if [ -t 1 ]; then
   C_GREEN=$'\033[1;32m'; C_YELLOW=$'\033[1;33m'; C_RED=$'\033[1;31m'; C_OFF=$'\033[0m'
@@ -71,8 +85,11 @@ for arg in "$@"; do
   case "$arg" in
     --check)      ACTION="check" ;;
     --doctor)     ACTION="doctor" ;;
-    --build)      DO_BUILD="force" ;;
+    --build)      DO_BUILD="force"; INSTALL_MODE="source" ;;
     --no-build)   DO_BUILD="never" ;;
+    --download)   INSTALL_MODE="download" ;;
+    --docker)     DEPLOY_MODE="docker" ;;
+    --native)     DEPLOY_MODE="native" ;;
     --update)     ACTION="update" ;;
     --uninstall)  ACTION="uninstall" ;;
     --purge)      PURGE="yes" ;;
@@ -80,6 +97,16 @@ for arg in "$@"; do
     *) die "未知参数: $arg（用 --help 查看用法）" ;;
   esac
 done
+
+# 自动判断安装方式：源码目录（含 package.json 与 packages/）优先源码编译，
+# 否则视为独立下载的安装脚本，改为下载 Release 预编译包。
+if [ "$INSTALL_MODE" = "auto" ]; then
+  if [ -f "$SRC_DIR/package.json" ] && [ -d "$SRC_DIR/packages" ]; then
+    INSTALL_MODE="source"
+  else
+    INSTALL_MODE="download"
+  fi
+fi
 
 if [ "$ACTION" != "check" ] && [ "$ACTION" != "doctor" ]; then
   [ "$(id -u)" = "0" ] || die "请用 root 运行：sudo bash $0"
@@ -127,6 +154,75 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   SYSTEMD_AVAILABLE="yes"
 fi
 
+# Docker 可用性：命令存在且守护进程能响应（compose 优先 v2，回退 v1）
+DOCKER_AVAILABLE="no"
+DOCKER_COMPOSE=""
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  if docker compose version >/dev/null 2>&1; then
+    DOCKER_AVAILABLE="yes"; DOCKER_COMPOSE="docker compose"
+  elif command -v docker-compose >/dev/null 2>&1; then
+    DOCKER_AVAILABLE="yes"; DOCKER_COMPOSE="docker-compose"
+  fi
+fi
+
+# 是否已存在 Docker 部署的容器（用于 update/uninstall/doctor 自动识别）
+docker_deployed () {
+  command -v docker >/dev/null 2>&1 \
+    && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'hulibot'
+}
+
+# 解析最终部署方式：
+#   显式 --native / --docker 时只校验对应方式；
+#   auto 时原生可用优先，原生不可用则回退 Docker。
+resolve_deploy_mode () {
+  case "$DEPLOY_MODE" in
+    native)
+      [ "$SUPPORT_OK" = "1" ] || {
+        warn "强制原生部署，但当前环境不支持："
+        printf '  - %s\n' "${SUPPORT_REASONS[@]}" >&2
+        exit 1
+      }
+      ;;
+    docker)
+      [ "$DOCKER_AVAILABLE" = "yes" ] || die "强制 Docker 部署，但未检测到可用的 Docker（docker info 失败）。请先安装并启动 Docker。"
+      [ -n "$ARCH" ] || die "Docker 部署同样只支持 x86_64 / aarch64，当前架构: $(uname -m)"
+      ;;
+    auto)
+      # 已用 Docker 部署过时，update/uninstall/doctor 接管到 Docker，避免误操作原生文件
+      if [ "$ACTION" != "install" ] && [ "$DOCKER_AVAILABLE" = "yes" ] && docker_deployed; then
+        DEPLOY_MODE="docker"
+        log "检测到已有 Docker 部署，本操作按 Docker 方式处理"
+        return 0
+      fi
+      if [ "$SUPPORT_OK" = "1" ]; then
+        DEPLOY_MODE="native"
+        # 两种方式都可用且是交互式安装时，让用户选择是否改用 Docker
+        if [ "$ACTION" = "install" ] && [ "$DOCKER_AVAILABLE" = "yes" ] && [ -t 0 ]; then
+          local ans=""
+          printf '%s[hulibot]%s 原生与 Docker 都可用。使用 Docker 部署？[y/N] ' "$C_GREEN" "$C_OFF"
+          read -r ans || ans=""
+          printf '\n'
+          case "$ans" in
+            y|Y|yes|YES) DEPLOY_MODE="docker" ;;
+            *) DEPLOY_MODE="native" ;;
+          esac
+        fi
+        if [ "$DEPLOY_MODE" = "native" ] && [ "$DOCKER_AVAILABLE" = "yes" ]; then
+          log "将使用原生部署；如需容器部署请加 --docker"
+        fi
+      elif [ "$DOCKER_AVAILABLE" = "yes" ]; then
+        DEPLOY_MODE="docker"
+        log "原生部署不可用（${SUPPORT_REASONS[0]}），自动改用 Docker 部署"
+      else
+        printf '%s无法安装：%s\n' "[hulibot] " "${SUPPORT_REASONS[0]}" >&2
+        [ ${#SUPPORT_REASONS[@]} -gt 1 ] && printf '  - %s\n' "${SUPPORT_REASONS[@]:1}" >&2
+        printf '%s原生部署不可用，且未检测到可用的 Docker。请安装 Docker 后重试，或换用受支持的发行版。\n' "[hulibot] " >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
+
 # --check：只报告，不做任何修改
 if [ "$ACTION" = "check" ]; then
   echo "== hulibot 安装环境检测 =="
@@ -136,6 +232,7 @@ if [ "$ACTION" = "check" ]; then
   echo "  包管理器: ${PKG:-(未支持)}"
   echo "  内存    : ${MEM_MB}MB"
   echo "  systemd : ${SYSTEMD_AVAILABLE}"
+  echo "  Docker  : ${DOCKER_AVAILABLE}${DOCKER_COMPOSE:+（$DOCKER_COMPOSE）}"
   echo "  磁盘    : $(df -h / 2>/dev/null | awk 'NR == 2 { print $4 " 可用（" $5 " 已用）" }')"
   [ -n "${QQ_ROOT:-}" ] && echo "  QQ 目录 : $QQ_ROOT"
   if [ -x "$QQ_ROOT/qq" ]; then
@@ -147,25 +244,29 @@ if [ "$ACTION" = "check" ]; then
   fi
   echo
   if [ "$SUPPORT_OK" = "1" ]; then
-    log "检测通过：可以用 install.sh 自动安装"
+    echo "  原生安装: 可用（安装方式: $INSTALL_MODE）"
+    [ "$DOCKER_AVAILABLE" = "yes" ] && echo "  可选    : 加 --docker 用容器部署"
     if [ "$SYSTEMD_AVAILABLE" = "no" ]; then
       warn "当前环境没有 systemd，将使用进程模式托管（hulibot start/stop 可用）"
     fi
+    log "检测通过：可以用 install.sh 自动安装"
     exit 0
   fi
-  warn "检测未通过，原因："
-  printf '  - %s\n' "${SUPPORT_REASONS[@]}"
+  echo "  原生安装: 不可用"
+  printf '    - %s\n' "${SUPPORT_REASONS[@]}"
+  if [ "$DOCKER_AVAILABLE" = "yes" ]; then
+    log "检测通过：原生不可用，但可用 Docker 部署（bash install.sh --docker）"
+    exit 0
+  fi
+  warn "检测未通过：原生与 Docker 均不可用"
   exit 1
 fi
 
-if [ "$SUPPORT_OK" != "1" ]; then
-  printf '%s无法安装：%s\n' "[hulibot] " "${SUPPORT_REASONS[0]}" >&2
-  [ ${#SUPPORT_REASONS[@]} -gt 1 ] && printf '  - %s\n' "${SUPPORT_REASONS[@]:1}" >&2
-  exit 1
-fi
+resolve_deploy_mode
 
 log "系统: ${OS_NAME:-unknown}"
-log "架构: $ARCH    包管理器: $PKG    版本: $VERSION"
+log "架构: $ARCH    包管理器: ${PKG:-无}    版本: $VERSION"
+log "部署方式: $DEPLOY_MODE"
 
 # ---------------- 卸载 ----------------
 uninstall () {
@@ -198,7 +299,7 @@ uninstall () {
   exit 0
 }
 
-[ "$ACTION" = "uninstall" ] && uninstall
+[ "$ACTION" = "uninstall" ] && [ "$DEPLOY_MODE" = "native" ] && uninstall
 
 # ---------------- 依赖 ----------------
 install_deps () {
@@ -206,10 +307,10 @@ install_deps () {
   if [ "$PKG" = "apt" ]; then
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl xz-utils jq xauth xvfb procps tar \
+      ca-certificates curl xz-utils jq xauth xvfb procps tar unzip \
       libasound2 fontconfig fonts-dejavu-core
   else
-    dnf install -y ca-certificates curl xz jq xorg-x11-server-Xvfb xorg-x11-xauth procps-ng tar \
+    dnf install -y ca-certificates curl xz jq xorg-x11-server-Xvfb xorg-x11-xauth procps-ng tar unzip \
       alsa-lib fontconfig dejavu-sans-fonts
   fi
 }
@@ -352,14 +453,77 @@ install_runtime_deps () {
   rm -rf "$tmp"
 }
 
+# ---------------- 下载预编译包 ----------------
+release_base () {
+  if [ "$HULIBOT_TAG" = "latest" ]; then
+    echo "https://github.com/${HULIBOT_REPO}/releases/latest/download"
+  else
+    echo "https://github.com/${HULIBOT_REPO}/releases/download/${HULIBOT_TAG}"
+  fi
+}
+
+fetch_asset () {
+  local name="$1" dest="$2" url
+  url="$(release_base)/${name}"
+  if [ -n "${GITHUB_PROXY:-}" ]; then url="${GITHUB_PROXY}${url}"; fi
+  log "下载 ${name} ..." >&2
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
+}
+
+download_shell () {
+  DOWNLOAD_WORK_DIR="$(mktemp -d)"
+  local work="$DOWNLOAD_WORK_DIR"
+  local zip="$work/Hulibot.Shell.zip"
+
+  if [ -n "${HULIBOT_DOWNLOAD_URL:-}" ]; then
+    local url="$HULIBOT_DOWNLOAD_URL"
+    [ -n "${GITHUB_PROXY:-}" ] && url="${GITHUB_PROXY}${url}"
+    log "下载预编译包: $url"
+    curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$zip" "$url" \
+      || die "预编译包下载失败：$url"
+  else
+    fetch_asset "Hulibot.Shell.zip" "$zip" \
+      || die "预编译包下载失败。可用 HULIBOT_DOWNLOAD_URL=... 手动指定地址。"
+  fi
+
+  log "解压预编译包 ..."
+  mkdir -p "$work/shell"
+  unzip -q -o "$zip" -d "$work/shell" || die "预编译包解压失败：$zip"
+  [ -f "$work/shell/hulibot.mjs" ] || die "预编译包内容异常：缺少 hulibot.mjs"
+  DIST_DIR="$work/shell"
+
+  # 内置插件包（可选，缺失时跳过）
+  if fetch_asset "hulibot-plugin-builtin.zip" "$work/plugin.zip" 2>/dev/null; then
+    mkdir -p "$work/plugin"
+    unzip -q -o "$work/plugin.zip" -d "$work/plugin" || warn "内置插件解压失败，跳过"
+    [ -f "$work/plugin/index.mjs" ] && PLUGIN_ZIP_DIR="$work/plugin"
+  else
+    warn "未获取到内置插件包，跳过内置插件安装"
+  fi
+
+  # 管理 CLI（可选）
+  if fetch_asset "hulibot.sh" "$work/hulibot.sh" 2>/dev/null; then
+    chmod 755 "$work/hulibot.sh"
+    CLI_SRC="$work/hulibot.sh"
+  else
+    warn "未获取到管理 CLI，跳过 hulibot 命令安装"
+  fi
+}
+
 # ---------------- 部署 ----------------
 deploy_payload () {
   local payload="$QQ_ROOT/resources/app/app_launcher/hulibot"
+  local loader="$DIST_DIR/loader.cjs"
+  [ -f "$loader" ] || loader="$SRC_DIR/docker/loader.cjs"
   log "部署 hulibot 到 $payload ..."
   rm -rf "$payload"
   mkdir -p "$payload"
   cp -a "$DIST_DIR/." "$payload/"
-  cp -a "$SRC_DIR/docker/loader.cjs" "$payload/loader.cjs"
+  if [ -f "$loader" ]; then
+    cp -a "$loader" "$payload/loader.cjs"
+  else
+    warn "找不到 loader.cjs，QQ 将无法启动 hulibot"
+  fi
 
   rm -f "$payload/launcher.bat" "$payload/launcher-elevate.ps1" \
         "$payload/launcher-user.bat" "$payload/launcher-win10-user.bat" \
@@ -389,6 +553,17 @@ patch_qq_entry () {
 install_builtin_plugin () {
   local src="$SRC_DIR/packages/hulibot-plugin-builtin"
   local dst="$INSTALL_DIR/plugins/hulibot-plugin-builtin"
+  if [ -n "${PLUGIN_ZIP_DIR:-}" ]; then
+    src="$PLUGIN_ZIP_DIR"
+    [ -f "$src/index.mjs" ] || { warn "预编译内置插件缺少 index.mjs，跳过部署"; return 0; }
+    rm -rf "$dst"
+    mkdir -p "$dst"
+    cp -a "$src/index.mjs" "$dst/index.mjs"
+    [ -f "$src/package.json" ] && cp -a "$src/package.json" "$dst/package.json"
+    [ -d "$src/webui" ] && cp -a "$src/webui" "$dst/webui"
+    log "已部署内置插件 (预编译): hulibot-plugin-builtin"
+    return 0
+  fi
   [ -f "$src/dist/index.mjs" ] || { warn "内置插件未编译，跳过部署"; return 0; }
   rm -rf "$dst"
   mkdir -p "$dst"
@@ -480,8 +655,118 @@ EOF
   systemctl restart "$SERVICE_NAME"
 }
 
+# ---------------- Docker 部署 ----------------
+compose_cmd () { $DOCKER_COMPOSE "$@"; }
+
+# 准备 Docker 构建上下文：源码目录直接用；独立脚本则下载源码包到 $DOCKER_DIR
+DOCKER_SRC=""
+prepare_docker_src () {
+  if [ -f "$SRC_DIR/Dockerfile" ] && [ -f "$SRC_DIR/docker-compose.yml" ]; then
+    DOCKER_SRC="$SRC_DIR"
+    return 0
+  fi
+  DOCKER_SRC="$DOCKER_DIR"
+  if [ -f "$DOCKER_SRC/Dockerfile" ] && [ -f "$DOCKER_SRC/docker-compose.yml" ]; then
+    return 0
+  fi
+  log "下载源码用于构建镜像 ..."
+  local url tmp
+  if [ "$HULIBOT_TAG" = "latest" ]; then
+    url="https://github.com/${HULIBOT_REPO}/archive/refs/heads/main.tar.gz"
+  else
+    url="https://github.com/${HULIBOT_REPO}/archive/refs/tags/${HULIBOT_TAG}.tar.gz"
+  fi
+  [ -n "${GITHUB_PROXY:-}" ] && url="${GITHUB_PROXY}${url}"
+  tmp="$(mktemp -d)"
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$tmp/src.tar.gz" "$url" \
+    || die "源码包下载失败：$url。也可在项目根目录运行 install.sh，或手动 git clone。"
+  mkdir -p "$DOCKER_SRC"
+  tar -xzf "$tmp/src.tar.gz" -C "$DOCKER_SRC" --strip-components=1 \
+    || die "源码包解压失败"
+  rm -rf "$tmp"
+  [ -f "$DOCKER_SRC/Dockerfile" ] || die "源码包内容异常：缺少 Dockerfile"
+}
+
+docker_deploy () {
+  prepare_docker_src
+  log "构建并启动容器（首次构建约 10~20 分钟）..."
+  ( cd "$DOCKER_SRC" && HULIBOT_VERSION="$VERSION" HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd up -d --build ) \
+    || die "docker compose 启动失败"
+  log "容器已启动"
+  ( cd "$DOCKER_SRC" && compose_cmd ps ) || true
+  log "查看日志: cd $DOCKER_SRC && $DOCKER_COMPOSE logs -f hulibot"
+  log "WebUI:   http://<服务器IP>:1314/webui"
+  log "Token:   在容器日志中查找「WebUi Token」"
+  log "Docker 部署完成。数据目录: $DOCKER_SRC/data"
+}
+
+docker_update () {
+  prepare_docker_src
+  if [ "$DOCKER_SRC" = "$SRC_DIR" ] && [ -d "$SRC_DIR/.git" ]; then
+    log "拉取最新代码 ..."
+    ( cd "$SRC_DIR" && git pull --ff-only ) || warn "git pull 失败，直接用现有源码重新构建"
+  elif [ "$DOCKER_SRC" = "$DOCKER_DIR" ]; then
+    # 独立脚本更新：重新下载源码包
+    log "重新下载最新源码 ..."
+    rm -rf "$DOCKER_SRC"
+    prepare_docker_src
+  fi
+  log "重新构建并重启容器 ..."
+  ( cd "$DOCKER_SRC" && HULIBOT_VERSION="$VERSION" HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd up -d --build ) \
+    || die "docker compose 更新失败"
+  log "Docker 更新完成"
+}
+
+docker_uninstall () {
+  local dir="$SRC_DIR"
+  [ -f "$dir/docker-compose.yml" ] || dir="$DOCKER_DIR"
+  if [ -f "$dir/docker-compose.yml" ]; then
+    log "停止并移除容器 ..."
+    ( cd "$dir" && HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd down ) || warn "docker compose down 失败（可能本就未运行）"
+  else
+    warn "未找到 docker-compose.yml，跳过容器停止"
+  fi
+  if [ "$PURGE" = "yes" ]; then
+    log "删除 Docker 数据目录 $dir/data 与 $dir/qq-config ..."
+    rm -rf "$dir/data" "$dir/qq-config"
+  else
+    log "保留数据目录: $dir/data（加 --purge 可一并删除）"
+  fi
+  log "Docker 卸载完成。"
+}
+
+docker_doctor () {
+  local dir="$SRC_DIR"
+  [ -f "$dir/docker-compose.yml" ] || dir="$DOCKER_DIR"
+  if [ ! -f "$dir/docker-compose.yml" ]; then
+    warn "未找到 docker-compose.yml，仅查看容器状态"
+    docker ps -a --filter name=hulibot 2>/dev/null || true
+    return 0
+  fi
+  DOCKER_SRC="$dir"
+  log "Docker 状态:"
+  ( cd "$DOCKER_SRC" && compose_cmd ps ) || true
+  log "最近日志:"
+  ( cd "$DOCKER_SRC" && docker logs --tail 30 hulibot 2>&1 ) || true
+  log "WebUI 端口映射:"
+  ( cd "$DOCKER_SRC" && docker port hulibot 2>/dev/null ) || true
+}
+
 # ---------------- 主流程 ----------------
-[ -f "$SRC_DIR/package.json" ] || die "请在源码目录中运行本脚本（找不到 package.json）。"
+# 源码模式必须有完整工程；下载模式只需要本脚本即可。
+if [ "$INSTALL_MODE" = "source" ] && [ ! -f "$SRC_DIR/package.json" ]; then
+  die "源码安装需要在项目根目录运行（找不到 package.json）。可改用：bash install.sh --download"
+fi
+
+# Docker 分支：部署 / 更新 / 卸载 / 自检各自处理
+if [ "$DEPLOY_MODE" = "docker" ]; then
+  case "$ACTION" in
+    uninstall) docker_uninstall; exit 0 ;;
+    doctor)    docker_doctor; exit 0 ;;
+    update)    docker_update; exit 0 ;;
+    *)         docker_deploy; exit 0 ;;
+  esac
+fi
 
 # --doctor：直接转发给 CLI 做环境自检
 if [ "$ACTION" = "doctor" ]; then
@@ -494,33 +779,41 @@ fi
 install_deps
 
 if [ "$ACTION" = "update" ]; then
-  install_build_deps
-  if [ -d "$SRC_DIR/.git" ]; then
-    log "拉取最新代码 ..."
-    ( cd "$SRC_DIR" && git pull --ff-only ) || die "git pull 失败，请先处理本地修改"
-  else
-    warn "当前目录不是 git 仓库，跳过 git pull，直接用现有源码重新编译"
+  if [ "$INSTALL_MODE" = "source" ]; then
+    install_build_deps
+    if [ -d "$SRC_DIR/.git" ]; then
+      log "拉取最新代码 ..."
+      ( cd "$SRC_DIR" && git pull --ff-only ) || die "git pull 失败，请先处理本地修改"
+    else
+      warn "当前目录不是 git 仓库，跳过 git pull，直接用现有源码重新编译"
+    fi
+    log "重新执行更新后的安装脚本 ..."
+    exec bash "$SRC_DIR/install.sh" --build
   fi
-  log "重新执行更新后的安装脚本 ..."
-  exec bash "$SRC_DIR/install.sh" --build
+  log "下载模式更新：重新下载最新预编译包 ..."
+  INSTALL_MODE="download"
 fi
 
-need_build="no"
-case "$DO_BUILD" in
-  force) need_build="yes" ;;
-  auto)
-    if [ ! -f "$DIST_DIR/hulibot.mjs" ] \
-       || [ ! -f "$DIST_DIR/static/index.html" ] \
-       || [ ! -f "$SRC_DIR/packages/hulibot-plugin-builtin/dist/index.mjs" ]; then
-      need_build="yes"
-    fi
-    ;;
-  never) [ -f "$DIST_DIR/hulibot.mjs" ] || die "--no-build 需要已有产物：$DIST_DIR/hulibot.mjs" ;;
-esac
+if [ "$INSTALL_MODE" = "download" ]; then
+  download_shell
+else
+  need_build="no"
+  case "$DO_BUILD" in
+    force) need_build="yes" ;;
+    auto)
+      if [ ! -f "$DIST_DIR/hulibot.mjs" ] \
+         || [ ! -f "$DIST_DIR/static/index.html" ] \
+         || [ ! -f "$SRC_DIR/packages/hulibot-plugin-builtin/dist/index.mjs" ]; then
+        need_build="yes"
+      fi
+      ;;
+    never) [ -f "$DIST_DIR/hulibot.mjs" ] || die "--no-build 需要已有产物：$DIST_DIR/hulibot.mjs" ;;
+  esac
 
-if [ "$need_build" = "yes" ]; then
-  install_build_deps
-  build_shell
+  if [ "$need_build" = "yes" ]; then
+    install_build_deps
+    build_shell
+  fi
 fi
 
 install_runtime_deps
@@ -549,3 +842,7 @@ log "Token:  hulibot token"
 log "日志:   hulibot logs"
 log "自检:   hulibot doctor"
 log "安装完成。数据目录: $INSTALL_DIR"
+
+if [ -n "${DOWNLOAD_WORK_DIR:-}" ] && [ -d "$DOWNLOAD_WORK_DIR" ]; then
+  rm -rf "$DOWNLOAD_WORK_DIR"
+fi

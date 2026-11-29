@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        HULIBOT_VERSION: "0.0.1"
+        HULIBOT_VERSION: "${HULIBOT_VERSION:-0.0.1}"
         # 国内网络可改镜像；海外可换成 https://registry.npmjs.org
         NPM_REGISTRY: "https://registry.npmmirror.com"
         # 需要手动指定 LinuxQQ 安装包时打开下面这行
