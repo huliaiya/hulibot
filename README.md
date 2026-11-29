@@ -1,13 +1,13 @@
 # hulibot
 
-基于 Linux QQ NT 的 OneBot 11 协议端，当前版本 `0.0.1`。
+基于 Linux QQ NT 的 OneBot 11 协议端，当前版本 `1.0.0`。
 
 不修改 QQ 二进制、不写 `LD_PRELOAD`、不做内存 patch：只替换 `resources/app` 的入口，复用 QQ 自带的 `wrapper.node` 内核，对外提供 OneBot 11 的 HTTP / 正向 WS / 反向 WS。
 
 仓库：<https://github.com/huliaiya/hulibot>
 
 > 上游仓库已于 2026-11-12 被清空（最后提交里出现 `DMCA notice`）。
-> 本项目基于上游最后一份完整源码（commit `72912f29`）修改，当前版本 `0.0.1`。
+> 本项目基于上游最后一份完整源码（commit `72912f29`）修改，当前版本 `1.0.0`。
 > **仅供个人自用，请勿公开分发。**
 
 ---
