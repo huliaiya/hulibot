@@ -971,55 +971,62 @@ function writeLevelDone (ctx, map) {
   } catch (e) {}
 }
 
-// 浏览好友说说：访问说说页 + 拉取动态流，用于等级加速的「浏览十条」任务
+// 浏览好友说说：分页拉取动态流，逐个访问说说页，凑满 10 条（等级任务「浏览十条」）
 async function browseFriendFeeds (ctx, limit = 10) {
   const auth = await qzoneAuth(ctx);
-  const data = await qzoneRpc(
-    auth,
-    'trpc.qzone.feeds_reader.FeedsReader',
-    'GetFriendFeeds',
-    '0x97e5',
-    '0',
-    { refresh_id: auth.uin + '_' + Date.now() }
-  );
-  const feeds = Array.isArray(data.feeds) ? data.feeds : [];
   const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
   const visited = [];
   const seen = new Set();
-  for (const entry of shuffle(feeds)) {
-    if (visited.length >= limit) break;
-    const f = entry && entry.feed;
-    if (!f) continue;
-    const u = (f.cell_user_info && f.cell_user_info.user) || {};
-    const authorUin = String(u.uin || '');
-    if (!authorUin || authorUin === auth.uin) continue;
-    const tid = feedTidOf(f);
-    if (!tid) continue;
-    const key = authorUin + ':' + tid;
-    if (seen.has(key)) continue;
-    seen.add(key);
+  const candidates = [];
+  let attachInfo = '';
+  let feedPages = 0;
+  // 首页只有部分好友动态，其余是自己或非说说类型，需要翻页凑够 10 条好友动态
+  for (let p = 1; p <= 8 && candidates.length < limit; p++) {
+    const body = { refresh_id: auth.uin + '_' + Date.now() };
+    if (attachInfo) body.attach_info = attachInfo;
+    let data;
     try {
-      await fetch('https://user.qzone.qq.com/' + authorUin + '/mood/' + tid, {
+      data = await qzoneRpc(
+        auth,
+        'trpc.qzone.feeds_reader.FeedsReader',
+        'GetFriendFeeds',
+        '0x97e5',
+        '0',
+        body
+      );
+    } catch (e) {
+      if (!candidates.length) throw e;
+      break;
+    }
+    feedPages++;
+    const feeds = Array.isArray(data.feeds) ? data.feeds : [];
+    for (const entry of feeds) {
+      const f = entry && entry.feed;
+      if (!f) continue;
+      const u = (f.cell_user_info && f.cell_user_info.user) || {};
+      const authorUin = String(u.uin || '');
+      if (!authorUin || authorUin === auth.uin) continue;
+      const tid = feedTidOf(f);
+      if (!tid) continue;
+      const key = authorUin + ':' + tid;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push({ authorUin, tid });
+    }
+    attachInfo = data.attach_info || '';
+    if (!attachInfo) break;
+    await humanPause(800, 1800);
+  }
+  for (const c of shuffle(candidates)) {
+    if (visited.length >= limit) break;
+    try {
+      await fetch('https://user.qzone.qq.com/' + c.authorUin + '/mood/' + c.tid, {
         headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
         signal: AbortSignal.timeout(12000)
       });
-      visited.push({ authorUin, tid });
+      visited.push(c);
     } catch (e) {}
     await humanPause(1800, 5200);
-  }
-  let feedPages = 0;
-  for (let p = 1; p <= 3; p++) {
-    try {
-      const url = 'https://user.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/feeds3_html_more'
-        + '?uin=' + auth.uin + '&scope=0&view=1&filter=0&flag=1&applist=all&pagenum=' + p
-        + '&isappinstalled=0&ic1=0&inCharset=utf-8&outCharset=utf-8&format=json&g_tk=' + auth.gtk;
-      await fetch(url, {
-        headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
-        signal: AbortSignal.timeout(12000)
-      }).then((r) => r.text());
-      feedPages++;
-    } catch (e) {}
-    await humanPause(1500, 3800);
   }
   ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说，动态流 ' + feedPages + ' 页');
   return { count: visited.length, feedPages, visited };
@@ -3023,64 +3030,14 @@ Path: ${ctx.pluginPath}`
   ctx.router.getNoAuth("/qqsign/browse", async (req, res) => {
     try {
       const limit = Math.min(20, Math.max(1, Number(req.query.count) || 10));
-      const auth = await qzoneAuth(ctx);
-      const data = await qzoneRpc(
-        auth,
-        'trpc.qzone.feeds_reader.FeedsReader',
-        'GetFriendFeeds',
-        '0x97e5',
-        '0',
-        { refresh_id: auth.uin + '_' + Date.now() }
-      );
-      const feeds = Array.isArray(data.feeds) ? data.feeds : [];
-      const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
-      const visited = [];
-      const seen = new Set();
-      for (const entry of shuffle(feeds)) {
-        if (visited.length >= limit) break;
-        const f = entry && entry.feed;
-        if (!f) continue;
-        const u = (f.cell_user_info && f.cell_user_info.user) || {};
-        const authorUin = String(u.uin || '');
-        if (!authorUin || authorUin === auth.uin) continue;
-        const tid = feedTidOf(f);
-        if (!tid) continue;
-        const key = authorUin + ':' + tid;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        try {
-          await fetch('https://user.qzone.qq.com/' + authorUin + '/mood/' + tid, {
-            headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
-            signal: AbortSignal.timeout(12000)
-          });
-          visited.push({ authorUin, tid });
-        } catch (e) {}
-        await humanPause(1800, 5200);
-      }
-      ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说');
-      // 额外拉取好友动态流（网页端进空间时实际请求的接口）
-      let feedPages = 0;
-      for (let p = 1; p <= 3; p++) {
-        try {
-          const url = 'https://user.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/feeds3_html_more'
-            + '?uin=' + auth.uin + '&scope=0&view=1&filter=0&flag=1&applist=all&pagenum=' + p
-            + '&isappinstalled=0&ic1=0&inCharset=utf-8&outCharset=utf-8&format=json&g_tk=' + auth.gtk;
-          await fetch(url, {
-            headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
-            signal: AbortSignal.timeout(12000)
-          }).then((r) => r.text());
-          feedPages++;
-        } catch (e) {}
-        await humanPause(1500, 3800);
-      }
-      ctx.logger.info('[等级] 已拉取好友动态流 ' + feedPages + ' 页');
+      const result = await browseFriendFeeds(ctx, limit);
       let claim = null;
       try {
         claim = await claimLevelRewards(ctx);
       } catch (e) {
         ctx.logger.warn('[等级] 浏览后领取失败: ' + ((e && e.message) || e));
       }
-      res.json({ code: 0, data: { count: visited.length, feedPages, visited, claim } });
+      res.json({ code: 0, data: { ...result, claim } });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
