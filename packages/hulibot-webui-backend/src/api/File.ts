@@ -41,7 +41,7 @@ const getRootDirs = async (): Promise<string[]> => {
 };
 
 // 规范化路径并进行安全验证
-const normalizePath = (inputPath: string): string => {
+export const normalizePath = (inputPath: string): string => {
   if (!inputPath) {
     // 对于空路径，Windows返回用户主目录，其他系统返回根目录
     return isWindows ? process.env['USERPROFILE'] || 'C:\\' : '/';

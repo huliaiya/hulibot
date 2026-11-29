@@ -22,6 +22,14 @@ services:
     stdin_open: true
     shm_size: "256mb"
 
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+      - /dev/shm
+
     ports:
       - "1314:1314"   # WebUI（扫码登录 / 配置）
       - "3000:3000"   # OneBot HTTP / 正向 WS（按需）

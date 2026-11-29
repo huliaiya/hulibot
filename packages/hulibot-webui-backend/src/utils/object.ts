@@ -1,6 +1,10 @@
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function deepMerge<T extends Record<string, any>> (target: T, source: Partial<T>): T {
   for (const key in source) {
     if (Object.prototype.hasOwnProperty.call(source, key)) {
+      // 跳过危险键，避免 __proto__ 触发原型污染
+      if (UNSAFE_KEYS.has(key)) continue;
       // 如果 source[key] 为 undefined，则跳过（保留 target[key]）
       if (source[key] === undefined) {
         continue;

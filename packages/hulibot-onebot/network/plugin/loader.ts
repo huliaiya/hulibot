@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import { createRequire } from 'module';
 import { LogWrapper } from 'hulibot-core/helper/log';
 import {
@@ -160,7 +161,8 @@ export class PluginLoader {
       const entryPath = entryFile ? path.join(pluginDir, entryFile) : undefined;
 
       // 获取启用状态（默认禁用，内置插件除外）
-      const enable = statusConfig[pluginId] ?? (pluginId === 'hulibot-plugin-builtin');
+      // 内置插件的默认启用同时校验目录名，避免仅靠可伪造的 package.json.name 冒名自动加载
+      const enable = statusConfig[pluginId] ?? (pluginId === 'hulibot-plugin-builtin' && dirname === 'hulibot-plugin-builtin');
 
       // 创建插件条目
       const entry: PluginEntry = {
@@ -305,7 +307,8 @@ export class PluginLoader {
    * 动态导入模块
    */
   async importModule (filePath: string): Promise<any> {
-    const fileUrl = `file://${filePath.replace(/\\/g, '/')}`;
+    // 使用 pathToFileURL 正确编码路径，避免含空格/特殊字符时导入失败
+    const fileUrl = pathToFileURL(filePath).href;
     const fileUrlWithQuery = `${fileUrl}?t=${Date.now()}`;
     return await import(fileUrlWithQuery);
   }

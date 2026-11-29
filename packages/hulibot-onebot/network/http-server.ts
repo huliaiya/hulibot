@@ -73,12 +73,17 @@ export class OB11HttpServerAdapter extends IOB11NetworkAdapter<HttpServerConfig>
     this.app = express();
     this.server = http.createServer(this.app);
     if (this.config.enableWebsocket) {
-      this.wsServer = new WebSocketServer({ server: this.server });
+      // 限制单帧大小，防止单连接分配上百 MB 内存
+      this.wsServer = new WebSocketServer({ server: this.server, maxPayload: 50 * 1024 * 1024 });
       this.createWSServer(this.wsServer);
     }
 
+    if (!this.config.token) {
+      this.core.context.logger.logWarn('[OneBot] [HTTP Server] 未设置 token，HTTP API 将无鉴权暴露，存在被远程控制风险。');
+    }
+
     this.app.use(cors());
-    this.app.use(express.urlencoded({ extended: true, limit: '5000mb' }));
+    this.app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
     this.app.use((req, res, next) => {
       if (isFinished(req)) {

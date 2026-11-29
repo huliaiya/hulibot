@@ -132,7 +132,7 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
     config = await WebUiConfig.GetWebUIConfig();
   } else if (config.token === 'hulibot' || !config.token) {
     // 只有没设置环境变量，且是默认密码时，才生成随机密码
-    const randomToken = getRandomToken(8);
+    const randomToken = getRandomToken(16); // 128 bit 熵，防止远程爆破
     await WebUiConfig.UpdateWebUIConfig({ token: randomToken });
     logger.log('[hulibot] [WebUi] 检测到默认密码，已自动更新为安全密码');
 
@@ -223,8 +223,8 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
       }
     });
   // ------------注册中间件------------
-  // 使用express的json中间件
-  app.use(express.json());
+  // 使用express的json中间件，限制请求体大小防止内存耗尽
+  app.use(express.json({ limit: '10mb' }));
   // 启用gzip压缩（对所有响应启用，阈值1KB）
   app.use(compression({
     level: 6, // 压缩级别 1-9，6 是性能和压缩率的平衡点

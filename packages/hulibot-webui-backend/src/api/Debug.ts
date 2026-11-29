@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { randomBytes } from 'node:crypto';
 import { WebSocket, WebSocketServer, RawData } from 'ws';
 import { sendError, sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
@@ -86,7 +87,8 @@ class DebugAdapter extends IOB11NetworkAdapter<WebsocketServerConfig> {
     };
 
     super(`debug-${sessionId}`, config, core, obContext, actions);
-    this.token = Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
+    // 调试 WS 不经 WebUI 鉴权，仅靠此 token 保护，必须用 CSPRNG 生成
+    this.token = randomBytes(32).toString('hex');
     this.isEnable = false;
     this.startInactivityCheck();
   }

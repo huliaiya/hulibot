@@ -179,6 +179,10 @@ export class AuthHelper {
      * @returns 布尔值，表示密码是否匹配Hash值
      */
   public static comparePasswordHash (password: string, hash: string): boolean {
-    return this.generatePasswordHash(password) === hash;
+    const a = this.generatePasswordHash(password);
+    const b = hash;
+    // 常量时间比较，避免时序侧信道
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
   }
 }

@@ -78,8 +78,17 @@ export const createDiskUpload = (uploadPath: string): RequestHandler => {
   return upload;
 };
 
+import { normalizePath } from '../api/File';
+
 const diskUploader = (req: Request, res: Response) => {
-  const uploadPath = (req.query['path'] || '') as string;
+  // 上传路径必须经过归一化并禁止穿越，避免写到临时目录之外
+  const rawPath = (req.query['path'] || '') as string;
+  let uploadPath: string;
+  try {
+    uploadPath = normalizePath(rawPath);
+  } catch {
+    return Promise.reject(new Error('上传路径不合法'));
+  }
   return new Promise((resolve, reject) => {
     createDiskUpload(uploadPath)(req, res, (error) => {
       if (error) {

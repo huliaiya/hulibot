@@ -321,9 +321,45 @@ export function resetMirrorConfig (): void {
 }
 
 /**
+ * 允许的镜像主机白名单。自定义镜像只允许指向这些已知代理或 GitHub 官方域名，
+ * 防止通过 customMirror 指向任意主机下载并执行恶意内容（RCE/供应链）。
+ */
+const ALLOWED_MIRROR_HOSTS = new Set<string>([
+  ...GITHUB_FILE_MIRRORS.flatMap((m) => { try { return [new URL(m).hostname]; } catch { return []; } }),
+  ...GITHUB_RAW_MIRRORS.flatMap((m) => { try { return [new URL(m).hostname]; } catch { return []; } }),
+  ...GITHUB_API_MIRRORS.flatMap((m) => { try { return [new URL(m).hostname]; } catch { return []; } }),
+  ...NIGHTLY_LINK_MIRRORS.flatMap((m) => { try { return [new URL(m).hostname]; } catch { return []; } }),
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'raw.githubusercontent.com',
+  'api.github.com',
+  'nightly.link',
+]);
+
+/**
+ * 校验自定义镜像是否被允许：必须是 http(s) URL，且主机在白名单内。
+ * 不通过则抛错。
+ */
+export function validateCustomMirror (mirror: string): void {
+  if (!mirror) return;
+  let host: string;
+  try {
+    host = new URL(mirror).hostname.toLowerCase();
+  } catch {
+    throw new Error('自定义镜像必须是完整 http(s) URL');
+  }
+  if (!host) throw new Error('自定义镜像缺少主机名');
+  if (!ALLOWED_MIRROR_HOSTS.has(host)) {
+    throw new Error('自定义镜像主机不在允许列表内：' + host);
+  }
+}
+
+/**
  * 设置自定义镜像（优先级最高）
  */
 export function setCustomMirror (mirror: string): void {
+  validateCustomMirror(mirror);
   currentConfig.customMirror = mirror;
 }
 
@@ -537,8 +573,9 @@ export async function findAvailableDownloadUrl (
     return isValid;
   };
 
-  // 1. 如果设置了自定义镜像，直接使用（不测试，信任用户选择）
+  // 1. 如果设置了自定义镜像，直接使用（白名单校验已通过 setCustomMirror 或此处校验）
   if (customMirror) {
+    validateCustomMirror(customMirror);
     const customUrl = buildMirrorUrl(originalUrl, customMirror);
     return customUrl;
   }

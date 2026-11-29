@@ -4,7 +4,53 @@ import crypto, { randomUUID } from 'crypto';
 import path from 'node:path';
 import http from 'node:http';
 import tls from 'node:tls';
+import dns from 'node:dns';
+import net from 'node:net';
 import { solveProblem } from '@/hulibot-common/src/helper';
+
+/** 判断是否为内网/回环/链路本地/元数据地址 */
+function isPrivateAddress (ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const a = parts[0]!;
+  const b = parts[1]!;
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 198 && (b === 18 || b === 19));
+}
+
+/** 远程下载前校验目标为公网地址，防止 SSRF */
+async function assertPublicUrl (raw: string): Promise<void> {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error('url 格式不正确');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('只允许 http/https 协议');
+  }
+  const host = String(u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local') || host === '::1') {
+    throw new Error('不允许内网地址');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateAddress(host)) throw new Error('不允许内网地址');
+    return;
+  }
+  let addresses: { address: string }[] = [];
+  try {
+    addresses = await dns.promises.lookup(host, { all: true });
+  } catch {
+    addresses = [];
+  }
+  if (!addresses.length || addresses.some((a) => isPrivateAddress(a.address))) {
+    throw new Error('不允许内网地址');
+  }
+}
 
 export interface HttpDownloadOptions {
   url: string;
@@ -422,6 +468,8 @@ export async function uriToLocalFile (dir: string, uri: string, filename: string
     }
 
     case FileUriType.Remote: {
+      // 防止以服务进程发起内网/回环/链路本地/云元数据地址请求（SSRF）
+      await assertPublicUrl(HandledUri);
       const buffer = await httpDownload({ url: HandledUri, headers: headers ?? {}, proxy });
       fs.writeFileSync(filePath, buffer);
       return { success: true, errMsg: '', fileName: filename, path: filePath, isLocal: false };

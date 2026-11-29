@@ -199,7 +199,8 @@ export const GetInstancesHandler: RequestHandler = async (_, res) => {
         name: path.basename(dir),
         workdir: dir,
         port,
-        token: cfg?.token || '',
+        // 不向任意已登录用户回传兄弟实例的完整 token，避免横向接管其它实例面板
+        token: isCurrent ? (cfg?.token || '') : '',
         autoLoginAccount: cfg?.autoLoginAccount || detectAccount(dir),
         running,
         current: isCurrent,

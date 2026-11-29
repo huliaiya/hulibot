@@ -39,8 +39,10 @@ export function readUpdateAuth (): UpdateAuthConfig {
 export function writeUpdateAuth (config: UpdateAuthConfig): void {
   const p = getAuthPath();
   const dir = path.dirname(p);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(config, null, 2), 'utf-8');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // 授权码为敏感凭据，写盘后收紧为仅属主可读写
+  fs.writeFileSync(p, JSON.stringify(config, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  try { fs.chmodSync(p, 0o600); } catch { /* 忽略 */ }
 }
 
 export function clearUpdateAuth (): void {

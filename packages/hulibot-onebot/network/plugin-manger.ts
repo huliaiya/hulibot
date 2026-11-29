@@ -28,6 +28,14 @@ export { PluginModule } from './plugin/types';
 export { PluginStatusConfig } from './plugin/types';
 export { PluginRouterRegistry, PluginRequestHandler, PluginApiRouteDefinition, PluginPageDefinition, HttpMethod } from './plugin/types';
 export { PluginHttpRequest, PluginHttpResponse, PluginNextFunction } from './plugin/types';
+
+/** 校验插件 ID：只允许安全字符，禁止路径分隔符与 `..`，防止路径穿越导致越界删除/读写 */
+function validatePluginId (pluginId: string): void {
+  if (typeof pluginId !== 'string' || !pluginId) return;
+  if (/[\\/]/.test(pluginId) || pluginId.includes('..')) {
+    throw new Error(`非法的插件 ID：${pluginId}`);
+  }
+}
 export { MemoryStaticFile, MemoryFileGenerator } from './plugin/types';
 export { PluginRouterRegistryImpl } from './plugin/router-registry';
 export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> implements IPluginManager {
@@ -294,6 +302,7 @@ export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> i
    * 设置插件状态（启用/禁用）
    */
   public async setPluginStatus (pluginId: string, enable: boolean): Promise<void> {
+    validatePluginId(pluginId);
     const config = this.getPluginConfig();
     config[pluginId] = enable;
     this.savePluginConfig(config);
@@ -316,6 +325,7 @@ export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> i
    * 通过 ID 加载插件
    */
   public async loadPluginById (pluginId: string): Promise<boolean> {
+    validatePluginId(pluginId);
     let entry = this.plugins.get(pluginId);
 
     if (!entry) {
@@ -357,6 +367,7 @@ export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> i
    * 卸载并删除插件
    */
   public async uninstallPlugin (pluginId: string, cleanData: boolean = false): Promise<void> {
+    validatePluginId(pluginId);
     const entry = this.plugins.get(pluginId);
     if (!entry) {
       throw new Error(`Plugin ${pluginId} not found`);
@@ -445,6 +456,7 @@ export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> i
    * 获取插件数据目录路径
    */
   public getPluginDataPath (pluginId: string): string {
+    validatePluginId(pluginId);
     return path.join(this.core.context.pathWrapper.configPath, 'plugins', pluginId);
   }
 

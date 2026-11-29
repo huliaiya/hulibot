@@ -921,13 +921,14 @@ function hookConsole () {
 hookConsole();
 
 const DEFAULT_PANEL_TOKEN = 'panel-local';
+const PANEL_AUTH_TOKEN = process.env.PANEL_AUTH_TOKEN || DEFAULT_PANEL_TOKEN;
 
 function hashPanelToken (token) {
   return crypto.createHash('sha256').update(String(token) + '.hulibot').digest('hex');
 }
 
 function expectedPanelTokenHash () {
-  return panelState().authTokenHash || hashPanelToken(DEFAULT_PANEL_TOKEN);
+  return panelState().authTokenHash || hashPanelToken(PANEL_AUTH_TOKEN);
 }
 
 function instanceConfigDir () {
@@ -1541,6 +1542,21 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// 面板鉴权：所有 /api/* 路由强制校验 Bearer token 或 ?token=
+// 有效 token 由 PANEL_AUTH_TOKEN 环境变量指定，默认 'panel-local'（启动时告警）
+// 同时接受 UI 修改后的持久化 token（通过 hash 比对）
+function panelAuthOk (req, url) {
+  const auth = req.headers['authorization'] || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const queryToken = typeof url.searchParams.get('token') === 'string' ? url.searchParams.get('token') : '';
+  const token = bearer || queryToken;
+  if (!token) return false;
+  if (token === PANEL_AUTH_TOKEN) return true;
+  if (hashPanelToken(token) === expectedPanelTokenHash()) return true;
+  return false;
+}
+const PANEL_PUBLIC_API = new Set(['/api/auth/login', '/api/auth/check']);
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
@@ -1550,6 +1566,14 @@ async function handle(req, res) {
     return;
   }
 
+  // /api/* 路由强制鉴权（静态资源与登录接口除外）
+  if (url.pathname.startsWith('/api/') && !PANEL_PUBLIC_API.has(url.pathname)) {
+    if (!panelAuthOk(req, url)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: -1, message: '未授权' }));
+      return;
+    }
+  }
 
 
   if (url.pathname === '/') {
@@ -1727,7 +1751,7 @@ async function handle(req, res) {
       sendJson(res, -1, null, '密码错误');
       return;
     }
-    sendJson(res, 0, { Credential: DEFAULT_PANEL_TOKEN });
+    sendJson(res, 0, { Credential: PANEL_AUTH_TOKEN });
     return;
   }
   if (url.pathname === '/api/auth/update_token' && !instancePort()) {
@@ -2265,6 +2289,9 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log('panel listening on ' + PORT);
+  if (PANEL_AUTH_TOKEN === DEFAULT_PANEL_TOKEN) {
+    console.warn('[panel] 安全告警：面板鉴权使用默认口令 panel-local，且监听 0.0.0.0。建议设置 PANEL_AUTH_TOKEN 环境变量为强随机值。');
+  }
 });
 
 // 面板启动即加载插件，不需要等 QQ 实例

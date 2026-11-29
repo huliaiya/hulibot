@@ -219,11 +219,25 @@ export const cors: RequestHandler = async (req, res, next) => {
   }
   // 'none' 模式：不进行任何限制
 
-  const origin = req.headers.origin || '*';
-  res.header('Access-Control-Allow-Origin', origin);
+  // 仅同源时回显 Origin 并允许携带凭证；跨源一律不回显 Origin、不置 Credentials，
+  // 避免任意站点跨域读取已认证 API 响应。
+  const origin = req.headers.origin;
+  if (origin && typeof origin === 'string') {
+    let sameOrigin = false;
+    try {
+      const originHost = new URL(origin).host;
+      const reqHost = req.get('host') || '';
+      sameOrigin = originHost === reqHost;
+    } catch {
+      sameOrigin = false;
+    }
+    if (sameOrigin) {
+      res.header('Access-Control-Allow-Origin', origin);
+      res.header('Access-Control-Allow-Credentials', 'true');
+    }
+  }
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-  res.header('Access-Control-Allow-Credentials', 'true');
 
   if (req.method === 'OPTIONS') {
     res.sendStatus(204);

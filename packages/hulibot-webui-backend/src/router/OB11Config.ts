@@ -6,9 +6,14 @@ import { BackupExportConfigHandler, BackupImportConfigHandler } from '@/hulibot-
 
 const router: Router = Router();
 
-// 使用内存存储，配合流式处理
+// 使用内存存储，配合流式处理；限制大小防止 zip 炸弹耗尽内存
 const upload = multer({
   storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 50 * 1024 * 1024, // 50MB
+    fieldSize: 1024 * 1024,
+    fields: 10,
+  },
 });
 
 // router:读取配置

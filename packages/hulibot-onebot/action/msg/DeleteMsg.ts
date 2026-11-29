@@ -29,8 +29,18 @@ class DeleteMsg extends OneBotAction<PayloadType, ReturnType> {
   async _handle (payload: PayloadType) {
     const msg = MessageUnique.getMsgIdAndPeerByShortId(Number(payload.message_id));
     if (msg) {
-      this.obContext.recallEventCache.set(msg.MsgId, setTimeout(() => {
-        this.obContext.recallEventCache.delete(msg.MsgId);
+      const cache = this.obContext.recallEventCache;
+      // 限制缓存容量，避免批量 delete_msg 累积大量定时器
+      if (cache.size >= 1000) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) {
+          const t = cache.get(oldest);
+          if (t) clearTimeout(t);
+          cache.delete(oldest);
+        }
+      }
+      cache.set(msg.MsgId, setTimeout(() => {
+        cache.delete(msg.MsgId);
       }, 5000));
       await this.core.apis.MsgApi.recallMsg(msg.Peer, msg.MsgId);
       return null;

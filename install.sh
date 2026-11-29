@@ -74,6 +74,30 @@ log ()  { printf '%s[hulibot]%s %s\n' "$C_GREEN" "$C_OFF" "$*"; }
 warn () { printf '%s[hulibot]%s %s\n' "$C_YELLOW" "$C_OFF" "$*" >&2; }
 die ()  { printf '%s[hulibot]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
 
+# 下载完整性校验：优先比对已发布的 SHA512 清单，缺失则告警。
+# HULIBOT_VERIFY_HASHES=1 时哈希不匹配直接中止安装。
+# 用法：verify_sha512 <file> <sha512-or-empty>
+verify_sha512 () {
+  local file="$1" expected="$2"
+  [ -f "$file" ] || return 0
+  if [ -n "$expected" ]; then
+    local actual
+    actual="$(sha512sum "$file" 2>/dev/null | awk '{print $1}')"
+    if [ -n "$actual" ] && [ "$actual" = "$expected" ]; then
+      return 0
+    fi
+    if [ "${HULIBOT_VERIFY_HASHES:-0}" = "1" ]; then
+      die "下载文件哈希校验失败：$file"
+    fi
+    warn "下载文件哈希不符（建议核对 SHA512）：$file"
+    return 0
+  fi
+  if [ "${HULIBOT_VERIFY_HASHES:-0}" = "1" ]; then
+    die "缺少哈希清单，无法校验：$file（设置 HULIBOT_SHA512_FILE 提供）"
+  fi
+  return 0
+}
+
 trap 'die "安装中断：第 ${LINENO} 行执行失败"' ERR
 
 usage () {
@@ -468,6 +492,12 @@ fetch_asset () {
   if [ -n "${GITHUB_PROXY:-}" ]; then url="${GITHUB_PROXY}${url}"; fi
   log "下载 ${name} ..." >&2
   curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
+  # 若存在同名 .sha512 清单则校验
+  local sidecar
+  sidecar="$(dirname "$dest")/${name}.sha512"
+  if [ -f "$sidecar" ]; then
+    verify_sha512 "$dest" "$(head -1 "$sidecar" | awk '{print $1}')"
+  fi
 }
 
 download_shell () {
@@ -584,25 +614,36 @@ migrate_webui_port () {
   fi
 }
 
-# 固定 WebUI token，避免首次启动时随机生成导致每次重装后登录地址变化。
-# 已存在的自定义 token 不覆盖；HULIBOT_WEBUI_SECRET_KEY 优先。
+# WebUI token：HULIBOT_WEBUI_SECRET_KEY 优先；未配置时已存在的自定义 token 不覆盖；
+# 首次安装或仅有极弱默认 token 时生成 128bit 随机 token，避免出厂弱口令。
 ensure_webui_token () {
   local cfg="$INSTALL_DIR/config/webui.json"
-  local token="${HULIBOT_WEBUI_SECRET_KEY:-hulibot123}"
+  local token="${HULIBOT_WEBUI_SECRET_KEY:-}"
   mkdir -p "$INSTALL_DIR/config"
   if [ ! -f "$cfg" ]; then
+    if [ -z "$token" ]; then
+      token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+      log "已生成随机 WebUI Token（请从日志或 webui.json 获取）"
+    fi
     printf '{\n  "token": "%s"\n}\n' "$token" > "$cfg"
-    log "已初始化 WebUI Token 为固定值"
+    chmod 600 "$cfg"
     return 0
   fi
   local cur
   cur="$(jq -r '.token // empty' "$cfg" 2>/dev/null || true)"
-  if [ -n "${HULIBOT_WEBUI_SECRET_KEY:-}" ] || [ -z "$cur" ] || [ "$cur" = "hulibot" ]; then
+  if [ -n "${HULIBOT_WEBUI_SECRET_KEY:-}" ]; then
     if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
       mv "$cfg.tmp" "$cfg"
-      log "已设置 WebUI Token 为固定值"
+      log "已按环境变量设置 WebUI Token"
+    fi
+  elif [ -z "$cur" ] || [ "$cur" = "hulibot" ] || [ "$cur" = "hulibot123" ]; then
+    token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
+      mv "$cfg.tmp" "$cfg"
+      log "已替换弱口令 WebUI Token 为随机值"
     fi
   fi
+  chmod 600 "$cfg" 2>/dev/null || true
 }
 
 # ---------------- 命令行工具 ----------------
@@ -618,6 +659,7 @@ install_cli () {
       echo "HULIBOT_WEBUI_SECRET_KEY=$HULIBOT_WEBUI_SECRET_KEY"
     fi
   } > /etc/default/hulibot
+  chmod 600 /etc/default/hulibot 2>/dev/null || true
   log "已安装命令行工具: hulibot"
 }
 
