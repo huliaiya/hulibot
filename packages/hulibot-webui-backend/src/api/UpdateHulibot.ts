@@ -150,7 +150,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     const { targetVersion, force, mirror } = req.body as UpdateRequestBody;
 
     // 确定要下载的文件名
-    const ReleaseName = WebUiDataRuntime.getWorkingEnv() === HulibotCoreWorkingEnv.Framework ? 'hulibot.Framework.zip' : 'hulibot.Shell.zip';
+    const ReleaseName = WebUiDataRuntime.getWorkingEnv() === HulibotCoreWorkingEnv.Framework ? 'Hulibot.Framework.zip' : 'Hulibot.Shell.zip';
 
     // 确定目标版本 tag
     // 如果指定了版本，使用指定版本；否则使用 'latest'
@@ -230,7 +230,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
         // 使用 mirror 模块获取 release 信息（不依赖 API）
         // 通过 assetNames 参数直接构建下载 URL，避免调用 GitHub API
         const release = await getGitHubRelease('huliaiya', 'hulibot', targetTag, {
-          assetNames: [ReleaseName, 'hulibot.Framework.zip', 'hulibot.Shell.zip'],
+          assetNames: [ReleaseName, 'Hulibot.Framework.zip', 'Hulibot.Shell.zip'],
           fetchChangelog: false, // 不需要 changelog，避免 API 调用
           mirror,
         });
@@ -302,7 +302,7 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
     webUiLogger?.log('[Hulibot Update] Extracting to:', extractPath);
     await compressing.zip.uncompress(zipPath, extractPath);
 
-    // 获取解压后的实际内容目录（hulibot.Shell.zip直接包含文件，无额外根目录）
+    // 获取解压后的实际内容目录（Hulibot.Shell.zip直接包含文件，无额外根目录）
     const sourcePath = extractPath;
 
     // 执行更新操作
