@@ -328,7 +328,9 @@ async function qzoneAuth (ctx) {
     parts.push(k + '=' + String(v));
   }
   parts.push('uin=o' + uin, 'p_uin=o' + uin);
-  return { uin, cookie: parts.join('; '), gtk: bknHash(pskey || skey) };
+  // skey/pskey 一并返回：图片上传接口的 upload body 需要单独带上这两个票据，
+  // 只靠 cookie 串不够，否则 buildUploadBody 里恒为空导致上传失败。
+  return { uin, cookie: parts.join('; '), gtk: bknHash(pskey || skey), skey, pskey };
 }
 
 async function qzoneRpc (auth, service, method, cmd, type, body) {
@@ -377,13 +379,24 @@ function loadQzoneLiked (ctx) {
   }
 }
 
+function trimByTime (map, keep) {
+  const keys = Object.keys(map);
+  if (keys.length <= keep) return;
+  // 按时间戳从旧到新删，保留最近 keep 条；按 key 排序会误删新记录导致重复点赞。
+  keys.sort((a, b) => (Number(map[a]) || 0) - (Number(map[b]) || 0));
+  let excess = keys.length - keep;
+  for (const k of keys) {
+    if (excess <= 0) break;
+    delete map[k];
+    excess--;
+  }
+}
+
 function saveQzoneLiked (ctx, map) {
   const p = qzoneLikedFile(ctx);
   if (!p) return;
   try {
-    const keys = Object.keys(map).sort();
-    // 只保留最近 2000 条，防止文件无限增长
-    while (keys.length > 2000) delete map[keys.shift()];
+    trimByTime(map, 2000);
     fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
   } catch (e) {}
 }
@@ -409,8 +422,7 @@ function saveQzoneCommented (ctx, map) {
   const p = qzoneCommentedFile(ctx);
   if (!p) return;
   try {
-    const keys = Object.keys(map).sort();
-    while (keys.length > 2000) delete map[keys.shift()];
+    trimByTime(map, 2000);
     fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
   } catch (e) {}
 }
