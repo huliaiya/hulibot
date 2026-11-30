@@ -320,6 +320,8 @@ async function queryVipQQLevel (ctx, uin) {
     const level = Number(m && m.iQQLevel);
     if (!Number.isFinite(level) || level <= 0) return null;
     const value = { level, nick: String(m.sNickName || '') };
+    // 缓存上限，避免长期运行查询过多人后 Map 无限增长
+    if (vipLevelCache.size >= 500) vipLevelCache.clear();
     vipLevelCache.set(uin, { at: Date.now(), value });
     return value;
   } catch {
@@ -1926,31 +1928,42 @@ async function qzonePublishOnce (ctx) {
 }
 
 function startPostCleanupLoop (ctx) {
+  // 用运行标志防止上一轮还没跑完（如删除接口慢）时下一轮又进来，导致同一批说说被并发删除。
+  let running = false;
   trackTimer(setInterval(async () => {
-    const list = loadPostPending(ctx);
-    if (!list.length) return;
-    const now = Date.now();
-    const rest = [];
-    for (const item of list) {
-      if (!item || !item.tid) continue;
-      if (Number(item.deleteAt) > now) {
-        rest.push(item);
-        continue;
-      }
-      try {
-        await qzoneDeleteMood(ctx, item.tid);
-        ctx.logger.info('[说说] 已按设置删除 tid=' + item.tid);
-      } catch (e) {
-        item.tries = Number(item.tries || 0) + 1;
-        if (item.tries >= 10) {
-          ctx.logger.warn('[说说] 删除连续失败 10 次，放弃 tid=' + item.tid + '：' + ((e && e.message) || e));
-        } else {
-          ctx.logger.warn('[说说] 定时删除失败（第 ' + item.tries + ' 次，将重试）: ' + ((e && e.message) || e));
+    if (running) return;
+    running = true;
+    try {
+      const list = loadPostPending(ctx);
+      if (!list.length) return;
+      const now = Date.now();
+      const rest = [];
+      for (const item of list) {
+        if (!item || !item.tid) continue;
+        if (Number(item.deleteAt) > now) {
           rest.push(item);
+          continue;
+        }
+        try {
+          await qzoneDeleteMood(ctx, item.tid);
+          ctx.logger.info('[说说] 已按设置删除 tid=' + item.tid);
+        } catch (e) {
+          item.tries = Number(item.tries || 0) + 1;
+          if (item.tries >= 10) {
+            ctx.logger.warn('[说说] 删除连续失败 10 次，放弃 tid=' + item.tid + '：' + ((e && e.message) || e));
+          } else {
+            ctx.logger.warn('[说说] 定时删除失败（第 ' + item.tries + ' 次，将重试）: ' + ((e && e.message) || e));
+            rest.push(item);
+          }
         }
       }
+      savePostPending(ctx, rest);
+    } catch (e) {
+      // 兜底：loadPostPending/savePostPending 读写异常不能变成未捕获的 rejection
+      ctx.logger.warn('[说说] 定时删除循环异常: ' + ((e && e.message) || e));
+    } finally {
+      running = false;
     }
-    savePostPending(ctx, rest);
   }, 60000));
 }
 
@@ -2133,6 +2146,14 @@ function notifyGrabSuccess (ctx, msg, wallet, amountFen, elapsedMs) {
 function installRedPacketProbe(ctx) {
   if (msgListenerId !== null) return true;
   const seen = new Set();
+  // seen 只用于同一会话内按 msgId 去重；长时间运行会无限增长，需要设上限。
+  const SEEN_LIMIT = 3000;
+  function markSeen (key) {
+    seen.add(key);
+    while (seen.size > SEEN_LIMIT) {
+      seen.delete(seen.values().next().value);
+    }
+  }
   const dumpPath = path.join(ctx.dataPath, 'redpacket-probe.log');
   try {
     fs.mkdirSync(ctx.dataPath, { recursive: true });
@@ -2193,21 +2214,32 @@ function installRedPacketProbe(ctx) {
       if (inFlight.has(key)) return;
       inFlight.add(key);
     }
+    // 队列上限：红包洪峰或处理缓慢时避免 grabQueue 无限堆积占内存。
+    if (grabQueue.length >= 200) {
+      if (key) inFlight.delete(key);
+      return;
+    }
     grabQueue.push({ ctx, msg, wallet, msgService, key, at: Date.now() });
     if (grabRunning) return;
     grabRunning = true;
     (async () => {
-      while (grabQueue.length) {
-        const job = grabQueue.shift();
-        try {
-          await tryGrab(job.ctx, job.msg, job.wallet, job.msgService, job.at);
-        } catch (e) {
-          ctx.logger.warn('[红包设置] 抢包异常: ' + ((e && e.message) || e));
+      try {
+        while (grabQueue.length) {
+          const job = grabQueue.shift();
+          try {
+            await tryGrab(job.ctx, job.msg, job.wallet, job.msgService, job.at);
+          } catch (e) {
+            ctx.logger.warn('[红包设置] 抢包异常: ' + ((e && e.message) || e));
+          }
+          if (job.key) inFlight.delete(job.key);
+          if (grabQueue.length) await sleep(GRAB_INTERVAL_MS);
         }
-        if (job.key) inFlight.delete(job.key);
-        if (grabQueue.length) await sleep(GRAB_INTERVAL_MS);
+      } catch (e) {
+        // 兜底：确保任何意外都不会让 grabRunning 永久卡在 true，否则后续红包永远不抢
+        ctx.logger.warn('[红包设置] 抢包队列异常: ' + ((e && e.message) || e));
+      } finally {
+        grabRunning = false;
       }
-      grabRunning = false;
     })();
   }
 
@@ -2234,7 +2266,7 @@ function installRedPacketProbe(ctx) {
           if (billNo && settled.has(billNo)) continue;
           const key = msg.chatType + ':' + msg.peerUid + ':' + msg.msgId;
           if (seen.has(key)) continue;
-          seen.add(key);
+          markSeen(key);
 
           const msgTs = Number(msg.msgTime) || 0;
           if (msgTs && msgTs + RED_PACKET_TTL_SEC < Math.floor(Date.now() / 1000)) {
@@ -3963,17 +3995,25 @@ async function likeBackDailyTick (ctx, options = {}) {
 
 function startLikeBackLoop (ctx) {
   const autoTimer = trackTimer(setInterval(() => {
-    likeBackAutoTick(ctx).catch(() => {});
+    try {
+      likeBackAutoTick(ctx).catch(() => {});
+    } catch (e) {
+      ctx.logger.warn('[名片赞] 自动回赞循环异常: ' + ((e && e.message) || e));
+    }
   }, 60000));
   if (autoTimer.unref) autoTimer.unref();
   const dailyTimer = trackTimer(setInterval(() => {
-    if (currentConfig.likeBackDailyEnabled !== true) return;
-    if (Date.now() < likeBackScheduledAt()) return;
-    const today = dayKey();
-    if (String(readRunMark(ctx, 'likeback-daily-last.json').date || '') === today) return;
-    likeBackDailyTick(ctx).then((r) => {
-      if (r) writeRunMark(ctx, 'likeback-daily-last.json', { date: today });
-    }).catch(() => {});
+    try {
+      if (currentConfig.likeBackDailyEnabled !== true) return;
+      if (Date.now() < likeBackScheduledAt()) return;
+      const today = dayKey();
+      if (String(readRunMark(ctx, 'likeback-daily-last.json').date || '') === today) return;
+      likeBackDailyTick(ctx).then((r) => {
+        if (r) writeRunMark(ctx, 'likeback-daily-last.json', { date: today });
+      }).catch(() => {});
+    } catch (e) {
+      ctx.logger.warn('[名片赞] 定时点赞循环异常: ' + ((e && e.message) || e));
+    }
   }, 30000));
   if (dailyTimer.unref) dailyTimer.unref();
 }
@@ -4047,7 +4087,11 @@ async function maybeReactEmojiLike (ctx, event) {
 
 const plugin_onmessage = async (_ctx, event) => {
   // ===== 表情回应 =====
-  await maybeReactEmojiLike(_ctx, event);
+  try {
+    await maybeReactEmojiLike(_ctx, event);
+  } catch (e) {
+    logger?.warn('[表情回应] 处理异常: ' + ((e && e.message) || e));
+  }
 
   // ===== 红包统计指令 =====
   if (event.post_type === EventType.MESSAGE && /^#红包统计$/.test(String(event.raw_message || '').trim())) {
@@ -4061,7 +4105,11 @@ const plugin_onmessage = async (_ctx, event) => {
 
   // ===== 临时诊断：红包重试命令 =====
   if (event.post_type === EventType.MESSAGE && String(event.raw_message || '').trim().startsWith('#grab')) {
-    await handleGrabCommand(_ctx, event);
+    try {
+      await handleGrabCommand(_ctx, event);
+    } catch (e) {
+      logger?.warn('[红包设置] 诊断命令失败: ' + ((e && e.message) || e));
+    }
     return;
   }
 
