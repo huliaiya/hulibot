@@ -270,7 +270,9 @@ function runningFlags () {
       qzonePost: false,
       qqSign: false,
       likeBackAuto: false,
-      likeBackDaily: false
+      likeBackDaily: false,
+      groupSign: false,
+      postCleanup: false
     };
   }
   return globalThis[RUNNING_FLAGS_KEY];
@@ -592,11 +594,16 @@ function buildUploadBody (account, skey, pskey, gtk, base64) {
 async function fetchImageAsBase64 (raw) {
   const u = new URL(raw);
   if (!/^https?:$/.test(u.protocol)) throw new Error('只支持 http/https 图片链接');
-  const host = u.hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]' || host === '::1') {
-    throw new Error('不允许内网地址');
-  }
+  // 统一走 assertPublicHost：解析 DNS 并拦截内网/回环/链路本地等地址，
+  // 覆盖十进制 IP、IPv6 私网等易绕过字符串前缀判断的写法，防止 SSRF。
+  await assertPublicHost(u.hostname);
   const resp = await fetch(u.href, { signal: AbortSignal.timeout(20000) });
+  // 跟随重定向后最终地址也可能指向内网，再校验一次
+  if (resp.url) {
+    let finalHost = null;
+    try { finalHost = new URL(resp.url).hostname; } catch (e) {}
+    if (finalHost) await assertPublicHost(finalHost);
+  }
   if (!resp.ok) throw new Error('图片下载失败 HTTP ' + resp.status);
   const type = String(resp.headers.get('content-type') || '');
   if (!type.startsWith('image/')) throw new Error('链接不是图片（' + (type || '未知类型') + '）');
@@ -1741,6 +1748,148 @@ function startQqSignLoop (ctx) {
   }, 60000));
 }
 
+// ==================== 群打卡（群签到） ====================
+// 走 OneBot action send_group_sign，底层是 QQ 群签到协议包。
+// 默认全部群打卡，支持白名单（只打卡列出的群）和黑名单（列出的群不打卡）。
+// 单次执行超过该时长视为卡死，强制释放运行标志，避免永远不再执行。
+const GROUP_SIGN_MAX_MS = 30 * 60 * 1000;
+
+// 每次执行前一次性解析白/黑名单，返回一个判定函数，避免逐群重复解析。
+function groupSignSelector () {
+  const mode = String(currentConfig.groupSignMode || 'all');
+  if (mode === 'whitelist') {
+    const set = new Set(parseIdList(currentConfig.groupSignWhitelist));
+    return (code) => set.has(code);
+  }
+  if (mode === 'blacklist') {
+    const set = new Set(parseIdList(currentConfig.groupSignBlacklist));
+    return (code) => !set.has(code);
+  }
+  return () => true;
+}
+
+function groupSignBusy (flags) {
+  if (flags.groupSign !== true) return false;
+  if (typeof flags.groupSignAt === 'number' && Date.now() - flags.groupSignAt > GROUP_SIGN_MAX_MS) {
+    // 卡死自愈：旧任务 assumed dead，释放标志
+    flags.groupSign = false;
+    flags.groupSignAt = 0;
+    return false;
+  }
+  return true;
+}
+
+function acquireGroupSign (flags) {
+  if (groupSignBusy(flags)) return false;
+  flags.groupSign = true;
+  flags.groupSignAt = Date.now();
+  return true;
+}
+
+function releaseGroupSign (flags) {
+  flags.groupSign = false;
+  flags.groupSignAt = 0;
+}
+
+async function groupSignOnce (ctx) {
+  const groupApi = ctx.core?.apis?.GroupApi;
+  if (!groupApi || typeof groupApi.getGroups !== 'function') {
+    return { error: '缺少 GroupApi' };
+  }
+  let groups;
+  try {
+    groups = await groupApi.getGroups(true);
+  } catch (e) {
+    return { error: 'getGroups failed: ' + ((e && e.message) || e) };
+  }
+  if (!Array.isArray(groups)) return { error: '群列表格式异常' };
+
+  const allow = groupSignSelector();
+  const out = { total: 0, signed: [], skipped: 0, failed: [] };
+  for (const g of groups) {
+    const code = String(g.groupCode || g.groupCodeStr || '').replace(/\D/g, '');
+    if (!code) continue;
+    out.total++;
+    if (!allow(code)) { out.skipped++; continue; }
+    try {
+      await ctx.actions.call(
+        'send_group_sign',
+        { group_id: code },
+        ctx.adapterName,
+        ctx.pluginManager.config
+      );
+      out.signed.push(code);
+      ctx.logger.info('[群打卡] 已打卡 ' + code + (g.groupName ? '（' + g.groupName + '）' : ''));
+    } catch (e) {
+      const reason = (e && e.message) || String(e);
+      out.failed.push(code + ':' + reason);
+      ctx.logger.warn('[群打卡] 打卡失败 ' + code + ': ' + reason);
+    }
+    await sleep(humanDelay(800, 2000));
+  }
+  return out;
+}
+
+function formatGroupSignReport (out) {
+  if (!out || out.error) return '群打卡失败：' + ((out && out.error) || '未知错误');
+  const lines = [
+    '群打卡完成：成功 ' + out.signed.length + ' / 共 ' + out.total + ' 个群' +
+      (out.skipped ? '，跳过 ' + out.skipped + ' 个' : '')
+  ];
+  if (out.failed.length) lines.push('失败：' + out.failed.join('；'));
+  return lines.join('\n');
+}
+
+function startGroupSignLoop (ctx) {
+  trackTimer(setInterval(() => {
+    if (currentConfig.groupSignEnabled !== true) return;
+    const flags = runningFlags();
+    if (groupSignBusy(flags)) return;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(currentConfig.groupSignTime || '00:00').trim());
+    const hour = m ? Math.min(23, Math.max(0, Number(m[1]))) : 0;
+    const minute = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+    const at = new Date();
+    at.setHours(hour, minute, 0, 0);
+    if (Date.now() < at.getTime()) return;
+    const today = qqSignDayKey();
+    if (String(readRunMark(ctx, 'group-sign-last.json').date || '') === today) return;
+    if (!acquireGroupSign(flags)) return;
+    groupSignOnce(ctx)
+      .then((out) => {
+        const ok = !!(out && !out.error);
+        ctx.logger[ok ? 'info' : 'warn'](formatGroupSignReport(out));
+        // 只有真正执行成功才落盘「今日已完成」，失败留待下一分钟重试
+        if (ok) {
+          writeRunMark(ctx, 'group-sign-last.json', { date: today, ts: Date.now() });
+          if (currentConfig.groupSignNotify === true) notifyGroupSignResult(ctx, out);
+        }
+      })
+      .catch((e) => ctx.logger.warn('[群打卡] 执行失败: ' + ((e && e.message) || e)))
+      .finally(() => { releaseGroupSign(flags); });
+  }, 60000));
+}
+
+function notifyGroupSignResult (ctx, out) {
+  const targets = parseIdList(currentConfig.notifyUins);
+  if (!targets.length) return;
+  const content = formatGroupSignReport(out);
+  (async () => {
+    for (const uin of targets) {
+      try {
+        await ctx.actions.call(
+          'send_msg',
+          { message: content, message_type: 'private', user_id: String(uin) },
+          ctx.adapterName,
+          ctx.pluginManager.config
+        );
+      } catch (e) {
+        ctx.logger.warn('[群打卡] 通知 ' + uin + ' 失败: ' + ((e && e.message) || e));
+      }
+      await sleep(600);
+    }
+  })();
+}
+
 // ==================== QQ 空间自动发说说 ====================
 // 走 Qzone 网页的发布 / 删除接口
 const QZONE_PUBLISH_URL = 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_publish_v6';
@@ -1928,11 +2077,21 @@ async function qzonePublishOnce (ctx) {
 }
 
 function startPostCleanupLoop (ctx) {
-  // 用运行标志防止上一轮还没跑完（如删除接口慢）时下一轮又进来，导致同一批说说被并发删除。
-  let running = false;
+  // 用全局运行标志防止并发：自动循环、以及热重载前未跑完的旧一轮，都可能同时进来。
+  // 标志挂在 globalThis 上，重载后新旧实例共享；超过 30 分钟视为卡死自动释放。
+  const CLEANUP_MAX_MS = 30 * 60 * 1000;
   trackTimer(setInterval(async () => {
-    if (running) return;
-    running = true;
+    const flags = runningFlags();
+    if (flags.postCleanup) {
+      if (typeof flags.postCleanupAt === 'number' && Date.now() - flags.postCleanupAt > CLEANUP_MAX_MS) {
+        flags.postCleanup = false;
+        flags.postCleanupAt = 0;
+      } else {
+        return;
+      }
+    }
+    flags.postCleanup = true;
+    flags.postCleanupAt = Date.now();
     try {
       const list = loadPostPending(ctx);
       if (!list.length) return;
@@ -1962,7 +2121,8 @@ function startPostCleanupLoop (ctx) {
       // 兜底：loadPostPending/savePostPending 读写异常不能变成未捕获的 rejection
       ctx.logger.warn('[说说] 定时删除循环异常: ' + ((e && e.message) || e));
     } finally {
-      running = false;
+      flags.postCleanup = false;
+      flags.postCleanupAt = 0;
     }
   }, 60000));
 }
@@ -2445,11 +2605,8 @@ function installRedPacketProbe(ctx) {
     ctx.logger.info('[红包设置] 统计已就绪，累计 ' + s.totalCount + ' 个 / ' + (s.totalFen / 100).toFixed(2) + ' 元');
   } catch (e) {}
 
-  // QQ 空间秒赞心跳
-  startQzoneLikeLoop(ctx);
-  startQqSignLoop(ctx);
-  startQzonePostLoop(ctx);
-  startPostCleanupLoop(ctx);
+  // 注意：秒赞 / 打卡 / 群打卡 / 发说说等定时循环与红包探针无关，
+  // 统一由 onSessionReady 的 ensureFeatureLoops 启动，避免探针挂载失败时这些功能一起失效。
 
   // 重启后内存状态会丢，从已有日志恢复最近一个红包，便于重试不用重新发
   try {
@@ -2549,7 +2706,14 @@ let currentConfig = {
   emojiReactionGroups: "",
   emojiReactionEmojiId: "46",
   emojiReactionRandom: false,
-  emojiReactionRandomCount: 5
+  emojiReactionRandomCount: 5,
+  // 群打卡
+  groupSignEnabled: false,
+  groupSignMode: "all",
+  groupSignWhitelist: "",
+  groupSignBlacklist: "",
+  groupSignTime: "00:00",
+  groupSignNotify: false
 };
 let plugin_config_ui = [];
 
@@ -2776,12 +2940,24 @@ const plugin_init = async (ctx) => {
   installImageTamperHook(ctx);
   // 插件可能在扫码登录前就初始化，拿不到 msgService；登录后再挂探针并激活群会话
   let sessionReady = false;
+  let loopsStarted = false;
   let sessionTimer = null;
+  const ensureFeatureLoops = () => {
+    if (loopsStarted) return;
+    loopsStarted = true;
+    // 这些循环与红包探针无依赖，先各自启动，探针挂载失败也不影响它们
+    startQzoneLikeLoop(ctx);
+    startQqSignLoop(ctx);
+    startGroupSignLoop(ctx);
+    startQzonePostLoop(ctx);
+    startPostCleanupLoop(ctx);
+  };
   const onSessionReady = () => {
     if (sessionReady) return;
     try {
       const ms = ctx.core?.context?.session?.getMsgService?.();
       if (!ms) return;
+      ensureFeatureLoops();
       if (!installRedPacketProbe(ctx)) return;
       sessionReady = true;
       if (sessionTimer) clearInterval(sessionTimer);
@@ -2864,7 +3040,18 @@ const plugin_init = async (ctx) => {
       { label: "私密（仅自己）", value: "64" }
     ], "1", "发布时使用的查看权限"),
     ctx.HulibotConfig.boolean("qzonePostDeleteAfter", "24 小时后自动删除", false, "开启后发布的说说会在 24 小时后自动删除"),
-    ctx.HulibotConfig.text("qzonePostImages", "说说图片链接", "", "每行一条，发布时全部带上；不保存到本地")
+    ctx.HulibotConfig.text("qzonePostImages", "说说图片链接", "", "每行一条，发布时全部带上；不保存到本地"),
+    ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>小功能</h3><p>群打卡：按设定时间自动给群签到（QQ 群打卡）。</p>'),
+    ctx.HulibotConfig.boolean("groupSignEnabled", "启用群打卡", false, "开启后每天到设定时间自动给群打卡签到"),
+    ctx.HulibotConfig.text("groupSignTime", "每天打卡时间", "00:00", "24 小时制 HH:mm；到点后自动执行一次"),
+    ctx.HulibotConfig.select("groupSignMode", "打卡范围", [
+      { label: "全部群聊（默认）", value: "all" },
+      { label: "白名单（只打卡这些群）", value: "whitelist" },
+      { label: "黑名单（这些群不打卡）", value: "blacklist" }
+    ], "all", "默认给全部群打卡；也可只打卡白名单群，或排除黑名单群"),
+    ctx.HulibotConfig.text("groupSignWhitelist", "白名单群号", "", "「白名单」模式生效，多个群号用逗号、空格或换行分隔"),
+    ctx.HulibotConfig.text("groupSignBlacklist", "黑名单群号", "", "「黑名单」模式生效，这些群不打卡；多个用逗号、空格或换行分隔"),
+    ctx.HulibotConfig.boolean("groupSignNotify", "打卡结果通知", false, "勾选后把打卡结果私聊发给「抢红包通知」里配置的 QQ 号")
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
@@ -2968,6 +3155,39 @@ Path: ${ctx.pluginPath}`
       res.json({ code: 0, data });
     } catch (e) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    }
+  });
+
+  ctx.router.getNoAuth("/groupsign/status", (_req, res) => {
+    const today = qqSignDayKey();
+    res.json({
+      code: 0,
+      data: {
+        enabled: currentConfig.groupSignEnabled === true,
+        time: String(currentConfig.groupSignTime || '00:00'),
+        mode: String(currentConfig.groupSignMode || 'all'),
+        whitelist: parseIdList(currentConfig.groupSignWhitelist),
+        blacklist: parseIdList(currentConfig.groupSignBlacklist),
+        today,
+        markedToday: String(readRunMark(ctx, 'group-sign-last.json').date || '') === today
+      }
+    });
+  });
+
+  ctx.router.getNoAuth("/groupsign/run", async (_req, res) => {
+    const flags = runningFlags();
+    if (!acquireGroupSign(flags)) {
+      return res.status(409).json({ code: -1, message: '群打卡正在执行中，请稍后再试' });
+    }
+    try {
+      const data = await groupSignOnce(ctx);
+      const ok = !!(data && !data.error);
+      if (ok) writeRunMark(ctx, 'group-sign-last.json', { date: qqSignDayKey(), ts: Date.now() });
+      res.json({ code: ok ? 0 : -1, data, message: formatGroupSignReport(data) });
+    } catch (e) {
+      res.status(500).json({ code: -1, message: String((e && e.message) || e) });
+    } finally {
+      releaseGroupSign(flags);
     }
   });
 
@@ -3521,6 +3741,7 @@ const plugin_get_config = async () => {
 const plugin_set_config = async (ctx, config) => {
   const merged = Object.assign({}, currentConfig, config);
   currentConfig = merged;
+  syncDragonTagState();
   syncImageTamperState();
   if (ctx && ctx.configPath) {
     try {
@@ -3606,12 +3827,14 @@ function toBuf (v) {
 
 // 给可能挂死的 Promise 加超时（grabRedBag 在 msgSeq 类型不对时可能永不 resolve）
 function withTimeout (p, ms, label) {
-  return Promise.race([
-    p,
-    new Promise(function (_res, rej) {
-      setTimeout(function () { rej(new Error('timeout ' + ms + 'ms ' + label)); }, ms);
-    }),
-  ]);
+  let timer = null;
+  const timeout = new Promise(function (_res, rej) {
+    timer = setTimeout(function () { rej(new Error('timeout ' + ms + 'ms ' + label)); }, ms);
+  });
+  return Promise.race([p, timeout]).finally(function () {
+    // 无论先完成还是超时，都清掉定时器，避免残留计时器占用事件循环
+    if (timer) { clearTimeout(timer); timer = null; }
+  });
 }
 
 /**
@@ -4113,8 +4336,11 @@ const plugin_onmessage = async (_ctx, event) => {
     return;
   }
 
-  // ===== 临时诊断：红包重试命令 =====
+  // ===== 临时诊断：红包重试命令（仅指令主人可用，未配置主人时禁用，避免被群成员滥用） =====
   if (event.post_type === EventType.MESSAGE && String(event.raw_message || '').trim().startsWith('#grab')) {
+    const grabOwner = String(currentConfig.levelAccelCmdOwner || '').replace(/\D/g, '');
+    const grabSender = String((event.sender && event.sender.user_id) || event.user_id || '').replace(/\D/g, '');
+    if (!grabOwner || grabSender !== grabOwner) return;
     try {
       await handleGrabCommand(_ctx, event);
     } catch (e) {

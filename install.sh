@@ -77,9 +77,10 @@ die ()  { printf '%s[hulibot]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
 
 # 下载完整性校验：优先比对已发布的 SHA512 清单，缺失则告警。
 # HULIBOT_VERIFY_HASHES=1 时哈希不匹配直接中止安装。
-# 用法：verify_sha512 <file> <sha512-or-empty>
+# 用法：verify_sha512 <file> <sha512-or-empty> [soft]
+#   soft=1 表示这是可选组件：严格模式下校验失败/缺少清单时返回 1（由调用方跳过），不中止安装。
 verify_sha512 () {
-  local file="$1" expected="$2"
+  local file="$1" expected="$2" soft="${3:-0}"
   [ -f "$file" ] || return 0
   if [ -n "$expected" ]; then
     local actual
@@ -88,12 +89,20 @@ verify_sha512 () {
       return 0
     fi
     if [ "${HULIBOT_VERIFY_HASHES:-0}" = "1" ]; then
+      if [ "$soft" = "1" ]; then
+        warn "可选组件哈希不符，跳过安装：$file"
+        return 1
+      fi
       die "下载文件哈希校验失败：$file"
     fi
     warn "下载文件哈希不符（建议核对 SHA512）：$file"
     return 0
   fi
   if [ "${HULIBOT_VERIFY_HASHES:-0}" = "1" ]; then
+    if [ "$soft" = "1" ]; then
+      warn "可选组件缺少哈希清单，跳过安装：$file"
+      return 1
+    fi
     die "缺少哈希清单，无法校验：$file（设置 HULIBOT_SHA512_FILE 提供）"
   fi
   return 0
@@ -505,18 +514,22 @@ release_base () {
 }
 
 fetch_asset () {
-  local name="$1" dest="$2" url
+  local name="$1" dest="$2" required="${3:-1}" url
   url="$(release_base)/${name}"
   if [ -n "${GITHUB_PROXY:-}" ]; then url="${GITHUB_PROXY}${url}"; fi
   log "下载 ${name} ..." >&2
   curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
-  # 尽力获取同名 .sha512 清单并校验；发布方未提供时按 verify_sha512 的策略处理
+  # 尽力获取同名 .sha512 清单并校验；required=0 表示可选组件，严格模式校验失败时跳过而非中止
   local sidecar_url="${url}.sha512"
   local sidecar="${dest}.sha512"
+  local expected=""
   if curl -fsL --retry 2 --connect-timeout 15 -o "$sidecar" "$sidecar_url" 2>/dev/null && [ -s "$sidecar" ]; then
-    verify_sha512 "$dest" "$(head -1 "$sidecar" | awk '{print $1}')"
+    expected="$(head -1 "$sidecar" | awk '{print $1}')"
+  fi
+  if [ "$required" = "1" ]; then
+    verify_sha512 "$dest" "$expected"
   else
-    verify_sha512 "$dest" ""
+    verify_sha512 "$dest" "$expected" 1 || return 1
   fi
 }
 
@@ -543,7 +556,7 @@ download_shell () {
   DIST_DIR="$work/shell"
 
   # 内置插件包（可选，缺失时跳过）
-  if fetch_asset "hulibot-plugin-builtin.zip" "$work/plugin.zip" 2>/dev/null; then
+  if fetch_asset "hulibot-plugin-builtin.zip" "$work/plugin.zip" 0 2>/dev/null; then
     mkdir -p "$work/plugin"
     unzip -q -o "$work/plugin.zip" -d "$work/plugin" || warn "内置插件解压失败，跳过"
     [ -f "$work/plugin/index.mjs" ] && PLUGIN_ZIP_DIR="$work/plugin"
@@ -552,7 +565,7 @@ download_shell () {
   fi
 
   # 管理 CLI（可选）
-  if fetch_asset "hulibot.sh" "$work/hulibot.sh" 2>/dev/null; then
+  if fetch_asset "hulibot.sh" "$work/hulibot.sh" 0 2>/dev/null; then
     chmod 755 "$work/hulibot.sh"
     CLI_SRC="$work/hulibot.sh"
   else
