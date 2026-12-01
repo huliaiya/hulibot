@@ -15,8 +15,9 @@
  */
 
 import { execSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 function parseArgs () {
@@ -56,6 +57,16 @@ function zipDir (srcDir, zipName) {
   if (existsSync(zipPath)) rmSync(zipPath);
   console.log(`→ 打包 ${zipName}`);
   run(`zip -qr -X "${zipPath}" .`, srcDir);
+  writeSha512(zipPath);
+}
+
+// 为产物生成 .sha512 旁文件（sha512sum 兼容格式：`<hash>  <name>`），
+// 供 install.sh 下载后做完整性校验，避免发行包在传输中被篡改。
+function writeSha512 (filePath) {
+  const hash = createHash('sha512').update(readFileSync(filePath)).digest('hex');
+  const sidecar = `${filePath}.sha512`;
+  writeFileSync(sidecar, `${hash}  ${basename(filePath)}\n`);
+  console.log(`→ 生成校验和 ${basename(sidecar)}`);
 }
 
 function stageCopy (src, dest) {

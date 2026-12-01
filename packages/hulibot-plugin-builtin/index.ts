@@ -2253,8 +2253,9 @@ function installRedPacketProbe(ctx) {
 
   const listener = {
     onRecvMsg: (msgs) => {
-      refreshConfigIfChanged(ctx);
-      for (const msg of msgs || []) {
+      try {
+        refreshConfigIfChanged(ctx);
+        for (const msg of msgs || []) {
         for (const el of msg.elements || []) {
           if (el.elementType !== 9) continue;
           const w = el.walletElement;
@@ -2317,6 +2318,10 @@ function installRedPacketProbe(ctx) {
           appendLogCapped(dumpPath, JSON.stringify(record, null, 2) + '\n---\n');
           } catch (e) {}
         }
+      }
+      } catch (e) {
+        // 单条消息解析异常不能冒泡到内核监听器，否则可能影响后续消息分发
+        ctx.logger.warn('[红包探针] 消息处理异常: ' + ((e && e.message) || e));
       }
     },
   };
@@ -2774,12 +2779,17 @@ const plugin_init = async (ctx) => {
   let sessionTimer = null;
   const onSessionReady = () => {
     if (sessionReady) return;
-    const ms = ctx.core?.context?.session?.getMsgService?.();
-    if (!ms) return;
-    if (!installRedPacketProbe(ctx)) return;
-    sessionReady = true;
-    if (sessionTimer) clearInterval(sessionTimer);
-    activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
+    try {
+      const ms = ctx.core?.context?.session?.getMsgService?.();
+      if (!ms) return;
+      if (!installRedPacketProbe(ctx)) return;
+      sessionReady = true;
+      if (sessionTimer) clearInterval(sessionTimer);
+      activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
+    } catch (e) {
+      // 会话探测失败不能变成未捕获异常（每 5s 反复抛），记录后等待下一轮重试
+      logger?.warn('[会话激活] 探测异常: ' + ((e && e.message) || e));
+    }
   };
   onSessionReady();
   if (!sessionReady) {

@@ -138,8 +138,11 @@ jobs:
           TAG="${{ steps.ver.outputs.tag }}"
           FILES=(
             release-assets/Hulibot.Shell.zip
+            release-assets/Hulibot.Shell.zip.sha512
             release-assets/Hulibot.Framework.zip
+            release-assets/Hulibot.Framework.zip.sha512
             release-assets/hulibot-plugin-builtin.zip
+            release-assets/hulibot-plugin-builtin.zip.sha512
             release-assets/install.sh
             release-assets/hulibot.sh
           )

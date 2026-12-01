@@ -197,8 +197,9 @@ DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot \
 
 浏览器打开该地址，扫码登录即可。
 
-安装脚本默认把 WebUI token 固定为 `hulibot123`；安装时可用
-`HULIBOT_WEBUI_SECRET_KEY=你的密码 sudo -E bash install.sh` 覆盖，之后也可在 WebUI 设置里修改。
+安装脚本在首次安装时会**生成 128 位随机 WebUI token**（不再使用 `hulibot123` 之类的弱口令），
+并在安装日志中提示；可用 `hulibot token` 随时查看，或在 WebUI 设置里修改。
+安装时也可用 `HULIBOT_WEBUI_SECRET_KEY=你的密码 sudo -E bash install.sh` 直接指定。
 后续启动会沿用配置里的 token，不会再随机生成。
 
 ### 3.5 Docker
@@ -237,8 +238,12 @@ docker logs -f hulibot
 | `hulibot-plugin-builtin.zip` | 内置插件包 |
 | `install.sh` | 已把 `HULIBOT_TAG` 固定到当前版本的安装脚本 |
 | `hulibot.sh` | 管理 CLI |
+| `*.zip.sha512` | 各 zip 产物的 SHA512 校验清单，`install.sh` 下载后自动校验 |
 
 带 `-` 的版本号（如 `v1.0.0-beta.1`）会自动标记为预发布。WebUI 的「更新 hulibot」按钮下载的正是这些资产。
+
+> 完整性校验：`install.sh` 下载 zip 时会同时拉取对应的 `.sha512` 清单并校验；哈希不符时告警，
+> 设置 `HULIBOT_VERIFY_HASHES=1` 可让不匹配直接中止安装。
 
 ---
 
@@ -549,6 +554,21 @@ ALL /api/Instances/Proxy/<实例名>/<原接口路径>
 
 实现细节见 [docs/抢红包插件实现说明.md](docs/抢红包插件实现说明.md)。
 
+#### 7.3.1 运行稳定性与热重载
+
+内置插件为长期驻留（24×7）设计，所有周期任务都做了防重复、防泄漏与异常兜底：
+
+| 机制 | 说明 |
+|---|---|
+| 定时器统一登记 | 所有 `setInterval` 都经 `trackTimer` 登记；`plugin_init` / `plugin_cleanup` 调用 `clearLoopTimers()` 统一清理，热重载不会残留多套循环 |
+| 重入保护 | 秒赞、发说说、打卡、热门评论、定时删说说、抢红包队列等都用 `running` 标志或 globalThis 共享锁互斥，上一轮未完成时跳过本轮 |
+| 异常隔离 | 每个定时器回调、消息监听、事件回调都有 try/catch，单条消息或单轮任务抛错不会中断整体运行或冒泡到内核 |
+| 容量上限 | 红包去重 `seen`、已结算 `settled`、`vipLevelCache`、抢包队列等均有上限，长期运行不会无限增长 |
+| 日志裁剪 | 红包探针日志等按大小截断（超 2MB 只保留末尾），避免写满磁盘 |
+| 会话自愈 | 未登录时每 5 秒探测一次会话，登录后自动挂载监听并激活群会话，探测失败只记录不抛出 |
+
+修改插件源码后无需重启整个 QQ，可在 WebUI 或面板对插件执行「禁用 → 启用」触发热重载（会重新 import 模块并重跑 `plugin_init`）。
+
 ### 7.4 插件商店与发布
 
 插件商店索引存放在本仓库的 `plugins` 分支，文件为 `plugins.v4.json`：
@@ -626,7 +646,8 @@ WebUI 的插件商店从 `https://raw.githubusercontent.com/huliaiya/hulibot/plu
 | `HULIBOT_IMAGE` | Docker 镜像名，默认 `hulibot:0.0.1` |
 | `GITHUB_PROXY` | GitHub 下载加速前缀，作用于预编译包与 QQ 安装包 |
 | `NPM_REGISTRY` / `PNPM_HOME` | npm 镜像与 pnpm 安装目录 |
-| `HULIBOT_WEBUI_SECRET_KEY` | 安装时固定 WebUI token，默认 `hulibot123` |
+| `HULIBOT_VERIFY_HASHES` | 设为 `1` 时下载产物哈希不符或缺少校验清单直接中止（更严格） |
+| `HULIBOT_WEBUI_SECRET_KEY` | 安装时指定 WebUI token；默认随机生成（不再使用弱口令） |
 
 ### 8.3 运行数据
 

@@ -37,6 +37,7 @@
 #   NPM_REGISTRY          npm 镜像，默认 https://registry.npmmirror.com
 #   PNPM_HOME             pnpm 安装目录，默认 /opt/pnpm
 #   GITHUB_PROXY          GitHub 下载加速前缀（预编译包与 QQ 安装包）
+#   HULIBOT_VERIFY_HASHES  设为 1 时，下载产物哈希不符或缺少校验清单会直接中止安装（更严格）
 #
 set -Eeuo pipefail
 
@@ -99,6 +100,14 @@ verify_sha512 () {
 }
 
 trap 'die "安装中断：第 ${LINENO} 行执行失败"' ERR
+
+# 退出时（含中途失败）清理下载临时目录，避免残留占用磁盘
+cleanup_tmp () {
+  if [ -n "${DOWNLOAD_WORK_DIR:-}" ] && [ -d "$DOWNLOAD_WORK_DIR" ]; then
+    rm -rf "$DOWNLOAD_WORK_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup_tmp EXIT
 
 usage () {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
@@ -171,6 +180,15 @@ OS_NAME="$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")"
 MEM_MB="$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0)"
 if [ "${MEM_MB:-0}" -lt 900 ]; then
   reject "内存不足：总内存 ${MEM_MB}MB，运行 LinuxQQ 建议至少 1GB。"
+fi
+
+# 磁盘空间：LinuxQQ + 依赖 + 产物通常需要 1GB 以上，空间太小安装会中途失败
+DISK_CHECK_PATH="$(dirname "$INSTALL_DIR" 2>/dev/null)"
+[ -d "$DISK_CHECK_PATH" ] || DISK_CHECK_PATH="/"
+DISK_FREE_MB="$(df -Pk "$DISK_CHECK_PATH" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1024 }' || echo 0)"
+DISK_FREE_MB="${DISK_FREE_MB:-0}"
+if [ "$DISK_FREE_MB" -lt 500 ]; then
+  reject "磁盘空间不足：可用 ${DISK_FREE_MB}MB，建议至少 2GB。"
 fi
 
 SYSTEMD_AVAILABLE="no"
@@ -492,11 +510,13 @@ fetch_asset () {
   if [ -n "${GITHUB_PROXY:-}" ]; then url="${GITHUB_PROXY}${url}"; fi
   log "下载 ${name} ..." >&2
   curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest" "$url"
-  # 若存在同名 .sha512 清单则校验
-  local sidecar
-  sidecar="$(dirname "$dest")/${name}.sha512"
-  if [ -f "$sidecar" ]; then
+  # 尽力获取同名 .sha512 清单并校验；发布方未提供时按 verify_sha512 的策略处理
+  local sidecar_url="${url}.sha512"
+  local sidecar="${dest}.sha512"
+  if curl -fsL --retry 2 --connect-timeout 15 -o "$sidecar" "$sidecar_url" 2>/dev/null && [ -s "$sidecar" ]; then
     verify_sha512 "$dest" "$(head -1 "$sidecar" | awk '{print $1}')"
+  else
+    verify_sha512 "$dest" ""
   fi
 }
 
@@ -574,8 +594,9 @@ patch_qq_entry () {
     log "已备份 QQ package.json"
   fi
   local tmp
-  tmp="$(mktemp)"
-  jq '.main = "./app_launcher/hulibot/loader.cjs"' "$pkg" > "$tmp"
+  tmp="$(mktemp "${pkg}.XXXXXX")"
+  jq '.main = "./app_launcher/hulibot/loader.cjs"' "$pkg" > "$tmp" || { rm -f "$tmp"; die "改写 QQ package.json 失败"; }
+  # 同目录原子替换，避免中断后留下不完整的 package.json
   mv "$tmp" "$pkg"
   log "已把 QQ 启动入口指向 hulibot"
 }
