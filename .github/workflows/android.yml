@@ -64,10 +64,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xz-utils patchelf
-          ./android/scripts/build-rootfs.sh
+          chmod +x android/scripts/*.sh
+          bash android/scripts/build-rootfs.sh
 
       - name: Fetch proot binaries
-        run: ./android/scripts/fetch-proot.sh
+        run: |
+          chmod +x android/scripts/*.sh
+          bash android/scripts/fetch-proot.sh
 
       - name: Set up Java
         uses: actions/setup-java@v4
