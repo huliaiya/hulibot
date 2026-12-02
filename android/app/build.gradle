@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.hulibot.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.hulibot.app'
+        minSdk 26
+        // 关键：rootfs 里的可执行文件位于应用私有数据目录。
+        // Android 10+ 对 targetSdk>=29 的应用禁止在该目录 execve，会导致 proot 无法
+        // 运行 Debian 内的任何二进制。Termux / proot-distro 同样固定 targetSdk=28 规避此限制。
+        targetSdk 28
+        versionCode 1
+        versionName '1.0.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // proot / loader 以 lib*.so 形式随 APK 分发，必须解压到 nativeLibraryDir 才能执行
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // rootfs 已用 gzip 压缩，不要再让 aapt 二次压缩，便于流式读取
+    androidResources {
+        noCompress.addAll(['gz', 'tar', 'zst'])
+    }
+}
+
+dependencies {
+    implementation 'org.apache.commons:commons-compress:1.26.2'
+}

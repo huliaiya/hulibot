@@ -236,6 +236,7 @@ docker logs -f hulibot
 | `Hulibot.Shell.zip` | Shell 预编译包（含 `loader.cjs` 与生产依赖），`install.sh --download` 和 WebUI 在线更新都用它 |
 | `Hulibot.Framework.zip` | Framework 预编译包 |
 | `hulibot-plugin-builtin.zip` | 内置插件包 |
+| `app-debug.apk` | Android App（arm64，内置运行环境），由 `android.yml` 工作流构建并附加到同一 Release |
 | `install.sh` | 已把 `HULIBOT_TAG` 固定到当前版本的安装脚本 |
 | `hulibot.sh` | 管理 CLI |
 | `*.zip.sha512` | 各 zip 产物的 SHA512 校验清单，`install.sh` 下载后自动校验 |
@@ -244,6 +245,14 @@ docker logs -f hulibot
 
 > 完整性校验：`install.sh` 下载 zip 时会同时拉取对应的 `.sha512` 清单并校验；哈希不符时告警，
 > 设置 `HULIBOT_VERIFY_HASHES=1` 可让不匹配直接中止安装。
+
+### 3.4 Android App（内置运行环境）
+
+除 Linux 产物外，仓库还提供 Android App 构建：把 arm64 Debian + Xvfb + WebUI 打包进 APK，首次启动时下载 LinuxQQ arm64，装好即可在手机上直接运行，无需自备服务器。
+
+- 工作流：`.github/workflows/android.yml`（推送 `v*` 标签或手动触发），产物为 `app-debug.apk`
+- 仅支持 `arm64-v8a`；APK 约 300–500MB，QQ 在首次启动时联网下载
+- 构建脚本、目录结构与限制说明见 [android/README.md](android/README.md)
 
 ---
 

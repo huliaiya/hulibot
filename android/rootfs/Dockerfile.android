@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1.7
+#
+# hulibot Android rootfs（arm64）
+#
+# 与根目录 Dockerfile 的区别：
+#   - 不预装 LinuxQQ，改为首次启动时由 provision-qq 从腾讯官方源下载 arm64 安装包
+#   - 只保留运行 hulibot + QQ 所需的 Debian 依赖
+#   - 产物用于 docker buildx --output type=tar，再压缩成 APK 的 assets/rootfs.tar.gz
+#
+# 构建（由 android/scripts/build-rootfs.sh 调用）：
+#   docker buildx build --platform linux/arm64 \
+#     -f android/rootfs/Dockerfile.android -o type=tar,dest=rootfs.tar .
+
+# ============================================================
+# 阶段 1：编译 hulibot
+# ============================================================
+FROM --platform=linux/arm64 node:22-bookworm-slim AS builder
+
+ARG HULIBOT_VERSION=0.0.1
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
+ENV CI=1 \
+    HULIBOT_VERSION=${HULIBOT_VERSION}
+
+WORKDIR /build
+
+RUN npm config set registry "$NPM_REGISTRY" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ git \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g pnpm@9.15.9
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages ./packages
+
+RUN echo "node-linker=hoisted" > .npmrc
+
+RUN pnpm install --frozen-lockfile
+
+RUN pnpm build:webui \
+ && pnpm build:shell \
+ && pnpm build:plugin-builtin
+
+# ws / express 是 external 依赖，不会被打进 hulibot.mjs
+RUN mkdir -p /deps \
+ && cd /deps \
+ && npm init -y >/dev/null \
+ && npm install --omit=dev --no-package-lock --registry="$NPM_REGISTRY" \
+      ws@8.18.3 express@5.1.0 \
+ && cp -r /deps/node_modules /build/packages/hulibot-shell/dist/node_modules
+
+# ============================================================
+# 阶段 2：Android 运行 rootfs
+# ============================================================
+FROM --platform=linux/arm64 debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai \
+    HOME=/root \
+    DISPLAY=:99 \
+    HULIBOT_WORKDIR=/data \
+    HULIBOT_DEPLOY_MODE=android \
+    HULIBOT_MAIN_PATH=/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs
+
+# QQ 运行依赖 + 无头 X + 解包 deb 所需工具（dpkg-deb / xz / curl / jq）
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl jq xz-utils xauth xvfb procps dpkg \
+      libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
+      libatspi2.0-0 libuuid1 libsecret-1-0 libasound2 libgbm1 \
+      fontconfig fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+
+# hulibot 产物（QQ 安装后再复制进 QQ 的 app 目录）
+COPY --from=builder /build/packages/hulibot-shell/dist/ /opt/hulibot/shell/
+COPY --from=builder /build/packages/hulibot-plugin-builtin/dist/index.mjs /opt/hulibot/default-plugins/hulibot-plugin-builtin/index.mjs
+COPY --from=builder /build/packages/hulibot-plugin-builtin/package.json /opt/hulibot/default-plugins/hulibot-plugin-builtin/package.json
+COPY --from=builder /build/packages/hulibot-plugin-builtin/webui /opt/hulibot/default-plugins/hulibot-plugin-builtin/webui
+COPY docker/loader.cjs /opt/hulibot/loader.cjs
+
+COPY android/rootfs/start.sh /start.sh
+COPY android/rootfs/provision-qq.sh /usr/local/bin/provision-qq
+RUN chmod +x /start.sh /usr/local/bin/provision-qq \
+ && mkdir -p /data/config /data/logs /data/cache /data/plugins /tmp
+
+CMD ["/start.sh"]

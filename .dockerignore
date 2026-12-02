@@ -14,3 +14,7 @@ tools
 *.zip
 data
 qq-config
+android/app/build
+android/app/src/main/assets
+android/app/src/main/jniLibs
+android/.gradle

@@ -1,0 +1,159 @@
+package com.hulibot.app;
+
+import android.content.Context;
+
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
+import java.util.Set;
+
+/**
+ * 把 assets/rootfs.tar.gz 解压到应用私有目录。
+ * 需要保留符号链接与可执行位，否则 proot 里的 Debian 无法正常启动。
+ */
+final class RootfsInstaller {
+
+    private static final String ASSET_NAME = "rootfs.tar.gz";
+
+    private RootfsInstaller() {
+    }
+
+    static void install(Context context, File dest) throws IOException {
+        if (!dest.exists() && !dest.mkdirs()) {
+            throw new IOException("无法创建 rootfs 目录: " + dest);
+        }
+        File destCanonical = dest.getCanonicalFile();
+
+        try (InputStream raw = context.getAssets().open(ASSET_NAME);
+             BufferedInputStream buffered = new BufferedInputStream(raw, 64 * 1024);
+             GzipCompressorInputStream gzip = new GzipCompressorInputStream(buffered);
+             TarArchiveInputStream tar = new TarArchiveInputStream(gzip)) {
+
+            TarArchiveEntry entry;
+            byte[] buffer = new byte[64 * 1024];
+            while ((entry = tar.getNextEntry()) != null) {
+                File target = safeResolve(destCanonical, entry.getName());
+                if (target == null) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    ensureDir(target);
+                    applyMode(target, entry.getMode(), true);
+                } else if (entry.isSymbolicLink()) {
+                    ensureParent(target);
+                    deleteQuietly(target);
+                    Files.createSymbolicLink(target.toPath(), Paths.get(entry.getLinkName()));
+                } else if (entry.isLink()) {
+                    File source = safeResolve(destCanonical, entry.getLinkName());
+                    if (source != null && source.exists()) {
+                        ensureParent(target);
+                        deleteQuietly(target);
+                        Files.createLink(target.toPath(), source.toPath());
+                    }
+                } else if (entry.isFile()) {
+                    ensureParent(target);
+                    try (OutputStream out = new FileOutputStream(target)) {
+                        int n;
+                        while ((n = tar.read(buffer)) != -1) {
+                            out.write(buffer, 0, n);
+                        }
+                    }
+                    applyMode(target, entry.getMode(), false);
+                }
+            }
+        }
+
+        File marker = new File(dest, ".installed");
+        if (!marker.exists() && !marker.createNewFile()) {
+            throw new IOException("无法写入安装标记: " + marker);
+        }
+    }
+
+    private static File safeResolve(File root, String name) throws IOException {
+        if (name == null) {
+            return null;
+        }
+        String normalized = name.replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        if (normalized.isEmpty()) {
+            return null;
+        }
+        File candidate = new File(root, normalized).getCanonicalFile();
+        String rootPath = root.getPath();
+        String candidatePath = candidate.getPath();
+        if (!candidatePath.equals(rootPath) && !candidatePath.startsWith(rootPath + File.separator)) {
+            return null;
+        }
+        return candidate;
+    }
+
+    private static void ensureParent(File target) throws IOException {
+        File parent = target.getParentFile();
+        if (parent != null) {
+            ensureDir(parent);
+        }
+    }
+
+    private static void ensureDir(File dir) throws IOException {
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("无法创建目录: " + dir);
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file.exists()) {
+            // 符号链接替换，先删旧目标
+            file.delete();
+        }
+    }
+
+    private static void applyMode(File file, int mode, boolean isDir) {
+        if (mode == 0) {
+            mode = isDir ? 0755 : 0644;
+        }
+        Set<PosixFilePermission> perms = EnumSet.noneOf(PosixFilePermission.class);
+        add(perms, mode, 0400, PosixFilePermission.OWNER_READ);
+        add(perms, mode, 0200, PosixFilePermission.OWNER_WRITE);
+        add(perms, mode, 0100, PosixFilePermission.OWNER_EXECUTE);
+        add(perms, mode, 0040, PosixFilePermission.GROUP_READ);
+        add(perms, mode, 0020, PosixFilePermission.GROUP_WRITE);
+        add(perms, mode, 0010, PosixFilePermission.GROUP_EXECUTE);
+        add(perms, mode, 0004, PosixFilePermission.OTHERS_READ);
+        add(perms, mode, 0002, PosixFilePermission.OTHERS_WRITE);
+        add(perms, mode, 0001, PosixFilePermission.OTHERS_EXECUTE);
+        if (isDir) {
+            perms.add(PosixFilePermission.OWNER_READ);
+            perms.add(PosixFilePermission.OWNER_WRITE);
+            perms.add(PosixFilePermission.OWNER_EXECUTE);
+        }
+        try {
+            Path path = file.toPath();
+            Files.setPosixFilePermissions(path, perms);
+        } catch (Exception ignored) {
+            // 某些文件系统不支持 POSIX 权限，忽略
+        }
+    }
+
+    private static void add(Set<PosixFilePermission> perms, int mode, int bit, PosixFilePermission perm) {
+        if ((mode & bit) != 0) {
+            perms.add(perm);
+        }
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hulibot</string>
+    <string name="notif_channel">Hulibot 运行环境</string>
+    <string name="notif_title">Hulibot</string>
+</resources>

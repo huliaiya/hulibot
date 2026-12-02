@@ -1,0 +1,91 @@
+# Hulibot Android App（内置运行环境的 APK）
+
+在现有 Linux 构建产物（`Hulibot.Shell.zip` / `Hulibot.Framework.zip` / `hulibot-plugin-builtin.zip`）之外，额外产出一个 **Android App 构建产物**：把整套 hulibot 运行环境（Debian arm64 + Xvfb + Node 面板 + WebUI）打包进 APK，下载安装后即可在手机上直接运行，无需自己准备服务器。
+
+## 形态
+
+- **APK 内置**：Debian arm64 rootfs（含 Xvfb、QQ 运行依赖库、Node 面板、hulibot Shell、内置插件）
+- **首次启动下载 QQ**：`LinuxQQ arm64` 不在 APK 内，首次打开时由 App 从腾讯官方源下载并解包，APK 约 300–500MB（全量内置约 1.5GB+）
+- **免 root**：通过 `proot` 在用户态进入 rootfs，不需要手机 root
+- **外壳**：原生 Android（Java + WebView），前台 Service 常驻运行，WebView 打开本地 WebUI（`http://127.0.0.1:1314`）
+
+## 目录结构
+
+```
+android/
+├── settings.gradle / build.gradle / gradle.properties
+├── app/
+│   ├── build.gradle
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── java/com/hulibot/app/
+│       │   ├── MainActivity.java       # WebView + 等待 WebUI 就绪
+│       │   ├── HulibotService.java     # 前台服务，负责解压与启动
+│       │   ├── RootfsInstaller.java    # 解压 rootfs.tar.gz（保留软链/权限）
+│       │   └── ProotLauncher.java      # 组装 proot 命令并启动
+│       ├── assets/                     # rootfs.tar.gz（构建生成，不入库）
+│       └── jniLibs/arm64-v8a/          # proot/loader/libtalloc（构建生成，不入库）
+├── rootfs/
+│   ├── Dockerfile.android              # arm64 rootfs 镜像（不预装 QQ）
+│   ├── start.sh                        # rootfs 内启动入口（proot 执行）
+│   └── provision-qq.sh                 # 首次启动下载并解包 QQ
+└── scripts/
+    ├── build-rootfs.sh                 # 构建 rootfs.tar.gz
+    └── fetch-proot.sh                  # 拉取 Termux proot 二进制
+```
+
+## 构建
+
+构建需要 **Docker（buildx + qemu 跨架构）** 与 **Android SDK / JDK 17 / Gradle**，因此放在 GitHub Actions 里完成（本仓库无本地安卓工具链）。
+
+### 方式一：GitHub Actions（推荐）
+
+`.github/workflows/android.yml`：
+
+- push `v*` tag 或手动触发 `workflow_dispatch`
+- 依次执行：构建 arm64 rootfs → 拉取 proot → `gradle assembleDebug`
+- 产物：`app-debug.apk`（上传为 artifact；tag 触发时自动附加到 Release）
+
+### 方式二：本地构建（需自备工具链）
+
+```bash
+# 1) 构建 rootfs（需要 docker buildx + qemu 支持 linux/arm64）
+./android/scripts/build-rootfs.sh
+
+# 2) 拉取 proot / loader / libtalloc 到 jniLibs（需要 curl/xz/dpkg/patchelf）
+./android/scripts/fetch-proot.sh
+
+# 3) 构建 APK（需要 Android SDK + JDK 17 + Gradle 8.7）
+cd android
+gradle assembleDebug
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+可调环境变量：
+
+- `HULIBOT_VERSION`：写入 WebUI 显示的版本
+- `NPM_REGISTRY`：rootfs 构建时的 npm 镜像
+- `QQ_DEB_URL`：覆盖首启下载的 LinuxQQ 安装包地址
+- `TERMUX_REPO`：proot 二进制来源仓库
+
+## 运行流程
+
+1. 首次启动：`HulibotService` 调用 `RootfsInstaller` 把 `assets/rootfs.tar.gz` 解压到应用私有目录（保留软链与可执行位）
+2. `ProotLauncher` 以 `proot -0 -r <rootfs> -b /dev -b /proc -b /sys` 进入根环境，执行 `/start.sh`
+3. `/start.sh`：部署默认插件 → 检测 `/opt/QQ/qq`，不存在则调用 `provision-qq` 下载解包 QQ 并注入 hulibot → `xvfb-run` 启动 QQ
+4. QQ 的主进程加载 hulibot Shell，WebUI 监听 `1314`
+5. `MainActivity` 轮询 `127.0.0.1:1314`，就绪后用 WebView 展示
+
+## 已知限制
+
+- **仅 arm64**：只构建 `arm64-v8a`（绝大多数现代安卓机）。x86_64 模拟器需另行适配
+- **需真机验证**：proot 中运行 Electron（QQ）对个别 ROM 的 seccomp/命名空间较敏感，已在启动参数中加入 `PROOT_NO_SECCOMP=1` 等兼容项，仍建议多机型实测
+- **首启需联网**：首次启动要下载 LinuxQQ（约 200MB）
+- **分发注意**：APK 内含 Debian 等开源组件；LinuxQQ 由用户在首启时从腾讯官方源下载，APK 不直接重分发 QQ 二进制。若改为全量内置 QQ，请自行评估腾讯的授权条款
+- **无法上架应用商店**：体积大、含自启前台服务与本地 Linux 运行时，仅适合官网/直链分发
+
+## 安全说明
+
+- App 仅监听本机 `127.0.0.1:1314`，未对外暴露端口
+- WebUI 的登录口令沿用 hulibot 自身机制，首次使用请尽快在 WebUI 内修改密码
+- `jniLibs` 中的 proot 来自 Termux 官方仓库，构建时拉取，不入库

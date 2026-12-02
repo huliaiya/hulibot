@@ -37,3 +37,15 @@ packages/hulibot-develop/config/.env
 /release-assets/
 /plugin-package/
 *.zip
+
+# Android build output
+/android/.gradle/
+/android/.idea/
+/android/build/
+/android/app/build/
+/android/local.properties
+# rootfs 与 proot 由 CI/构建脚本生成，不入库
+/android/app/src/main/assets/rootfs.tar
+/android/app/src/main/assets/rootfs.tar.gz
+/android/app/src/main/assets/rootfs.tar.zst
+/android/app/src/main/jniLibs/
