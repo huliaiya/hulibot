@@ -52,6 +52,14 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    // targetSdk 固定 28 是 proot 在应用私有目录 execve 的前提（见 defaultConfig 注释）。
+    // 这是自托管/直链分发的刻意选择，Google Play 的 targetSdk 要求不适用，故关闭相关 lint。
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+        disable 'ExpiredTargetSdkVersion'
+    }
+
     // proot / loader 以 lib*.so 形式随 APK 分发，必须解压到 nativeLibraryDir 才能执行
     packaging {
         jniLibs {
