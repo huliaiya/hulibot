@@ -69,11 +69,13 @@ public class MainActivity extends Activity {
     private TextView settingsElapsed;
     private MiuiSwitch notifSwitch;
     private MiuiSwitch batterySwitch;
+    private MiuiSwitch autoScrollSwitch;
 
     private long startedAt;
     private volatile boolean webLoaded;
     private boolean tickScheduled;
     private boolean ticking;
+    private boolean autoScroll = true;
     private int currentTab = -1;
     private String lastLog = "";
 
@@ -244,6 +246,30 @@ public class MainActivity extends Activity {
         logHeader.setGravity(Gravity.CENTER_VERTICAL);
         logHeader.setPadding(Miui.dp(this, 16), Miui.dp(this, 10), Miui.dp(this, 8), Miui.dp(this, 8));
         logHeader.addView(Miui.text(this, "实时输出", 14, Miui.TEXT_PRIMARY, false));
+
+        TextView autoLabel = Miui.text(this, "自动滚动", 12, Miui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams autoLabelParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        autoLabelParams.leftMargin = Miui.dp(this, 8);
+        logHeader.addView(autoLabel, autoLabelParams);
+
+        autoScrollSwitch = new MiuiSwitch(this);
+        autoScrollSwitch.setChecked(autoScroll, false);
+        autoScrollSwitch.setOnCheckedChangeListener((view, checked) -> {
+            autoScroll = checked;
+            if (checked) {
+                scrollLogToBottom();
+            }
+        });
+        LinearLayout.LayoutParams autoSwitchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        autoSwitchParams.leftMargin = Miui.dp(this, 6);
+        logHeader.addView(autoScrollSwitch, autoSwitchParams);
+
+        View headerSpacer = new View(this);
+        logHeader.addView(headerSpacer, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         TextView clearLog = Miui.text(this, "清空", 13, Miui.ACCENT, false);
         clearLog.setPadding(Miui.dp(this, 12), Miui.dp(this, 4), Miui.dp(this, 12), Miui.dp(this, 4));
         clearLog.setBackground(Miui.unboundedRipple(0x1F3482FF));
@@ -560,8 +586,22 @@ public class MainActivity extends Activity {
             return;
         }
         lastLog = log;
-        logView.setText(log);
-        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        if (autoScroll) {
+            logView.setText(log);
+            scrollLogToBottom();
+        } else {
+            int keep = logScroll.getScrollY();
+            logView.setText(log);
+            logScroll.post(() -> logScroll.scrollTo(0, keep));
+        }
+    }
+
+    private void scrollLogToBottom() {
+        logScroll.post(() -> {
+            int max = Math.max(0, logView.getBottom() + logScroll.getPaddingBottom()
+                    - logScroll.getHeight());
+            logScroll.scrollTo(0, max);
+        });
     }
 
     private void updateStatus() {
