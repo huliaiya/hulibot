@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
 
         nav = new GlassNavBar(this);
         FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Miui.dp(this, 66));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         navParams.gravity = Gravity.BOTTOM;
         navParams.leftMargin = Miui.dp(this, 16);
         navParams.rightMargin = Miui.dp(this, 16);
@@ -154,8 +154,10 @@ public class MainActivity extends Activity {
             return;
         }
         content.post(() -> {
-            int strip = Miui.dp(this, 66) + Miui.dp(this, 16) * 2;
-            Bitmap bitmap = BlurUtil.captureBlurred(content, strip, 0, 6);
+            if (currentTab == 1 || !nav.isAttachedToWindow()) {
+                return;
+            }
+            Bitmap bitmap = BlurUtil.captureBlurred(content, nav.getHeight(), Miui.dp(this, 16), 6);
             nav.setBackdrop(bitmap);
         });
     }
@@ -541,6 +543,9 @@ public class MainActivity extends Activity {
         if (webLoaded) {
             setPill("运行中", Miui.SUCCESS, Miui.SUCCESS_LIGHT);
             statusValue.setText("运行中，面板已就绪");
+        } else if (service != null && (service.startsWith("启动失败") || service.startsWith("运行环境已退出"))) {
+            setPill("启动失败", Miui.DANGER, Miui.DANGER_LIGHT);
+            statusValue.setText(service);
         } else if (elapsed * 1000L > MAX_WAIT_MS) {
             setPill("启动超时", Miui.DANGER, Miui.DANGER_LIGHT);
             statusValue.setText("启动超时，请查看下方日志排查");

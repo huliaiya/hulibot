@@ -11,6 +11,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -61,7 +62,8 @@ public class GlassNavBar extends LinearLayout {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         radius = Miui.dp(context, 26);
-        setPadding(Miui.dp(context, 6), Miui.dp(context, 8), Miui.dp(context, 6), Miui.dp(context, 8));
+        setPadding(Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6));
+        setMinimumHeight(Miui.dp(context, 72));
         setElevation(Miui.dp(context, 14));
         setClipToOutline(false);
         setOutlineProvider(new ViewOutlineProvider() {
@@ -89,14 +91,17 @@ public class GlassNavBar extends LinearLayout {
                     Miui.dp(getContext(), 22), Miui.dp(getContext(), 22)));
 
             TextView label = Miui.text(getContext(), LABELS[i], 11, Miui.TEXT_SECONDARY, false);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            labelParams.topMargin = Miui.dp(getContext(), 3);
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            labelParams.topMargin = Miui.dp(getContext(), 6);
             item.addView(label, labelParams);
 
             final int index = i;
             item.setOnClickListener(v -> select(index, true));
-            addView(item, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+            addView(item, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             iconViews[i] = icon;
             labelViews[i] = label;
@@ -247,9 +252,12 @@ public class GlassNavBar extends LinearLayout {
         // 选中胶囊指示器（位于图标下方，故先于子 View 绘制）
         if (indicatorCenter >= 0) {
             float itemWidth = (w - getPaddingLeft() - getPaddingRight()) / (float) TAB_COUNT;
-            float pillWidth = itemWidth * 0.66f;
-            float pillHeight = h - Miui.dp(getContext(), 16);
-            float top = (h - pillHeight) / 2f;
+            float pillWidth = Math.min(itemWidth, Miui.dp(getContext(), 52));
+            View item = getChildAt(selected);
+            ImageView icon = iconViews[selected];
+            float padding = Miui.dp(getContext(), 3);
+            float pillHeight = icon.getHeight() + 2 * padding;
+            float top = item.getTop() + icon.getTop() - padding;
             RectF pill = new RectF(indicatorCenter - pillWidth / 2f, top,
                     indicatorCenter + pillWidth / 2f, top + pillHeight);
             indicatorPaint.setStyle(Paint.Style.FILL);

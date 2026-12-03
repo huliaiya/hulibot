@@ -15,8 +15,12 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -59,6 +63,7 @@ final class RootfsInstaller {
         RuntimeLog.append(context, "[install] 使用资源 " + assetName);
 
         int entryCount = 0;
+        List<TarArchiveEntry> hardLinks = new ArrayList<>();
         try (InputStream raw = opened;
              BufferedInputStream buffered = new BufferedInputStream(raw, 64 * 1024)) {
             buffered.mark(2);
@@ -79,7 +84,7 @@ final class RootfsInstaller {
                 if (entryCount % 500 == 0) {
                     RuntimeLog.append(context, "[install] 解压中… 已处理 " + entryCount + " 个条目");
                 }
-                File target = safeResolve(destCanonical, entry.getName());
+                File target = safeResolve(destCanonical, entry.getName(), false);
                 if (target == null) {
                     continue;
                 }
@@ -88,17 +93,16 @@ final class RootfsInstaller {
                     applyMode(target, entry.getMode(), true);
                 } else if (entry.isSymbolicLink()) {
                     ensureParent(target);
-                    deleteQuietly(target);
+                    Files.deleteIfExists(target.toPath());
                     Files.createSymbolicLink(target.toPath(), Paths.get(entry.getLinkName()));
                 } else if (entry.isLink()) {
-                    File source = safeResolve(destCanonical, entry.getLinkName());
-                    if (source != null && source.exists()) {
-                        ensureParent(target);
-                        deleteQuietly(target);
-                        Files.createLink(target.toPath(), source.toPath());
-                    }
+                    Files.deleteIfExists(target.toPath());
+                    hardLinks.add(entry);
                 } else if (entry.isFile()) {
                     ensureParent(target);
+                    if (Files.isSymbolicLink(target.toPath())) {
+                        Files.delete(target.toPath());
+                    }
                     try (OutputStream out = new FileOutputStream(target)) {
                         int n;
                         while ((n = tar.read(buffer)) != -1) {
@@ -110,6 +114,30 @@ final class RootfsInstaller {
             }
         }
 
+        // Android can deny link(2) in app storage. Resolve aliases after the file data is present.
+        while (!hardLinks.isEmpty()) {
+            int remaining = hardLinks.size();
+            for (Iterator<TarArchiveEntry> it = hardLinks.iterator(); it.hasNext(); ) {
+                TarArchiveEntry link = it.next();
+                File target = safeResolve(destCanonical, link.getName(), false);
+                File source = safeResolve(destCanonical, link.getLinkName(), true);
+                if (target == null || source == null) {
+                    throw new IOException("无效的 rootfs 硬链接: " + link.getName());
+                }
+                if (!source.isFile()) {
+                    continue;
+                }
+                ensureParent(target);
+                Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                Files.setPosixFilePermissions(target.toPath(), Files.getPosixFilePermissions(source.toPath()));
+                it.remove();
+            }
+            if (hardLinks.size() == remaining) {
+                TarArchiveEntry link = hardLinks.get(0);
+                throw new IOException("找不到 rootfs 硬链接目标: " + link.getName() + " -> " + link.getLinkName());
+            }
+        }
+
         File marker = new File(dest, ".installed");
         if (!marker.exists() && !marker.createNewFile()) {
             throw new IOException("无法写入安装标记: " + marker);
@@ -117,7 +145,7 @@ final class RootfsInstaller {
         RuntimeLog.append(context, "[install] 解压完成，共 " + entryCount + " 个条目");
     }
 
-    private static File safeResolve(File root, String name) throws IOException {
+    private static File safeResolve(File root, String name, boolean followFinalLink) throws IOException {
         if (name == null) {
             return null;
         }
@@ -131,7 +159,13 @@ final class RootfsInstaller {
         if (normalized.isEmpty()) {
             return null;
         }
-        File candidate = new File(root, normalized).getCanonicalFile();
+        Path relative = Paths.get(normalized).normalize();
+        if (relative.toString().isEmpty() || relative.startsWith("..")) {
+            return null;
+        }
+        File entryPath = new File(root, relative.toString());
+        File candidate = followFinalLink ? entryPath.getCanonicalFile()
+                : new File(entryPath.getParentFile().getCanonicalFile(), entryPath.getName());
         String rootPath = root.getPath();
         String candidatePath = candidate.getPath();
         if (!candidatePath.equals(rootPath) && !candidatePath.startsWith(rootPath + File.separator)) {
@@ -148,15 +182,8 @@ final class RootfsInstaller {
     }
 
     private static void ensureDir(File dir) throws IOException {
-        if (!dir.exists() && !dir.mkdirs()) {
+        if (!Files.isDirectory(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) && !dir.mkdirs()) {
             throw new IOException("无法创建目录: " + dir);
-        }
-    }
-
-    private static void deleteQuietly(File file) {
-        if (file.exists()) {
-            // 符号链接替换，先删旧目标
-            file.delete();
         }
     }
 
