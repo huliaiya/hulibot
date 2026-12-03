@@ -27,7 +27,7 @@ android {
             // 内置 keystore 仅用于自托管分发，口令随仓库公开，非机密。
             def keystorePath = System.getenv('HULIBOT_KEYSTORE')
             if (keystorePath == null || keystorePath.isEmpty()) {
-                keystorePath = file('../../keystore/hulibot-release.p12').absolutePath
+                keystorePath = file('../keystore/hulibot-release.p12').absolutePath
             }
             storeFile file(keystorePath)
             storeType 'PKCS12'
