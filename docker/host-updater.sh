@@ -3,12 +3,30 @@
 # 由 systemd timer 定时触发，检查 /data/update-request 并执行 update.sh。
 set -Eeuo pipefail
 
-ROOT="${HULIBOT_ROOT:-/opt/hulibot-src-0}"
+ROOT="${HULIBOT_ROOT:-}"
+if [ -z "$ROOT" ]; then
+  echo "[hulibot-updater] 未设置 HULIBOT_ROOT，无法确定部署目录" >&2
+  exit 1
+fi
+ROOT="${ROOT%/}"
 DATA_DIR="${HULIBOT_DATA_DIR:-$ROOT/data}"
 REQUEST_FILE="$DATA_DIR/update-request"
 STATUS_FILE="$DATA_DIR/update-status.json"
 LOG_FILE="$DATA_DIR/update.log"
 LOCK_FILE="$DATA_DIR/.update.lock"
+
+# 拒绝跟随 data 目录内由容器写入的符号链接，避免以 root 身份写入任意宿主文件
+is_unsafe_entry () {
+  [ -L "$1" ] && return 0
+  [ -e "$1" ] && [ ! -f "$1" ] && return 0
+  return 1
+}
+for f in "$REQUEST_FILE" "$STATUS_FILE" "$LOG_FILE" "$LOCK_FILE"; do
+  if is_unsafe_entry "$f"; then
+    echo "[hulibot-updater] 拒绝处理非普通文件的 $f" >&2
+    exit 1
+  fi
+done
 
 [ -f "$REQUEST_FILE" ] || exit 0
 
@@ -16,7 +34,8 @@ mkdir -p "$DATA_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-MODE="$(head -n 1 "$REQUEST_FILE" | tr -d '[:space:]')"
+# 只读取常规文件且有长度上限，避免容器放入设备/FIFO 造成阻塞
+MODE="$(timeout 5 head -c 64 "$REQUEST_FILE" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
 case "$MODE" in
   pull|no-pull) ;;
   *) MODE="pull" ;;

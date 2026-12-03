@@ -180,6 +180,23 @@ function isIPInList (ip: string, ipList: string[]): boolean {
   return ipList.some(rule => matchIPRule(ip, rule));
 }
 
+/**
+ * 根据访问控制配置判断某个客户端 IP 是否允许访问。
+ * 供 HTTP 中间件与 WebSocket upgrade 等绕过 Express 的入口复用。
+ */
+export function isClientIpAllowed (
+  clientIP: string,
+  config: { accessControlMode?: string; ipWhitelist?: string[]; ipBlacklist?: string[]; }
+): boolean {
+  if (config.accessControlMode === 'whitelist') {
+    return isIPInList(clientIP, config.ipWhitelist || []);
+  }
+  if (config.accessControlMode === 'blacklist') {
+    return !isIPInList(clientIP, config.ipBlacklist || []);
+  }
+  return true;
+}
+
 // CORS 中间件，跨域用
 export const cors: RequestHandler = async (req, res, next) => {
   const config = await WebUiConfig.GetWebUIConfig();
@@ -204,20 +221,10 @@ export const cors: RequestHandler = async (req, res, next) => {
   }
 
   // 检查访问控制模式
-  if (config.accessControlMode === 'whitelist') {
-    // 白名单模式：只允许白名单中的IP访问
-    if (!isIPInList(clientIP, config.ipWhitelist || [])) {
-      res.status(403).json({ error: '访问被拒绝：IP不在白名单中' });
-      return;
-    }
-  } else if (config.accessControlMode === 'blacklist') {
-    // 黑名单模式：拒绝黑名单中的IP访问
-    if (isIPInList(clientIP, config.ipBlacklist || [])) {
-      res.status(403).json({ error: '访问被拒绝：IP在黑名单中' });
-      return;
-    }
+  if (!isClientIpAllowed(clientIP, config)) {
+    res.status(403).json({ error: '访问被拒绝：IP不在允许范围内' });
+    return;
   }
-  // 'none' 模式：不进行任何限制
 
   // 仅同源时回显 Origin 并允许携带凭证；跨源一律不回显 Origin、不置 Credentials，
   // 避免任意站点跨域读取已认证 API 响应。

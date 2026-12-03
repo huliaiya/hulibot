@@ -136,6 +136,9 @@ export class NTEventWrapper {
       const id = randomUUID();
       let complete = 0;
       let retData: Parameters<ListenerType> | undefined;
+      const removeTask = () => {
+        this.EventTask.get(ListenerMainName)?.get(ListenerSubName)?.delete(id);
+      };
 
       function sendDataCallback () {
         if (complete === 0) {
@@ -145,7 +148,10 @@ export class NTEventWrapper {
         }
       }
 
-      const timeoutRef = setTimeout(sendDataCallback, timeout);
+      const timeoutRef = setTimeout(() => {
+        removeTask();
+        sendDataCallback();
+      }, timeout);
       const eventCallback = {
         timeout,
         createtime: Date.now(),
@@ -155,6 +161,7 @@ export class NTEventWrapper {
           retData = args;
           if (complete >= waitTimes) {
             clearTimeout(timeoutRef);
+            removeTask();
             sendDataCallback();
           }
         },
@@ -215,7 +222,14 @@ export class NTEventWrapper {
 
     return new Promise<[EventRet: Awaited<ReturnType<EventType>>, ...Parameters<ListenerType>]>(
       (resolve, reject) => {
-        const timeoutRef = setTimeout(() => sendDataCallback(resolve, reject), timeout);
+        const removeTask = () => {
+          this.EventTask.get(ListenerMainName)?.get(ListenerSubName)?.delete(id);
+        };
+        const settle = (result: (r: any, j: any) => void) => {
+          removeTask();
+          result(resolve, reject);
+        };
+        const timeoutRef = setTimeout(() => settle(sendDataCallback), timeout);
 
         const eventCallback = {
           timeout,
@@ -226,7 +240,7 @@ export class NTEventWrapper {
             retData = args as Parameters<ListenerType>;
             if (complete >= callbackTimesToWait) {
               clearTimeout(timeoutRef);
-              sendDataCallback(resolve, reject);
+              settle(sendDataCallback);
             }
           },
         };
@@ -245,6 +259,7 @@ export class NTEventWrapper {
           retEvent = eventData;
           if (!checkerEvent(retEvent) && timeoutRef.hasRef()) {
             clearTimeout(timeoutRef);
+            removeTask();
             reject(
               new Error(
                 'EventChecker Failed: NTEvent serviceAndMethod:' +
@@ -262,7 +277,10 @@ export class NTEventWrapper {
           eventResult.then((eventResult: any) => {
             eventRetHandle(eventResult);
           })
-            .catch(reject);
+            .catch((e) => {
+              removeTask();
+              reject(e);
+            });
         } else {
           eventRetHandle(eventResult);
         }

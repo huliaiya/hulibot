@@ -736,6 +736,25 @@ compose_cmd () { $DOCKER_COMPOSE "$@"; }
 
 # 准备 Docker 构建上下文：源码目录直接用；独立脚本则下载源码包到 $DOCKER_DIR
 DOCKER_SRC=""
+# 把最新源码包解压到指定目录（不触碰已有的挂载数据）
+download_docker_src_to () {
+  local target="$1" url tmp
+  if [ "$HULIBOT_TAG" = "latest" ]; then
+    url="https://github.com/${HULIBOT_REPO}/archive/refs/heads/main.tar.gz"
+  else
+    url="https://github.com/${HULIBOT_REPO}/archive/refs/tags/${HULIBOT_TAG}.tar.gz"
+  fi
+  [ -n "${GITHUB_PROXY:-}" ] && url="${GITHUB_PROXY}${url}"
+  tmp="$(mktemp -d)"
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$tmp/src.tar.gz" "$url" \
+    || { rm -rf "$tmp"; die "源码包下载失败：$url。也可在项目根目录运行 install.sh，或手动 git clone。"; }
+  mkdir -p "$target"
+  tar -xzf "$tmp/src.tar.gz" -C "$target" --strip-components=1 \
+    || { rm -rf "$tmp"; die "源码包解压失败"; }
+  rm -rf "$tmp"
+  [ -f "$target/Dockerfile" ] || die "源码包内容异常：缺少 Dockerfile"
+}
+
 prepare_docker_src () {
   if [ -f "$SRC_DIR/Dockerfile" ] && [ -f "$SRC_DIR/docker-compose.yml" ]; then
     DOCKER_SRC="$SRC_DIR"
@@ -746,21 +765,27 @@ prepare_docker_src () {
     return 0
   fi
   log "下载源码用于构建镜像 ..."
-  local url tmp
-  if [ "$HULIBOT_TAG" = "latest" ]; then
-    url="https://github.com/${HULIBOT_REPO}/archive/refs/heads/main.tar.gz"
-  else
-    url="https://github.com/${HULIBOT_REPO}/archive/refs/tags/${HULIBOT_TAG}.tar.gz"
-  fi
-  [ -n "${GITHUB_PROXY:-}" ] && url="${GITHUB_PROXY}${url}"
-  tmp="$(mktemp -d)"
-  curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$tmp/src.tar.gz" "$url" \
-    || die "源码包下载失败：$url。也可在项目根目录运行 install.sh，或手动 git clone。"
+  download_docker_src_to "$DOCKER_SRC"
+}
+
+# 独立脚本更新：把新源码覆盖进部署目录，但保留 data/ 与 qq-config/ 挂载数据
+refresh_docker_src () {
+  local staging
+  staging="$(mktemp -d)"
+  log "下载最新源码 ..."
+  download_docker_src_to "$staging"
   mkdir -p "$DOCKER_SRC"
-  tar -xzf "$tmp/src.tar.gz" -C "$DOCKER_SRC" --strip-components=1 \
-    || die "源码包解压失败"
-  rm -rf "$tmp"
-  [ -f "$DOCKER_SRC/Dockerfile" ] || die "源码包内容异常：缺少 Dockerfile"
+  # 逐项覆盖，跳过持久化数据目录，避免更新时误删配置与登录态
+  local entry name
+  for entry in "$staging"/* "$staging"/.[!.]*; do
+    [ -e "$entry" ] || continue
+    name="$(basename "$entry")"
+    case "$name" in
+      data|qq-config) continue ;;
+    esac
+    cp -a "$entry" "$DOCKER_SRC/"
+  done
+  rm -rf "$staging"
 }
 
 docker_deploy () {
@@ -782,10 +807,8 @@ docker_update () {
     log "拉取最新代码 ..."
     ( cd "$SRC_DIR" && git pull --ff-only ) || warn "git pull 失败，直接用现有源码重新构建"
   elif [ "$DOCKER_SRC" = "$DOCKER_DIR" ]; then
-    # 独立脚本更新：重新下载源码包
-    log "重新下载最新源码 ..."
-    rm -rf "$DOCKER_SRC"
-    prepare_docker_src
+    # 独立脚本更新：覆盖源码，保留 data/ 与 qq-config/
+    refresh_docker_src
   fi
   log "重新构建并重启容器 ..."
   ( cd "$DOCKER_SRC" && HULIBOT_VERSION="$VERSION" HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd up -d --build ) \

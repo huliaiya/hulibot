@@ -464,8 +464,8 @@ export async function applyPendingUpdates (webUiPathWrapper: HulibotPathWrapper,
 
 // ==================== Docker 宿主机更新 ====================
 
-const HULIBOT_DEPLOY_MODE = (process.env.HULIBOT_DEPLOY_MODE || 'native').toLowerCase();
-const HULIBOT_DATA_DIR = process.env.HULIBOT_WORKDIR || '/data';
+const HULIBOT_DEPLOY_MODE = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();
+const HULIBOT_DATA_DIR = process.env['HULIBOT_WORKDIR'] || '/data';
 const UPDATE_REQUEST_PATH = path.join(HULIBOT_DATA_DIR, 'update-request');
 const UPDATE_STATUS_PATH = path.join(HULIBOT_DATA_DIR, 'update-status.json');
 

@@ -38,6 +38,14 @@ export async function checkSqliteAvailable (): Promise<boolean> {
   return ctor !== null;
 }
 
+/**
+ * 将表名安全地包成 SQLite 标识符。
+ * 方括号标识符内部的 `]` 需要写成 `]]`，否则外部传入的表名可闭合标识符实现 SQL 注入。
+ */
+function quoteIdent (name: string): string {
+  return `[${String(name).replace(/\]/g, ']]')}]`;
+}
+
 // ======================== 数据库连接管理 ========================
 
 /** 数据库连接句柄，封装 DatabaseSync 实例 */
@@ -124,7 +132,7 @@ export class DatabaseHandle {
   /** 获取指定表的列信息 */
   getTableColumns (tableName: string): ColumnInfo[] {
     this.ensureOpen();
-    const cols = this.db.prepare(`PRAGMA table_info([${tableName}])`).all() as {
+    const cols = this.db.prepare(`PRAGMA table_info(${quoteIdent(tableName)})`).all() as {
       cid: number; name: string; type: string; notnull: number; pk: number;
     }[];
     return cols.map(col => ({
@@ -139,7 +147,7 @@ export class DatabaseHandle {
   /** 获取表的行数 */
   getRowCount (tableName: string): number {
     this.ensureOpen();
-    const cnt = this.db.prepare(`SELECT count(*) as cnt FROM [${tableName}]`).get() as { cnt: number; } | undefined;
+    const cnt = this.db.prepare(`SELECT count(*) as cnt FROM ${quoteIdent(tableName)}`).get() as { cnt: number; } | undefined;
     return cnt?.cnt ?? 0;
   }
 
@@ -249,7 +257,7 @@ function extractTablesInfo (db: DatabaseSyncType): TableInfo[] {
     // 获取列信息
     const columns: ColumnInfo[] = [];
     try {
-      const cols = db.prepare(`PRAGMA table_info([${tableName}])`).all() as {
+      const cols = db.prepare(`PRAGMA table_info(${quoteIdent(tableName)})`).all() as {
         cid: number; name: string; type: string; notnull: number; pk: number;
       }[];
       for (const col of cols) {
@@ -268,7 +276,7 @@ function extractTablesInfo (db: DatabaseSyncType): TableInfo[] {
     // 获取行数
     let rowCount = 0;
     try {
-      const cnt = db.prepare(`SELECT count(*) as cnt FROM [${tableName}]`).get() as { cnt: number; } | undefined;
+      const cnt = db.prepare(`SELECT count(*) as cnt FROM ${quoteIdent(tableName)}`).get() as { cnt: number; } | undefined;
       rowCount = cnt?.cnt ?? 0;
     } catch {
       rowCount = -1;

@@ -16,8 +16,13 @@ export const GetProxyHandler: RequestHandler = async (req, res) => {
     } catch (e) {
       return sendError(res, String(e instanceof Error ? e.message : e));
     }
-    const responseText = await RequestUtil.HttpGetText(url);
-    return sendSuccess(res, responseText);
+    try {
+      // 传入校验函数，重定向每一跳都会重新校验，避免跳转绕过 SSRF 检查
+      const responseText = await RequestUtil.HttpGetText(url, 'GET', undefined, {}, assertPublicUrl);
+      return sendSuccess(res, responseText);
+    } catch (e) {
+      return sendError(res, String(e instanceof Error ? e.message : e));
+    }
   } else {
     return sendError(res, 'url参数不合法');
   }

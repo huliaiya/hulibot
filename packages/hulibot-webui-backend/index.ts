@@ -11,7 +11,7 @@ import { HulibotPathWrapper } from 'hulibot-common/src/path';
 import { WebUiConfigWrapper } from '@/hulibot-webui-backend/src/helper/config';
 import { ALLRouter } from '@/hulibot-webui-backend/src/router';
 import { auth } from '@/hulibot-webui-backend/src/middleware/auth';
-import { cors } from '@/hulibot-webui-backend/src/middleware/cors';
+import { cors, isClientIpAllowed } from '@/hulibot-webui-backend/src/middleware/cors';
 import { createUrl, getRandomToken } from '@/hulibot-webui-backend/src/utils/url';
 import { sendError } from '@/hulibot-webui-backend/src/utils/response';
 import { join, dirname, resolve } from 'node:path';
@@ -487,13 +487,30 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url || '', `http://${request.headers.host}`);
 
-    // 检查是否是调试 WebSocket 连接
-    if (url.pathname.startsWith('/api/Debug/ws')) {
-      handleDebugWebSocket(request, socket, head);
-    } else {
-      // 默认为终端 WebSocket
-      terminalManager.initialize(request, socket, head, logger);
-    }
+    // WebSocket 升级请求绕过了 Express 的 cors 中间件，这里手动执行 IP 访问控制
+    (async () => {
+      try {
+        const config = await WebUiConfig.GetWebUIConfig();
+        const remote = request.socket.remoteAddress || '';
+        if (!isClientIpAllowed(remote, config)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      } catch {
+        socket.write('HTTP/1.1 500 Internal Server Error\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      // 检查是否是调试 WebSocket 连接
+      if (url.pathname.startsWith('/api/Debug/ws')) {
+        handleDebugWebSocket(request, socket, head);
+      } else {
+        // 默认为终端 WebSocket
+        terminalManager.initialize(request, socket, head, logger);
+      }
+    })();
   });
   // 挂载API接口
   app.use('/api', ALLRouter);
@@ -505,7 +522,7 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
     if (/\.[a-zA-Z0-9]+$/.test(req.path)) {
       return res.status(404).type('text/plain').send('Not Found');
     }
-    res.sendFile(indexFile);
+    return res.sendFile(indexFile);
   });
 
   // 初始服务（先放个首页）

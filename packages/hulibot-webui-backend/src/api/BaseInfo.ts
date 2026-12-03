@@ -1,7 +1,7 @@
 import { RequestHandler } from 'express';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 
-import { sendSuccess, sendError } from '@/hulibot-webui-backend/src/utils/response';
+import { sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
 import { WebUiConfig } from '@/hulibot-webui-backend/index';
 import { getLatestTag, getAllTags, compareSemVer } from 'hulibot-common/src/helper';
 import { getLatestActionArtifacts, getMirrorConfig } from '@/hulibot-common/src/mirror';
@@ -37,7 +37,7 @@ export const GetHulibotVersion: RequestHandler = (_, res) => {
   sendSuccess(res, { version: data });
 };
 export const GetDeployMode: RequestHandler = (_req, res) => {
-  const mode = (process.env.HULIBOT_DEPLOY_MODE || 'native').toLowerCase();
+  const mode = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();
   sendSuccess(res, { mode });
 };
 
@@ -239,4 +239,3 @@ export const GetMirrorsHandler: RequestHandler = (_, res) => {
   const config = getMirrorConfig();
   sendSuccess(res, { mirrors: config.fileMirrors });
 };
-

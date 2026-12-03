@@ -1551,8 +1551,10 @@ function panelAuthOk (req, url) {
   const queryToken = typeof url.searchParams.get('token') === 'string' ? url.searchParams.get('token') : '';
   const token = bearer || queryToken;
   if (!token) return false;
-  if (token === PANEL_AUTH_TOKEN) return true;
-  if (hashPanelToken(token) === expectedPanelTokenHash()) return true;
+  const expected = expectedPanelTokenHash();
+  // 登录返回的凭证即当前口令哈希；同时兼容直接用明文口令作为凭证
+  if (token === expected) return true;
+  if (hashPanelToken(token) === expected) return true;
   return false;
 }
 const PANEL_PUBLIC_API = new Set(['/api/auth/login', '/api/auth/check']);
@@ -1747,11 +1749,12 @@ async function handle(req, res) {
     try {
       body = parseBody(await readBody(req), req.headers['content-type'] || '') || {};
     } catch (e) {}
-    if (body.hash && body.hash !== expectedPanelTokenHash()) {
+    if (typeof body.hash !== 'string' || body.hash !== expectedPanelTokenHash()) {
       sendJson(res, -1, null, '密码错误');
       return;
     }
-    sendJson(res, 0, { Credential: PANEL_AUTH_TOKEN });
+    // 返回当前口令哈希作为访问凭证；改密后旧凭证自动失效
+    sendJson(res, 0, { Credential: expectedPanelTokenHash() });
     return;
   }
   if (url.pathname === '/api/auth/update_token' && !instancePort()) {

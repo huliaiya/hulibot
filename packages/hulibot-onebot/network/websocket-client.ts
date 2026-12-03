@@ -12,9 +12,25 @@ import json5 from 'json5';
 export class OB11WebSocketClientAdapter extends IOB11NetworkAdapter<WebsocketClientConfig> {
   private connection: WebSocket | null = null;
   private heartbeatRef: NodeJS.Timeout | null = null;
+  private reconnectRef: NodeJS.Timeout | null = null;
 
   override get isActive (): boolean {
     return this.isEnable && !!this.connection && this.connection.readyState === WebSocket.OPEN;
+  }
+
+  private scheduleReconnect () {
+    if (!this.isEnable || this.reconnectRef) return;
+    this.reconnectRef = setTimeout(() => {
+      this.reconnectRef = null;
+      this.tryConnect().catch((e) => this.logger.logError('[OneBot] [WebSocket Client] TryConnect Error , info -> ', e));
+    }, this.config.reconnectInterval);
+  }
+
+  private clearReconnect () {
+    if (this.reconnectRef) {
+      clearTimeout(this.reconnectRef);
+      this.reconnectRef = null;
+    }
   }
 
   async onEvent<T extends OB11EmitEventContent> (event: T) {
@@ -27,6 +43,7 @@ export class OB11WebSocketClientAdapter extends IOB11NetworkAdapter<WebsocketCli
     if (this.connection) {
       return;
     }
+    this.clearReconnect();
     if (this.config.heartInterval > 0) {
       this.heartbeatRef = setInterval(() => {
         if (this.connection && this.connection.readyState === WebSocket.OPEN) {
@@ -48,6 +65,7 @@ export class OB11WebSocketClientAdapter extends IOB11NetworkAdapter<WebsocketCli
       return;
     }
     this.isEnable = false;
+    this.clearReconnect();
     if (this.connection) {
       this.connection.close();
       this.connection = null;
@@ -110,7 +128,7 @@ export class OB11WebSocketClientAdapter extends IOB11NetworkAdapter<WebsocketCli
           this.logger.logError(`[OneBot] [WebSocket Client] 在 ${Math.floor(this.config.reconnectInterval / 1000)} 秒后尝试重新连接`);
           if (this.isEnable) {
             this.connection = null;
-            setTimeout(() => this.tryConnect(), this.config.reconnectInterval);
+            this.scheduleReconnect();
           }
         }
       });
@@ -120,7 +138,7 @@ export class OB11WebSocketClientAdapter extends IOB11NetworkAdapter<WebsocketCli
         this.logger.logError(`[OneBot] [WebSocket Client] 在 ${Math.floor(this.config.reconnectInterval / 1000)} 秒后尝试重新连接`);
         if (this.isEnable) {
           this.connection = null;
-          setTimeout(() => this.tryConnect(), this.config.reconnectInterval);
+          this.scheduleReconnect();
         }
       });
     }

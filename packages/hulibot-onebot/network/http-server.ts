@@ -85,6 +85,8 @@ export class OB11HttpServerAdapter extends IOB11NetworkAdapter<HttpServerConfig>
     this.app.use(cors());
     this.app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+    // 先鉴权，再读取请求体，避免未授权请求占用内存
+    this.app.use((req, res, next) => this.authorize(this.config.token, req, res, next));
     this.app.use((req, res, next) => {
       if (isFinished(req)) {
         next();
@@ -96,11 +98,23 @@ export class OB11HttpServerAdapter extends IOB11NetworkAdapter<HttpServerConfig>
       }
       // 兼容处理没有带content-type的请求
       req.headers['content-type'] = 'application/json';
+      const MAX_BODY_BYTES = 32 * 1024 * 1024;
       let rawData = '';
+      let size = 0;
+      let aborted = false;
       req.on('data', (chunk) => {
+        if (aborted) return;
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          aborted = true;
+          res.status(413).send('Request Entity Too Large');
+          req.destroy();
+          return;
+        }
         rawData += chunk;
       });
       req.on('end', () => {
+        if (aborted) return;
         try {
           req.body = { ...json5.parse(rawData || '{}'), ...req.body };
           next();
@@ -109,10 +123,10 @@ export class OB11HttpServerAdapter extends IOB11NetworkAdapter<HttpServerConfig>
         }
       });
       req.on('error', () => {
+        if (aborted) return;
         return res.status(400).send('Invalid JSON');
       });
     });
-    this.app.use((req, res, next) => this.authorize(this.config.token, req, res, next));
     this.app.use(async (req, res) => {
       await this.handleRequest(req, res);
     });
