@@ -10,10 +10,18 @@ BASE="https://qqdl.gtimg.cn/qqfile/QQNT/9.9.37/beta/816b3c79"
 DEB="linuxqq_3.2.35-54395_${ARCH}.deb"
 URL="${QQ_DEB_URL:-$BASE/$DEB}"
 
-echo "[hulibot] 下载 LinuxQQ: $URL"
+echo "[hulibot] 开始下载 LinuxQQ（约 100MB，首次启动最慢的一步，请保持联网）"
+echo "[hulibot] 下载地址: $URL"
 curl -fL --retry 3 --retry-delay 3 --connect-timeout 30 -o /tmp/qq.deb "$URL"
+# 输出下载结果，方便在应用内终端里看到进度
+if [ -f /tmp/qq.deb ]; then
+  echo "[hulibot] 下载完成: $(du -h /tmp/qq.deb 2>/dev/null | awk '{print $1}')"
+else
+  echo "[hulibot] 下载失败: 未生成 /tmp/qq.deb" >&2
+  exit 1
+fi
 
-echo "[hulibot] 安装 LinuxQQ（解析依赖）..."
+echo "[hulibot] 安装 LinuxQQ（解析依赖，可能较久）..."
 if apt-get -o APT::Sandbox::User=root update \
    && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends /tmp/qq.deb; then
   echo "[hulibot] apt 安装完成"

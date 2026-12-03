@@ -35,7 +35,9 @@ final class RootfsInstaller {
             throw new IOException("无法创建 rootfs 目录: " + dest);
         }
         File destCanonical = dest.getCanonicalFile();
+        RuntimeLog.append(context, "[install] 开始解压内置环境到 " + dest.getAbsolutePath());
 
+        int entryCount = 0;
         try (InputStream raw = context.getAssets().open(ASSET_NAME);
              BufferedInputStream buffered = new BufferedInputStream(raw, 64 * 1024);
              GzipCompressorInputStream gzip = new GzipCompressorInputStream(buffered);
@@ -44,6 +46,10 @@ final class RootfsInstaller {
             TarArchiveEntry entry;
             byte[] buffer = new byte[64 * 1024];
             while ((entry = tar.getNextEntry()) != null) {
+                entryCount++;
+                if (entryCount % 500 == 0) {
+                    RuntimeLog.append(context, "[install] 解压中… 已处理 " + entryCount + " 个条目");
+                }
                 File target = safeResolve(destCanonical, entry.getName());
                 if (target == null) {
                     continue;
@@ -79,6 +85,7 @@ final class RootfsInstaller {
         if (!marker.exists() && !marker.createNewFile()) {
             throw new IOException("无法写入安装标记: " + marker);
         }
+        RuntimeLog.append(context, "[install] 解压完成，共 " + entryCount + " 个条目");
     }
 
     private static File safeResolve(File root, String name) throws IOException {

@@ -64,12 +64,11 @@ webui/          扩展页面静态资源（可选）
 
 ### 自动（推荐）
 
-在 Actions 页面运行 `Publish Plugin` 工作流（`.github/workflows/publish-plugin.yml`），填写：
+在 Actions 页面运行 `Release` 工作流（`.github/workflows/release.yml`）并勾选插件目标，填写：
 
-- `id`：默认 `hulibot-plugin-builtin`
-- `name` / `version` / `description` / `author`
-- `tags` / `min_version` / `homepage`（可留空）
-- `download_url`：留空则构建内置插件并上传 Release
+- `plugin_id`：默认 `hulibot-plugin-builtin`
+- `plugin_name` / `plugin_version` / `plugin_description` / `plugin_author`
+- `plugin_download_url`：留空则构建内置插件并上传 Release
 
 留空 `download_url` 时工作流会：
 

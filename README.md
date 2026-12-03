@@ -227,16 +227,16 @@ docker logs -f hulibot
 触发方式二选一：
 
 - 推送 `v*` 标签（推荐）：`git tag v1.0.0 && git push origin v1.0.0`
-- 在 Actions 页面手动运行 `Release` 工作流，填写版本号
+- 在 Actions 页面手动运行 `Release` 工作流，填写版本号并勾选构建目标（默认全选：Linux 发行包、插件、Android APK）
 
-工作流会依次执行 `typecheck` → `test` → `build:webui`/`build:shell`/`build:framework`/`build:plugin-builtin`，再用 `.github/scripts/package-release.mjs` 打包并创建 GitHub Release。发布产物：
+Linux 目标会依次执行 `typecheck` → `test` → `build:webui`/`build:shell`/`build:framework`/`build:plugin-builtin`，再用 `.github/scripts/package-release.mjs` 打包并创建 GitHub Release。发布产物：
 
 | 产物 | 说明 |
 |---|---|
 | `Hulibot.Shell.zip` | Shell 预编译包（含 `loader.cjs` 与生产依赖），`install.sh --download` 和 WebUI 在线更新都用它 |
 | `Hulibot.Framework.zip` | Framework 预编译包 |
 | `hulibot-plugin-builtin.zip` | 内置插件包 |
-| `app-debug.apk` | Android App（arm64，内置运行环境），由 `android.yml` 工作流构建并附加到同一 Release |
+| `hulibot-<version>-arm64.apk` | Android App（arm64，内置运行环境），由统一工作流的 Android 目标构建，直接以 `.apk` 文件附加到同一 Release（不再打成 zip） |
 | `install.sh` | 已把 `HULIBOT_TAG` 固定到当前版本的安装脚本 |
 | `hulibot.sh` | 管理 CLI |
 | `*.zip.sha512` | 各 zip 产物的 SHA512 校验清单，`install.sh` 下载后自动校验 |
@@ -250,7 +250,7 @@ docker logs -f hulibot
 
 除 Linux 产物外，仓库还提供 Android App 构建：把 arm64 Debian + Xvfb + WebUI 打包进 APK，首次启动时下载 LinuxQQ arm64，装好即可在手机上直接运行，无需自备服务器。
 
-- 工作流：`.github/workflows/android.yml`（推送 `v*` 标签或手动触发），产物为 `app-debug.apk`
+- 工作流：`.github/workflows/release.yml` 的 Android 目标（推送 `v*` 标签或手动勾选 `build_android`），产物为 `hulibot-<version>-arm64.apk`
 - 仅支持 `arm64-v8a`；APK 约 300–500MB，QQ 在首次启动时联网下载
 - 构建脚本、目录结构与限制说明见 [android/README.md](android/README.md)
 
@@ -605,8 +605,8 @@ WebUI 的插件商店从 `https://raw.githubusercontent.com/huliaiya/hulibot/plu
 
 发布插件到商店有两种方式：
 
-- 自动：在 Actions 页面运行 `Publish Plugin` 工作流，填写 id / 名称 / 版本 / 描述等。留空下载地址时，工作流会构建内置插件、上传到 `plugin-<id>-v<version>` 标签的 Release，再调用 `.github/scripts/update-plugin-index.mjs` 更新 `plugins` 分支索引。
-- 手动：把插件 zip 上传到你自己的 Release，然后运行同一个工作流并在「自定义下载地址」里填 zip 地址，工作流只更新索引。
+- 自动：在 Actions 页面运行 `Release` 工作流并勾选插件目标，填写 id / 名称 / 版本 / 描述等。留空下载地址时，工作流会构建内置插件、上传到 `plugin-<id>-v<version>` 标签的 Release，再调用 `.github/scripts/update-plugin-index.mjs` 更新 `plugins` 分支索引。
+- 手动：把插件 zip 上传到你自己的 Release，然后运行同一个工作流的插件目标并在「自定义下载地址」里填 zip 地址，工作流只更新索引。
 
 工作流提交索引时会直接推送 `plugins` 分支，索引更新后各实例在插件商店刷新即可看到新版本。
 

@@ -3,6 +3,7 @@ package com.hulibot.app;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Build;
@@ -12,14 +13,27 @@ import java.io.File;
 
 /**
  * 前台服务：负责解压 rootfs（首次）、通过 proot 启动内置 Linux 环境并保持常驻。
+ * 启动进度同时写入 {@link RuntimeLog}，供应用内控制台实时展示。
  */
 public class HulibotService extends Service {
 
     private static final String CHANNEL_ID = "hulibot_runtime";
     private static final int NOTIFICATION_ID = 1001;
 
+    private static volatile String status = "正在准备运行环境…";
+
     private Thread worker;
     private volatile Process runtimeProcess;
+
+    static String getStatus() {
+        return status;
+    }
+
+    private static void setStatus(HulibotService service, String text) {
+        status = text;
+        RuntimeLog.append(service, "[service] " + text);
+        service.updateNotification(text);
+    }
 
     @Override
     public void onCreate() {
@@ -42,29 +56,25 @@ public class HulibotService extends Service {
             File rootfs = new File(getFilesDir(), "rootfs");
             File marker = new File(rootfs, ".installed");
             if (!marker.exists()) {
-                updateNotification("首次启动：正在解压内置环境…");
+                setStatus(this, "首次启动：正在解压内置环境（约 1-2 分钟）…");
                 RootfsInstaller.install(this, rootfs);
+                RuntimeLog.append(this, "[service] 内置环境解压完成");
+            } else {
+                RuntimeLog.append(this, "[service] 检测到已安装的内置环境");
             }
-            updateNotification("正在启动 QQ 与 WebUI…");
+            setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
             runtimeProcess = ProotLauncher.start(this, rootfs);
-            updateNotification("运行中，端口 " + 1314);
-            runtimeProcess.waitFor();
+            setStatus(this, "运行中，面板端口 " + 1314);
+            int code = runtimeProcess.waitFor();
+            RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code);
+            status = "运行环境已退出（code=" + code + "）";
         } catch (Throwable t) {
-            updateNotification("启动失败：" + t.getMessage());
-            appendError(t);
-        }
-    }
-
-    private void appendError(Throwable t) {
-        try {
-            File log = new File(getFilesDir(), "hulibot.log");
-            try (java.io.FileWriter fw = new java.io.FileWriter(log, true)) {
-                fw.write("\n[service] fatal: " + t + "\n");
-                for (StackTraceElement el : t.getStackTrace()) {
-                    fw.write("    at " + el + "\n");
-                }
+            status = "启动失败：" + t.getMessage();
+            RuntimeLog.append(this, "[service] fatal: " + t);
+            for (StackTraceElement el : t.getStackTrace()) {
+                RuntimeLog.append(this, "    at " + el);
             }
-        } catch (Exception ignored) {
+            updateNotification("启动失败：" + t.getMessage());
         }
     }
 
@@ -86,10 +96,18 @@ public class HulibotService extends Service {
         } else {
             builder = new Notification.Builder(this);
         }
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pending = PendingIntent.getActivity(this, 0, open, flags);
         return builder
                 .setContentTitle("Hulibot")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentIntent(pending)
                 .setOngoing(true)
                 .build();
     }
@@ -107,6 +125,7 @@ public class HulibotService extends Service {
         if (p != null) {
             p.destroy();
         }
+        status = "运行环境已停止";
         super.onDestroy();
     }
 

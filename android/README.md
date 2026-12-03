@@ -40,11 +40,11 @@ android/
 
 ### 方式一：GitHub Actions（推荐）
 
-`.github/workflows/android.yml`：
+统一工作流 `.github/workflows/release.yml` 的 Android 目标：
 
-- push `v*` tag 或手动触发 `workflow_dispatch`
+- push `v*` tag，或手动触发 `workflow_dispatch` 并勾选 `build_android`
 - 依次执行：构建 arm64 rootfs → 拉取 proot → `gradle assembleDebug`
-- 产物：`app-debug.apk`（上传为 artifact；tag 触发时自动附加到 Release）
+- 产物：`hulibot-<version>-arm64.apk`（直接作为 .apk 文件附加到同一 Release，不再打包成 zip）
 
 ### 方式二：本地构建（需自备工具链）
 

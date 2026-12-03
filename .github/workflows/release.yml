@@ -7,8 +7,53 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（如 v1.0.0）。留空则读取 package.json 的版本'
+        description: '版本号（如 v1.0.0 或 1.0.0）。留空则读取 package.json 的版本'
         required: false
+        type: string
+      build_linux:
+        description: '构建并发布 Linux 发行包（Shell/Framework/内置插件/安装脚本）'
+        required: false
+        type: boolean
+        default: true
+      build_plugin:
+        description: '构建并发布插件（插件 Release + 更新插件商店索引）'
+        required: false
+        type: boolean
+        default: true
+      build_android:
+        description: '构建 Android arm64 APK 并附加到 Release'
+        required: false
+        type: boolean
+        default: true
+      plugin_id:
+        description: '插件 ID（仅插件目标使用）'
+        required: false
+        default: 'hulibot-plugin-builtin'
+        type: string
+      plugin_name:
+        description: '插件显示名称'
+        required: false
+        default: '内置插件'
+        type: string
+      plugin_version:
+        description: '插件版本（如 1.0.0）'
+        required: false
+        default: '1.0.0'
+        type: string
+      plugin_description:
+        description: '插件简介'
+        required: false
+        default: 'hulibot 内置插件'
+        type: string
+      plugin_author:
+        description: '插件作者'
+        required: false
+        default: 'hulibot'
+        type: string
+      plugin_download_url:
+        description: '自定义插件下载地址（留空则构建内置插件并上传 Release）'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -21,11 +66,17 @@ concurrency:
 env:
   NODE_VERSION: '22'
   PNPM_VERSION: '9'
+  ANDROID_PLATFORM: 'android-34'
+  ANDROID_BUILD_TOOLS: '34.0.0'
 
 jobs:
-  release:
-    name: Build and publish release
+  # ---------------------------------------------------------------------------
+  # Linux 发行包：Shell / Framework / 内置插件 / install.sh / hulibot.sh
+  # ---------------------------------------------------------------------------
+  linux:
+    name: Build and publish Linux release
     runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' || inputs.build_linux }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -59,6 +110,10 @@ jobs:
           else
             TAG="v$(node -p "require('./package.json').version")"
           fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
             echo "非法版本号: $TAG" >&2
             exit 1
@@ -93,6 +148,8 @@ jobs:
 
       - name: Prepare release body
         shell: bash
+        env:
+          BUILD_ANDROID: ${{ github.event_name == 'push' || inputs.build_android }}
         run: |
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
@@ -119,6 +176,9 @@ jobs:
             echo "- \`hulibot-plugin-builtin.zip\`：内置插件"
             echo "- \`install.sh\`：免编译安装脚本"
             echo "- \`hulibot.sh\`：管理 CLI"
+            if [ "$BUILD_ANDROID" = "true" ]; then
+              echo "- \`hulibot-${{ steps.ver.outputs.version }}-arm64.apk\`：Android arm64 安装包"
+            fi
             echo ""
             echo "## 变更"
             echo ""
@@ -146,18 +206,300 @@ jobs:
             release-assets/install.sh
             release-assets/hulibot.sh
           )
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，覆盖上传资源"
-            gh release upload "$TAG" "${FILES[@]}" --clobber
-          else
-            PRE=""
-            case "$TAG" in
-              *-*) PRE="--prerelease" ;;
-            esac
+          PRE=""
+          case "$TAG" in
+            *-*) PRE="--prerelease" ;;
+          esac
+          # 先确保 Release 存在（Android 任务可能并行创建，竞态失败则忽略）
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${{ github.sha }}" \
               --title "$TAG" \
               --notes-file release-body.md \
               $PRE \
-              "${FILES[@]}"
+              "${FILES[@]}" || true
           fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber
+          # 无论 Release 由谁创建，都以完整正文覆盖，避免竞态导致正文缺失
+          gh release edit "$TAG" --notes-file release-body.md
+
+  # ---------------------------------------------------------------------------
+  # 插件发布：构建内置插件、上传插件 Release、更新插件商店索引
+  # ---------------------------------------------------------------------------
+  plugin:
+    name: Publish plugin
+    runs-on: ubuntu-latest
+    # 插件商店索引更新属手动动作，仅在手动触发且勾选插件目标时执行
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_plugin }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@c336a2788d9774dccfdeb4823a5058ccc9f07453 # v4.3.0
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@1a4442cacd436585916f13e47d78e0d8b4e9c8b3 # v4.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Resolve plugin metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_ID: ${{ inputs.plugin_id }}
+          IN_NAME: ${{ inputs.plugin_name }}
+          IN_VERSION: ${{ inputs.plugin_version }}
+          IN_DESC: ${{ inputs.plugin_description }}
+          IN_AUTHOR: ${{ inputs.plugin_author }}
+          IN_DOWNLOAD_URL: ${{ inputs.plugin_download_url }}
+        run: |
+          set -euo pipefail
+          # push 触发时 inputs 为空，版本取自 tag，其余取内置插件默认值
+          if [ "$EVENT_NAME" = "push" ]; then
+            PV="${REF_NAME#v}"
+          else
+            PV="${IN_VERSION:-1.0.0}"
+          fi
+          PID="${IN_ID:-hulibot-plugin-builtin}"
+          PNAME="${IN_NAME:-内置插件}"
+          PDESC="${IN_DESC:-hulibot 内置插件}"
+          PAUTHOR="${IN_AUTHOR:-hulibot}"
+          if ! printf '%s' "$PID" | grep -Eq '^[a-z0-9][a-z0-9._-]*$'; then
+            echo "非法插件 ID: $PID" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$PV" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "非法版本号: $PV" >&2
+            exit 1
+          fi
+          {
+            echo "id=$PID"
+            echo "name=$PNAME"
+            echo "version=$PV"
+            echo "description=$PDESC"
+            echo "author=$PAUTHOR"
+            echo "download_url=${IN_DOWNLOAD_URL:-}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build builtin plugin
+        if: ${{ steps.meta.outputs.download_url == '' && steps.meta.outputs.id == 'hulibot-plugin-builtin' }}
+        env:
+          HULIBOT_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:webui
+          pnpm build:plugin-builtin
+
+      - name: Package plugin
+        if: ${{ steps.meta.outputs.download_url == '' && steps.meta.outputs.id == 'hulibot-plugin-builtin' }}
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.meta.outputs.id }}
+        run: |
+          set -euo pipefail
+          SRC="packages/hulibot-plugin-builtin"
+          OUT="plugin-package"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          cp "$SRC/dist/index.mjs" "$OUT/index.mjs"
+          cp "$SRC/package.json" "$OUT/package.json"
+          if [ -d "$SRC/webui" ]; then cp -r "$SRC/webui" "$OUT/webui"; fi
+          ( cd "$OUT" && zip -qr "../${PLUGIN_ID}.zip" . )
+
+      - name: Publish plugin release
+        if: ${{ steps.meta.outputs.download_url == '' && steps.meta.outputs.id == 'hulibot-plugin-builtin' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ steps.meta.outputs.id }}
+          PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="plugin-${PLUGIN_ID}-v${PLUGIN_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${PLUGIN_ID}.zip" --clobber
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Plugin ${PLUGIN_ID} v${PLUGIN_VERSION}" \
+              --notes "插件 ${PLUGIN_ID} v${PLUGIN_VERSION}" \
+              "${PLUGIN_ID}.zip"
+          fi
+
+      - name: Resolve download URL
+        id: url
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.meta.outputs.id }}
+          PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+          INPUT_DOWNLOAD_URL: ${{ steps.meta.outputs.download_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_DOWNLOAD_URL" ]; then
+            URL="$INPUT_DOWNLOAD_URL"
+          else
+            URL="https://github.com/${{ github.repository }}/releases/download/plugin-${PLUGIN_ID}-v${PLUGIN_VERSION}/${PLUGIN_ID}.zip"
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "下载地址: $URL"
+
+      - name: Update plugins branch index
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ steps.meta.outputs.id }}
+          PLUGIN_NAME: ${{ steps.meta.outputs.name }}
+          PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+          PLUGIN_DESC: ${{ steps.meta.outputs.description }}
+          PLUGIN_AUTHOR: ${{ steps.meta.outputs.author }}
+          PLUGIN_DOWNLOAD_URL: ${{ steps.url.outputs.url }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          git fetch origin plugins
+          git worktree add -B plugins-publish "$WORK/plugins-branch" origin/plugins
+          node .github/scripts/update-plugin-index.mjs \
+            --file "$WORK/plugins-branch/plugins.v4.json" \
+            --id "$PLUGIN_ID" \
+            --name "$PLUGIN_NAME" \
+            --version "$PLUGIN_VERSION" \
+            --description "$PLUGIN_DESC" \
+            --author "$PLUGIN_AUTHOR" \
+            --download-url "$PLUGIN_DOWNLOAD_URL"
+          cd "$WORK/plugins-branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add plugins.v4.json
+          if git diff --cached --quiet; then
+            echo "索引无变化，跳过提交"
+          else
+            git commit -m "chore: publish plugin ${PLUGIN_ID} v${PLUGIN_VERSION}"
+            git push origin HEAD:plugins
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Android APK：构建 arm64 APK，并以 .apk 文件直接附加到同一个 Release（不打 zip）
+  # ---------------------------------------------------------------------------
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' || inputs.build_android }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Show disk space
+        run: df -h /
+
+      - name: Build arm64 rootfs
+        env:
+          HULIBOT_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xz-utils patchelf
+          chmod +x android/scripts/*.sh
+          bash android/scripts/build-rootfs.sh
+
+      - name: Fetch proot binaries
+        run: |
+          chmod +x android/scripts/*.sh
+          bash android/scripts/fetch-proot.sh
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Locate Android SDK and install packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1)"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "未找到 sdkmanager（$SDK_ROOT/cmdline-tools）" >&2
+            exit 1
+          fi
+          ( yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true )
+          "$SDKMANAGER" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" "platform-tools"
+          ls "$SDK_ROOT/platforms"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publish APK to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          VERSION="${{ steps.ver.outputs.version }}"
+          SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          OUT="release-assets/hulibot-${VERSION}-arm64.apk"
+          mkdir -p release-assets
+          # 直接以 .apk 文件发布，不打成 zip
+          cp "$SRC" "$OUT"
+          PRE=""
+          case "$TAG" in
+            *-*) PRE="--prerelease" ;;
+          esac
+          # Release 可能尚未创建（或正在被 Linux 任务创建），竞态失败则忽略
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "$TAG" \
+              --notes "Hulibot ${TAG}（Android arm64 APK）" \
+              $PRE || true
+          fi
+          gh release upload "$TAG" "$OUT" --clobber
+          echo "已发布 APK: $OUT"
