@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 arm64 rootfs 并压缩为 APK 资源：android/app/src/main/assets/rootfs.tar.gz
+# 构建 arm64 rootfs 并压缩为 APK 资源：android/app/src/main/assets/rootfs.tgz
 #
 # 依赖：docker buildx（能在 CI 或本地用 qemu 构建 linux/arm64）
 #
@@ -29,7 +29,11 @@ docker buildx build \
   .
 
 echo ">>> 压缩 rootfs ..."
+# 注意：资源不能以 .gz 结尾。AAPT 会把以 .gz 结尾的 asset 自动解压并去掉后缀，
+# 导致 APK 内变成 assets/rootfs.tar（体积暴涨且与代码里的名字不一致）。
+# 因此这里改成 .tgz，再用 gzip 压缩，运行时按 gzip 魔数识别。
 gzip -9 -f "$OUT_DIR/rootfs.tar"
+mv "$OUT_DIR/rootfs.tar.gz" "$OUT_DIR/rootfs.tgz"
 
-echo ">>> 完成: $OUT_DIR/rootfs.tar.gz"
-ls -lh "$OUT_DIR/rootfs.tar.gz"
+echo ">>> 完成: $OUT_DIR/rootfs.tgz"
+ls -lh "$OUT_DIR/rootfs.tgz"

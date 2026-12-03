@@ -123,11 +123,12 @@ public final class Miui {
 
     /**
      * 带图标磁贴的分组列表行，可选副标题与右侧箭头。
+     * 使用 {@link PressableLayout}：按下时整行轻微回弹，替代蓝色 ripple 覆盖。
      */
     public static LinearLayout actionRow(Context context, int iconRes, int iconColor,
                                          String title, String subtitle, boolean chevron,
                                          View.OnClickListener listener) {
-        LinearLayout row = new LinearLayout(context);
+        PressableLayout row = new PressableLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
@@ -168,7 +169,6 @@ public final class Miui {
         }
 
         if (listener != null) {
-            row.setBackground(unboundedRipple(0x1F3482FF));
             row.setClickable(true);
             row.setOnClickListener(listener);
         }

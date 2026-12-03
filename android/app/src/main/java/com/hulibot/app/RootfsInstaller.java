@@ -20,12 +20,15 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * 把 assets/rootfs.tar.gz 解压到应用私有目录。
+ * 把内置 rootfs 解压到应用私有目录。
  * 需要保留符号链接与可执行位，否则 proot 里的 Debian 无法正常启动。
+ *
+ * 资源名可能是 rootfs.tgz（构建产物），也可能被 AAPT 解压成 rootfs.tar。
+ * 这里按候选名依次尝试，并根据 gzip 魔数（1F 8B）决定是否需要解压。
  */
 final class RootfsInstaller {
 
-    private static final String ASSET_NAME = "rootfs.tar.gz";
+    private static final String[] ASSET_NAMES = {"rootfs.tgz", "rootfs.tar.gz", "rootfs.tar"};
 
     private RootfsInstaller() {
     }
@@ -37,11 +40,37 @@ final class RootfsInstaller {
         File destCanonical = dest.getCanonicalFile();
         RuntimeLog.append(context, "[install] 开始解压内置环境到 " + dest.getAbsolutePath());
 
+        String assetName = null;
+        InputStream opened = null;
+        IOException lastError = null;
+        for (String candidate : ASSET_NAMES) {
+            try {
+                opened = context.getAssets().open(candidate);
+                assetName = candidate;
+                break;
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        if (opened == null) {
+            throw new IOException("找不到内置环境资源（已尝试 "
+                    + String.join(", ", ASSET_NAMES) + "）", lastError);
+        }
+        RuntimeLog.append(context, "[install] 使用资源 " + assetName);
+
         int entryCount = 0;
-        try (InputStream raw = context.getAssets().open(ASSET_NAME);
-             BufferedInputStream buffered = new BufferedInputStream(raw, 64 * 1024);
-             GzipCompressorInputStream gzip = new GzipCompressorInputStream(buffered);
-             TarArchiveInputStream tar = new TarArchiveInputStream(gzip)) {
+        try (InputStream raw = opened;
+             BufferedInputStream buffered = new BufferedInputStream(raw, 64 * 1024)) {
+            buffered.mark(2);
+            int b0 = buffered.read();
+            int b1 = buffered.read();
+            buffered.reset();
+            boolean gzipped = b0 == 0x1f && b1 == 0x8b;
+            InputStream data = gzipped ? new GzipCompressorInputStream(buffered) : buffered;
+            if (!gzipped) {
+                RuntimeLog.append(context, "[install] 资源未压缩，按原始 tar 处理");
+            }
+            TarArchiveInputStream tar = new TarArchiveInputStream(data);
 
             TarArchiveEntry entry;
             byte[] buffer = new byte[64 * 1024];

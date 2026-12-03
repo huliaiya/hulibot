@@ -69,7 +69,7 @@ android {
 
     // rootfs 已用 gzip 压缩，不要再让 aapt 二次压缩，便于流式读取
     androidResources {
-        noCompress.addAll(['gz', 'tar', 'zst'])
+        noCompress.addAll(['gz', 'tgz', 'tar', 'zst'])
     }
 }
 

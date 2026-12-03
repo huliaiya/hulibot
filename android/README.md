@@ -20,22 +20,22 @@ android/
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── java/com/hulibot/app/
-│       │   ├── MainActivity.java       # MIUI 风格控制台页 + WebView 面板
+│       │   ├── MainActivity.java       # 液态玻璃底部导航：主页 / 浏览器 / 设置
 │       │   ├── HulibotService.java     # 前台服务，负责解压与启动
-│       │   ├── RootfsInstaller.java    # 解压 rootfs.tar.gz（保留软链/权限）
+│       │   ├── RootfsInstaller.java    # 解压 rootfs.tgz（保留软链/权限）
 │       │   ├── ProotLauncher.java      # 组装 proot 命令并启动
 │       │   ├── RuntimeLog.java         # 原生侧与 proot 共用的日志文件
 │       │   ├── BootReceiver.java       # 开机自启
-│       │   └── ui/                     # MIUI 风格基础件（卡片/列表/开关）
+│       │   └── ui/                     # MIUI 基础件（卡片/列表/开关/玻璃导航/回弹）
 │       ├── res/values/                 # MIUI 配色与主题
-│       ├── assets/                     # rootfs.tar.gz（构建生成，不入库）
+│       ├── assets/                     # rootfs.tgz（构建生成，不入库）
 │       └── jniLibs/arm64-v8a/          # proot/loader/libtalloc（构建生成，不入库）
 ├── rootfs/
 │   ├── Dockerfile.android              # arm64 rootfs 镜像（不预装 QQ）
 │   ├── start.sh                        # rootfs 内启动入口（proot 执行）
 │   └── provision-qq.sh                 # 首次启动下载并解包 QQ
 └── scripts/
-    ├── build-rootfs.sh                 # 构建 rootfs.tar.gz
+    ├── build-rootfs.sh                 # 构建 rootfs.tgz
     └── fetch-proot.sh                  # 拉取 Termux proot 二进制
 ```
 
@@ -79,9 +79,16 @@ gradle assembleRelease
 - `QQ_DEB_URL`：覆盖首启下载的 LinuxQQ 安装包地址
 - `TERMUX_REPO`：proot 二进制来源仓库
 
+## 资源命名注意
+
+内置环境资源的文件名不能以 `.gz` 结尾：AAPT 会自动把 `.gz` 结尾的 asset 解压并去掉后缀，
+导致 APK 内变成 `assets/rootfs.tar`（体积暴涨且与代码里的名字不一致）。因此构建脚本产出
+`rootfs.tgz`；`RootfsInstaller` 会依次尝试 `rootfs.tgz` / `rootfs.tar.gz` / `rootfs.tar`，
+并按 gzip 魔数判断是否需要解压，兼容历史 APK。
+
 ## 运行流程
 
-1. 首次启动：`HulibotService` 调用 `RootfsInstaller` 把 `assets/rootfs.tar.gz` 解压到应用私有目录（保留软链与可执行位）
+1. 首次启动：`HulibotService` 调用 `RootfsInstaller` 把 `assets/rootfs.tgz` 解压到应用私有目录（保留软链与可执行位）
 2. `ProotLauncher` 以 `proot -0 -r <rootfs> -b /dev -b /proc -b /sys` 进入根环境，执行 `/start.sh`
 3. `/start.sh`：部署默认插件 → 检测 `/opt/QQ/qq`，不存在则调用 `provision-qq` 下载解包 QQ 并注入 hulibot → `xvfb-run` 启动 QQ
 4. QQ 的主进程加载 hulibot Shell，WebUI 监听 `1314`
