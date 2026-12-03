@@ -106,7 +106,7 @@ public class HulibotService extends Service {
         return builder
                 .setContentTitle(getString(R.string.notif_title))
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_hulibot)
                 .setContentIntent(pending)
                 .setOngoing(true)
                 .build();

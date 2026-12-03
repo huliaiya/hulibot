@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
             tick();
         } else {
             refreshSettings();
+            tick();
         }
         refreshNavBackdrop();
     }
@@ -180,13 +181,31 @@ public class MainActivity extends Activity {
         page.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        android.widget.ImageView avatar = new android.widget.ImageView(this);
+        avatar.setImageResource(R.drawable.ic_brand);
+        avatar.setAdjustViewBounds(true);
+        avatar.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(
+                Miui.dp(this, 52), Miui.dp(this, 52));
+        avatarParams.rightMargin = Miui.dp(this, 12);
+        header.addView(avatar, avatarParams);
+
+        LinearLayout headerText = new LinearLayout(this);
+        headerText.setOrientation(LinearLayout.VERTICAL);
         TextView title = Miui.text(this, getString(R.string.app_name), 30, Miui.TEXT_PRIMARY, true);
-        column.addView(title);
+        headerText.addView(title);
         TextView subtitle = Miui.text(this, "内置运行环境控制台", 13, Miui.TEXT_SECONDARY, false);
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subtitleParams.topMargin = Miui.dp(this, 4);
-        column.addView(subtitle, subtitleParams);
+        headerText.addView(subtitle, subtitleParams);
+        header.addView(headerText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        column.addView(header);
 
         statusPill = Miui.text(this, "启动中", 12, Miui.ACCENT, false);
         statusPill.setPadding(Miui.dp(this, 12), Miui.dp(this, 5), Miui.dp(this, 12), Miui.dp(this, 5));
@@ -276,9 +295,13 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
         webView.setBackgroundColor(Miui.BACKGROUND);
         webView.setVisibility(View.GONE);
         webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new android.webkit.WebChromeClient());
         frame.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -490,7 +513,12 @@ public class MainActivity extends Activity {
 
     private void tick() {
         tickScheduled = false;
-        if (currentTab < 0 || currentTab > 1) {
+        if (currentTab < 0) {
+            return;
+        }
+        if (currentTab == 2) {
+            refreshSettings();
+            scheduleTick();
             return;
         }
         if (ticking) {
@@ -683,7 +711,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshSettings();
-        if (currentTab == 0) {
+        if (currentTab == 0 || currentTab == 1) {
             tick();
         }
     }
