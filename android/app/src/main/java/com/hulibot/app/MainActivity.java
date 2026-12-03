@@ -135,6 +135,8 @@ public class MainActivity extends Activity {
         column.addView(statusCard);
 
         openButton = Miui.pillButton(this, "打开面板", true, v -> openPanel());
+        openButton.setEnabled(false);
+        openButton.setAlpha(0.45f);
         LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         openParams.topMargin = Miui.dp(this, 14);
