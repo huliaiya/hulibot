@@ -21,9 +21,29 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            // 正式签名：优先用环境变量（CI 注入），否则回退到仓库内置的 release keystore。
+            // 内置 keystore 仅用于自托管分发，口令随仓库公开，非机密。
+            def keystorePath = System.getenv('HULIBOT_KEYSTORE')
+            if (keystorePath == null || keystorePath.isEmpty()) {
+                keystorePath = file('../../keystore/hulibot-release.p12').absolutePath
+            }
+            storeFile file(keystorePath)
+            storeType 'PKCS12'
+            storePassword System.getenv('HULIBOT_KEYSTORE_PASSWORD') ?: 'hulibot-release'
+            keyAlias System.getenv('HULIBOT_KEY_ALIAS') ?: 'hulibot'
+            keyPassword System.getenv('HULIBOT_KEY_PASSWORD') ?: 'hulibot-release'
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            // 便于本地调试，沿用 Android 默认 debug 签名
         }
     }
 

@@ -43,7 +43,7 @@ android/
 统一工作流 `.github/workflows/release.yml` 的 Android 目标：
 
 - push `v*` tag，或手动触发 `workflow_dispatch` 并勾选 `build_android`
-- 依次执行：构建 arm64 rootfs → 拉取 proot → `gradle assembleDebug`
+- 依次执行：构建 arm64 rootfs → 拉取 proot → `gradle assembleRelease`（正式签名）
 - 产物：`hulibot-<version>-arm64.apk`（直接作为 .apk 文件附加到同一 Release，不再打包成 zip）
 
 ### 方式二：本地构建（需自备工具链）
@@ -57,9 +57,15 @@ android/
 
 # 3) 构建 APK（需要 Android SDK + JDK 17 + Gradle 8.7）
 cd android
-gradle assembleDebug
-# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+gradle assembleRelease
+# 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
+
+签名说明：`app/build.gradle` 的 `signingConfigs.release` 默认使用仓库内置的
+`android/keystore/hulibot-release.p12`（PKCS12，别名 `hulibot`）。CI 或本地可用环境变量覆盖：
+`HULIBOT_KEYSTORE`、`HULIBOT_KEYSTORE_PASSWORD`、`HULIBOT_KEY_ALIAS`、`HULIBOT_KEY_PASSWORD`。
+
+> 内置 keystore 的口令随仓库公开，仅用于自托管/直链分发。若要上架应用商店或防止他人用同一签名伪造更新，请用上述环境变量替换为私有 keystore，并把内置文件移出仓库。
 
 可调环境变量：
 

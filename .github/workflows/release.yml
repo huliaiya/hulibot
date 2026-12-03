@@ -472,9 +472,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build APK
+      - name: Build APK (release signed)
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Publish APK to release
         shell: bash
@@ -484,7 +484,7 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
           VERSION="${{ steps.ver.outputs.version }}"
-          SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          SRC="android/app/build/outputs/apk/release/app-release.apk"
           OUT="release-assets/hulibot-${VERSION}-arm64.apk"
           mkdir -p release-assets
           # 直接以 .apk 文件发布，不打成 zip
