@@ -4,7 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,9 +24,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.hulibot.app.ui.GlassNavBar;
-import com.hulibot.app.ui.BlurUtil;
 import com.hulibot.app.ui.Miui;
 import com.hulibot.app.ui.MiuiSwitch;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 
 /**
  * 应用主界面。底部为液态玻璃导航栏，三个页面：
@@ -39,12 +44,12 @@ import com.hulibot.app.ui.MiuiSwitch;
 public class MainActivity extends Activity {
 
     private static final int WEBUI_PORT = 1314;
-    private static final String PANEL_URL = "http://127.0.0.1:" + WEBUI_PORT + "/";
+    private static final String PANEL_URL = "http://127.0.0.1:" + WEBUI_PORT + "/webui/";
     private static final long TICK_MS = 1500L;
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
-    private static final int NAV_HEIGHT_DP = 96;
+    private static final int NAV_HEIGHT_DP = 104;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -78,6 +83,8 @@ public class MainActivity extends Activity {
     private boolean autoScroll = true;
     private int currentTab = -1;
     private String lastLog = "";
+    private String webuiToken = "";
+    private boolean panelLoaded = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -148,21 +155,8 @@ public class MainActivity extends Activity {
     }
 
     private void refreshNavBackdrop() {
-        if (nav == null || content == null) {
-            return;
-        }
-        // 浏览器页是硬件加速的 WebView，软件绘制截图不可靠，回退到纯渐变玻璃。
-        if (currentTab == 1) {
-            nav.setBackdrop(null);
-            return;
-        }
-        content.post(() -> {
-            if (currentTab == 1 || !nav.isAttachedToWindow()) {
-                return;
-            }
-            Bitmap bitmap = BlurUtil.captureBlurred(content, nav.getHeight(), Miui.dp(this, 16), 6);
-            nav.setBackdrop(bitmap);
-        });
+        // 底部导航栏改用确定性柔光玻璃，不再对页面内容做截图模糊（内容多为白色卡片，
+        // 模糊后会在玻璃内形成明显白色色带）。此方法保留以兼容既有调用点。
     }
 
     // ------------------------------------------------------------------
@@ -371,10 +365,84 @@ public class MainActivity extends Activity {
         }
         browserHint.setVisibility(View.GONE);
         browserReload.setVisibility(View.GONE);
-        if (webView.getUrl() == null) {
-            webView.loadUrl(PANEL_URL);
+        if (!panelLoaded) {
+            loadPanelWithToken();
         }
         webView.setVisibility(View.VISIBLE);
+    }
+
+    /** 打开面板并带上 token 自动登录。 */
+    private void loadPanelWithToken() {
+        String token = resolveWebuiToken();
+        String url = PANEL_URL;
+        if (token != null && !token.isEmpty()) {
+            url = PANEL_URL + "?token=" + Uri.encode(token);
+        }
+        panelLoaded = true;
+        webView.loadUrl(url);
+    }
+
+    /**
+     * 读取 WebUI 明文 token：优先从 rootfs 内的 config/webui.json 读取，
+     * 失败则回退解析运行日志中的 Token 行。仅用于本机 WebView 自动登录。
+     */
+    private String resolveWebuiToken() {
+        if (webuiToken != null && !webuiToken.isEmpty()) {
+            return webuiToken;
+        }
+        File configFile = new File(new File(getFilesDir(), "rootfs"),
+                "data/config/webui.json");
+        String fromFile = readTokenFromConfig(configFile);
+        if (fromFile != null && !fromFile.isEmpty()) {
+            webuiToken = fromFile;
+            return webuiToken;
+        }
+        String fromLog = readTokenFromLog();
+        if (fromLog != null && !fromLog.isEmpty()) {
+            webuiToken = fromLog;
+            return webuiToken;
+        }
+        return "";
+    }
+
+    private static String readTokenFromConfig(File file) {
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            JSONObject json = new JSONObject(out.toString(StandardCharsets.UTF_8.name()));
+            return json.optString("token", "");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private String readTokenFromLog() {
+        String log = RuntimeLog.tail(this, 4000);
+        if (log == null || log.isEmpty()) {
+            return null;
+        }
+        String marker = "WebUi Token:";
+        int idx = log.lastIndexOf(marker);
+        if (idx < 0) {
+            return null;
+        }
+        int start = idx + marker.length();
+        int end = start;
+        while (end < log.length()) {
+            char c = log.charAt(end);
+            if (c == '\n' || c == '\r' || c == ' ') {
+                break;
+            }
+            end++;
+        }
+        return log.substring(start, end).trim();
     }
 
     private void openPanel() {
@@ -673,6 +741,8 @@ public class MainActivity extends Activity {
         RuntimeLog.append(this, "[app] 用户请求重启运行环境");
         stopService(new Intent(this, HulibotService.class));
         webLoaded = false;
+        panelLoaded = false;
+        webuiToken = "";
         startedAt = System.currentTimeMillis();
         webView.loadUrl("about:blank");
         webView.setVisibility(View.GONE);

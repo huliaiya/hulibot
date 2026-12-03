@@ -2,13 +2,10 @@ package com.hulibot.app.ui;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.TextUtils;
@@ -21,8 +18,11 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 液态玻璃底部导航栏：半透明磨砂玻璃底、顶部高光、浮起阴影，
- * 选中项用一枚会滑动回弹的胶囊指示器标记。
+ * HyperOS 风格底部导航栏：柔光玻璃浮层 + 顶部高光 + 浮起阴影，
+ * 选中项在图标后绘制一枚会滑动回弹的胶囊。
+ *
+ * 刻意不依赖对页面内容做截图模糊：内容多为白色卡片，模糊后会在玻璃内形成
+ * 明显的白色色带。这里改用确定性的半透明渐变玻璃，观感稳定且不随页面变化。
  */
 public class GlassNavBar extends LinearLayout {
 
@@ -31,7 +31,7 @@ public class GlassNavBar extends LinearLayout {
     }
 
     private static final int TAB_COUNT = 3;
-    private static final String[] LABELS = {"主页", "浏览器", "设置"};
+    private static final String[] LABELS = {"主页", "WebUI", "设置"};
     private static final int[] ICONS = {
             android.R.drawable.ic_menu_view,
             android.R.drawable.ic_menu_compass,
@@ -42,15 +42,12 @@ public class GlassNavBar extends LinearLayout {
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint indicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
-    private final Path clipPath = new Path();
     private final float radius;
 
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final TextView[] labelViews = new TextView[TAB_COUNT];
 
-    private Bitmap backdrop;
     private int selected = 0;
     private float indicatorCenter = -1f;
     private ValueAnimator indicatorAnimator;
@@ -61,10 +58,9 @@ public class GlassNavBar extends LinearLayout {
         setWillNotDraw(false);
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        radius = Miui.dp(context, 26);
-        setPadding(Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6));
-        setMinimumHeight(Miui.dp(context, 72));
-        setElevation(Miui.dp(context, 14));
+        radius = Miui.dp(context, 28);
+        setPadding(Miui.dp(context, 8), Miui.dp(context, 8), Miui.dp(context, 8), Miui.dp(context, 8));
+        setElevation(Miui.dp(context, 16));
         setClipToOutline(false);
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -82,21 +78,21 @@ public class GlassNavBar extends LinearLayout {
             item.setGravity(Gravity.CENTER);
             item.setClickable(true);
             item.setFocusable(true);
-            item.setPadding(0, Miui.dp(getContext(), 4), 0, Miui.dp(getContext(), 4));
+            item.setPadding(0, Miui.dp(getContext(), 6), 0, Miui.dp(getContext(), 6));
 
             ImageView icon = new ImageView(getContext());
             icon.setImageResource(ICONS[i]);
             icon.setColorFilter(Miui.TEXT_SECONDARY);
             item.addView(icon, new LinearLayout.LayoutParams(
-                    Miui.dp(getContext(), 22), Miui.dp(getContext(), 22)));
+                    Miui.dp(getContext(), 24), Miui.dp(getContext(), 24)));
 
             TextView label = Miui.text(getContext(), LABELS[i], 11, Miui.TEXT_SECONDARY, false);
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);
             label.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            labelParams.topMargin = Miui.dp(getContext(), 6);
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            labelParams.topMargin = Miui.dp(getContext(), 3);
             item.addView(label, labelParams);
 
             final int index = i;
@@ -106,21 +102,16 @@ public class GlassNavBar extends LinearLayout {
             iconViews[i] = icon;
             labelViews[i] = label;
         }
-        applyColors(false);
+        applyColors();
     }
 
     public void setOnTabSelectedListener(OnTabSelectedListener listener) {
         this.listener = listener;
     }
 
-    /** 设置底图（来自页面内容模糊），传 null 回退到纯渐变玻璃。 */
-    public void setBackdrop(Bitmap bitmap) {
-        Bitmap old = backdrop;
-        backdrop = bitmap;
-        if (old != null && old != bitmap && !old.isRecycled()) {
-            old.recycle();
-        }
-        invalidate();
+    /** 兼容旧接口：不再使用内容截图作为背景，忽略传入值。 */
+    public void setBackdrop(android.graphics.Bitmap bitmap) {
+        // no-op：背景改为确定性渐变玻璃
     }
 
     public int getSelectedIndex() {
@@ -133,21 +124,21 @@ public class GlassNavBar extends LinearLayout {
         }
         boolean changed = index != selected;
         selected = index;
-        applyColors(true);
+        applyColors();
         animateIndicatorTo(centerOf(index), animate);
         if (changed && listener != null) {
             listener.onTabSelected(index);
         }
     }
 
-    private void applyColors(boolean animate) {
+    private void applyColors() {
         for (int i = 0; i < TAB_COUNT; i++) {
             int color = i == selected ? Miui.ACCENT : Miui.TEXT_SECONDARY;
             iconViews[i].setColorFilter(color);
             labelViews[i].setTextColor(color);
-            labelViews[i].setTypeface(android.graphics.Typeface.create(
-                    "sans-serif-medium",
-                    i == selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL));
+            labelViews[i].setTypeface(i == selected
+                    ? Miui.typeface(getContext(), false)
+                    : Miui.typeface(getContext(), false));
         }
     }
 
@@ -175,7 +166,7 @@ public class GlassNavBar extends LinearLayout {
             indicatorAnimator.cancel();
         }
         indicatorAnimator = ValueAnimator.ofFloat(indicatorCenter, target);
-        indicatorAnimator.setDuration(320);
+        indicatorAnimator.setDuration(300);
         indicatorAnimator.setInterpolator(new DecelerateInterpolator(1.6f));
         indicatorAnimator.addUpdateListener(a -> {
             indicatorCenter = (float) a.getAnimatedValue();
@@ -200,10 +191,6 @@ public class GlassNavBar extends LinearLayout {
             indicatorAnimator.cancel();
             indicatorAnimator = null;
         }
-        if (backdrop != null && !backdrop.isRecycled()) {
-            backdrop.recycle();
-        }
-        backdrop = null;
     }
 
     @Override
@@ -212,27 +199,11 @@ public class GlassNavBar extends LinearLayout {
         int h = getHeight();
         rect.set(0, 0, w, h);
 
-        // 真实背景模糊（若已接入），裁剪成圆角后铺底
-        if (backdrop != null && !backdrop.isRecycled()) {
-            clipPath.reset();
-            clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
-            canvas.save();
-            canvas.clipPath(clipPath);
-            canvas.drawBitmap(backdrop, null,
-                    new RectF(0, 0, w, h), backdropPaint);
-            canvas.restore();
-            // 叠一层半透明白，保证前景文字与图标可读
-            glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{0xB8FFFFFF, 0x9EF7F9FC}, null, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, radius, radius, glassPaint);
-            glassPaint.setShader(null);
-        } else {
-            // 磨砂玻璃主体：自上而下由更亮的白过渡到略透的白
-            glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{0xF2FFFFFF, 0xE8F7F9FC}, null, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, radius, radius, glassPaint);
-            glassPaint.setShader(null);
-        }
+        // 柔光玻璃主体：自上而下由略亮的白过渡到略透的白，保证前景可读。
+        glassPaint.setShader(new LinearGradient(0, 0, 0, h,
+                new int[]{0xF7FFFFFF, 0xF0F4F6F9}, null, Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(rect, radius, radius, glassPaint);
+        glassPaint.setShader(null);
 
         // 顶部内高光
         highlightPaint.setStyle(Paint.Style.STROKE);
@@ -249,20 +220,18 @@ public class GlassNavBar extends LinearLayout {
         rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
         canvas.drawRoundRect(rect, radius, radius, borderPaint);
 
-        // 选中胶囊指示器（位于图标下方，故先于子 View 绘制）
-        if (indicatorCenter >= 0) {
-            float itemWidth = (w - getPaddingLeft() - getPaddingRight()) / (float) TAB_COUNT;
-            float pillWidth = Math.min(itemWidth, Miui.dp(getContext(), 52));
+        // 选中胶囊：仅包裹图标，按图标实际位置确定，避免错位
+        if (indicatorCenter >= 0 && getChildCount() > selected) {
             View item = getChildAt(selected);
             ImageView icon = iconViews[selected];
-            float padding = Miui.dp(getContext(), 3);
-            float pillHeight = icon.getHeight() + 2 * padding;
-            float top = item.getTop() + icon.getTop() - padding;
-            RectF pill = new RectF(indicatorCenter - pillWidth / 2f, top,
-                    indicatorCenter + pillWidth / 2f, top + pillHeight);
+            float iconCenterY = item.getTop() + icon.getTop() + icon.getHeight() / 2f;
+            float pillW = Miui.dp(getContext(), 56);
+            float pillH = Math.max(Miui.dp(getContext(), 34), icon.getHeight() + Miui.dp(getContext(), 12));
+            RectF pill = new RectF(indicatorCenter - pillW / 2f, iconCenterY - pillH / 2f,
+                    indicatorCenter + pillW / 2f, iconCenterY + pillH / 2f);
             indicatorPaint.setStyle(Paint.Style.FILL);
-            indicatorPaint.setColor(0x263482FF);
-            canvas.drawRoundRect(pill, pillHeight / 2f, pillHeight / 2f, indicatorPaint);
+            indicatorPaint.setColor(0x1F3482FF);
+            canvas.drawRoundRect(pill, pillH / 2f, pillH / 2f, indicatorPaint);
         }
     }
 }

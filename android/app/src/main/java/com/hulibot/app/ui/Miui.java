@@ -14,16 +14,25 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.hulibot.app.R;
+
 /**
- * MIUI 风格界面基础件：圆角卡片、分组列表、胶囊按钮、状态胶囊、图标磁贴。
- * 全部用原生 View 实现，不引入额外依赖。
+ * HyperOS（MIUI）风格界面基础件。
+ *
+ * 设计语言参考 Xiaomi HyperOS：柔光玻璃（soft-light glass）、大圆角卡片、
+ * 分组列表、系统字体 MiSans。全部用原生 View 实现，不引入额外依赖。
+ *
+ * 字体：所有文字统一使用内置 MiSans（{@code res/font/misans_*}），避免落到设备
+ * 自带的中文注音字体（部分定制 ROM 的 CJK 字体在每个字上渲染拼音 ruby）。
  */
 public final class Miui {
 
+    // HyperOS 品牌蓝与中性色
     public static final int ACCENT = 0xFF3482FF;
     public static final int ACCENT_LIGHT = 0xFFEAF2FF;
-    public static final int BACKGROUND = 0xFFF6F6F6;
+    public static final int BACKGROUND = 0xFFF1F2F4;
     public static final int SURFACE = 0xFFFFFFFF;
+    public static final int SURFACE_ALT = 0xFFF7F8FA;
     public static final int TEXT_PRIMARY = 0xFF1A1A1A;
     public static final int TEXT_SECONDARY = 0xFF8C8C8C;
     public static final int TEXT_TERTIARY = 0xFFB6B6B6;
@@ -35,14 +44,45 @@ public final class Miui {
     public static final int DANGER = 0xFFF5222D;
     public static final int DANGER_LIGHT = 0xFFFDEBED;
 
-    public static final float CARD_RADIUS = 18f;
-    public static final float TILE_RADIUS = 10f;
+    // 大圆角卡片，贴合 HyperOS 的圆润观感
+    public static final float CARD_RADIUS = 22f;
+    public static final float TILE_RADIUS = 12f;
 
     private Miui() {
     }
 
     public static int dp(Context context, float value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    // ------------------------------------------------------------------
+    // 字体：统一 MiSans
+    // ------------------------------------------------------------------
+
+    public static Typeface typeface(Context context, boolean bold) {
+        try {
+            return context.getResources().getFont(bold ? R.font.misans_bold : R.font.misans_regular);
+        } catch (Throwable t) {
+            return Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL);
+        }
+    }
+
+    public static Typeface typefaceMedium(Context context) {
+        try {
+            return context.getResources().getFont(R.font.misans_medium);
+        } catch (Throwable t) {
+            return Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        }
+    }
+
+    /** 全局统一入口：设置字体并建立 TextView。 */
+    public static TextView text(Context context, String value, float sizeSp, int color, boolean bold) {
+        TextView view = new TextView(context);
+        view.setText(value);
+        view.setTextSize(sizeSp);
+        view.setTextColor(color);
+        view.setTypeface(typeface(context, bold));
+        return view;
     }
 
     public static GradientDrawable rounded(int color, float radius) {
@@ -60,22 +100,13 @@ public final class Miui {
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), null, null);
     }
 
-    public static TextView text(Context context, String value, float sizeSp, int color, boolean bold) {
-        TextView view = new TextView(context);
-        view.setText(value);
-        view.setTextSize(sizeSp);
-        view.setTextColor(color);
-        view.setTypeface(Typeface.create(bold ? "sans-serif" : "sans-serif-medium",
-                bold ? Typeface.BOLD : Typeface.NORMAL));
-        return view;
-    }
-
     public static TextView sectionTitle(Context context, String value) {
         TextView view = text(context, value, 13, TEXT_SECONDARY, false);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(context, 18);
+        params.topMargin = dp(context, 20);
         params.bottomMargin = dp(context, 8);
+        params.leftMargin = dp(context, 4);
         view.setLayoutParams(params);
         return view;
     }
@@ -85,6 +116,7 @@ public final class Miui {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(rounded(SURFACE, dp(context, CARD_RADIUS)));
         card.setClipToOutline(true);
+        card.setElevation(dp(context, 1.5f));
         return card;
     }
 
@@ -100,19 +132,20 @@ public final class Miui {
     }
 
     /**
-     * 「标题 - 取值」形式的行，取值右对齐。
+     * 「标题 - 取值」形式的行，取值右对齐。数值统一使用 MiSans Medium，数字更清晰。
      */
     public static LinearLayout valueRow(Context context, String label, TextView value) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(context, 16), dp(context, 13), dp(context, 16), dp(context, 13));
+        row.setPadding(dp(context, 18), dp(context, 15), dp(context, 18), dp(context, 15));
 
         TextView labelView = text(context, label, 15, TEXT_PRIMARY, false);
         row.addView(labelView);
 
         value.setTextSize(14);
         value.setTextColor(TEXT_SECONDARY);
+        value.setTypeface(typefaceMedium(context));
         value.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -131,7 +164,7 @@ public final class Miui {
         PressableLayout row = new PressableLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
+        row.setPadding(dp(context, 18), dp(context, 14), dp(context, 18), dp(context, 14));
 
         if (iconRes != 0) {
             FrameLayout tile = new FrameLayout(context);
@@ -142,8 +175,8 @@ public final class Miui {
             tile.addView(icon, new FrameLayout.LayoutParams(
                     dp(context, 20), dp(context, 20), Gravity.CENTER));
             LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(
-                    dp(context, 36), dp(context, 36));
-            tileParams.rightMargin = dp(context, 12);
+                    dp(context, 38), dp(context, 38));
+            tileParams.rightMargin = dp(context, 14);
             row.addView(tile, tileParams);
         }
 
@@ -165,6 +198,7 @@ public final class Miui {
             arrow.setTextSize(22);
             arrow.setTextColor(TEXT_TERTIARY);
             arrow.setGravity(Gravity.CENTER);
+            arrow.setTypeface(typeface(context, false));
             row.addView(arrow, new LinearLayout.LayoutParams(dp(context, 16), dp(context, 24)));
         }
 
@@ -181,11 +215,12 @@ public final class Miui {
     public static TextView pillButton(Context context, String label, boolean primary,
                                       View.OnClickListener listener) {
         TextView button = text(context, label, 16, primary ? Color.WHITE : TEXT_PRIMARY, false);
+        button.setTypeface(typefaceMedium(context));
         button.setGravity(Gravity.CENTER);
         float radius = dp(context, 999);
         GradientDrawable background = rounded(primary ? ACCENT : 0xFFF0F0F0, radius);
         button.setBackground(ripple(background, primary ? 0x40FFFFFF : 0x1F000000, radius));
-        button.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
+        button.setPadding(dp(context, 16), dp(context, 13), dp(context, 16), dp(context, 13));
         button.setOnClickListener(listener);
         return button;
     }
