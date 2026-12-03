@@ -8,6 +8,7 @@
 - **首次启动下载 QQ**：`LinuxQQ arm64` 不在 APK 内，首次打开时由 App 从腾讯官方源下载并解包，APK 约 300–500MB（全量内置约 1.5GB+）
 - **免 root**：通过 `proot` 在用户态进入 rootfs，不需要手机 root
 - **外壳**：原生 Android（Java + WebView），前台 Service 常驻运行，WebView 打开本地 WebUI（`http://127.0.0.1:1314`）
+- **界面**：MIUI 风格（MIUI 蓝 `#3482FF`、18dp 圆角卡片、分组列表、胶囊按钮、MIUI 开关），首启显示控制台页，内置环境就绪后切换到 WebUI 面板
 
 ## 目录结构
 
@@ -19,10 +20,14 @@ android/
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── java/com/hulibot/app/
-│       │   ├── MainActivity.java       # WebView + 等待 WebUI 就绪
+│       │   ├── MainActivity.java       # MIUI 风格控制台页 + WebView 面板
 │       │   ├── HulibotService.java     # 前台服务，负责解压与启动
 │       │   ├── RootfsInstaller.java    # 解压 rootfs.tar.gz（保留软链/权限）
-│       │   └── ProotLauncher.java      # 组装 proot 命令并启动
+│       │   ├── ProotLauncher.java      # 组装 proot 命令并启动
+│       │   ├── RuntimeLog.java         # 原生侧与 proot 共用的日志文件
+│       │   ├── BootReceiver.java       # 开机自启
+│       │   └── ui/                     # MIUI 风格基础件（卡片/列表/开关）
+│       ├── res/values/                 # MIUI 配色与主题
 │       ├── assets/                     # rootfs.tar.gz（构建生成，不入库）
 │       └── jniLibs/arm64-v8a/          # proot/loader/libtalloc（构建生成，不入库）
 ├── rootfs/

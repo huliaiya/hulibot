@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,24 +12,24 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
+import com.hulibot.app.ui.Miui;
+import com.hulibot.app.ui.MiuiSwitch;
 
 /**
- * 应用主界面。首次启动会先展示一个原生“控制台”页面（运行状态、实时日志终端、设置、
- * 保活权限），在 proot 内的 WebUI 就绪后再切换到 WebView 面板。
+ * 应用主界面，MIUI 风格：首启先显示控制台页（大标题 + 分组卡片 + 日志终端），
+ * 内置环境就绪后可切换到 WebView 面板。
  *
  * 这样在下载 QQ 等耗时较长的首次启动阶段，用户可以看到进度、查看日志并设置保活，
  * 而不是只面对一个空白等待页。
@@ -49,10 +47,11 @@ public class MainActivity extends Activity {
     private WebView webView;
     private View consoleView;
     private ScrollView logScroll;
-    private TextView statusView;
-    private TextView detailView;
+    private TextView statusPill;
+    private TextView statusValue;
+    private TextView elapsedValue;
     private TextView logView;
-    private Button openButton;
+    private TextView openButton;
 
     private long startedAt;
     private volatile boolean webLoaded;
@@ -64,6 +63,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Miui.BACKGROUND);
 
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
@@ -91,74 +91,120 @@ public class MainActivity extends Activity {
     }
 
     private View buildConsole() {
+        ScrollView page = new ScrollView(this);
+        page.setFillViewport(true);
+        page.setBackgroundColor(Miui.BACKGROUND);
+        page.setClipToPadding(false);
+
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        column.setPadding(pad, dp(24), pad, dp(12));
+        int pad = Miui.dp(this, 16);
+        column.setPadding(pad, Miui.dp(this, 20), pad, Miui.dp(this, 28));
+        page.addView(column, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        statusView = new TextView(this);
-        statusView.setTextSize(18f);
-        statusView.setTypeface(Typeface.DEFAULT_BOLD);
-        statusView.setText("正在启动内置运行环境…");
-        column.addView(statusView);
+        // 大标题
+        TextView title = Miui.text(this, getString(R.string.app_name), 30, Miui.TEXT_PRIMARY, true);
+        column.addView(title);
+        TextView subtitle = Miui.text(this, "内置运行环境控制台", 13, Miui.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleParams.topMargin = Miui.dp(this, 4);
+        column.addView(subtitle, subtitleParams);
 
-        detailView = new TextView(this);
-        detailView.setTextSize(13f);
-        detailView.setPadding(0, dp(6), 0, dp(8));
-        detailView.setText("首次启动需要下载 QQ（文件较大），请保持联网并耐心等待；下方可查看实时进度。");
-        column.addView(detailView);
+        // 状态胶囊
+        statusPill = Miui.text(this, "启动中", 12, Miui.ACCENT, false);
+        statusPill.setPadding(Miui.dp(this, 12), Miui.dp(this, 5), Miui.dp(this, 12), Miui.dp(this, 5));
+        statusPill.setBackground(Miui.rounded(Miui.ACCENT_LIGHT, Miui.dp(this, 999)));
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.topMargin = Miui.dp(this, 14);
+        column.addView(statusPill, pillParams);
 
-        openButton = makeButton("打开面板", v -> openPanel());
-        openButton.setEnabled(false);
-        column.addView(row(openButton, makeButton("保活设置", v -> showKeepAliveDialog())));
-        column.addView(row(makeButton("设置", v -> showSettingsDialog()),
-                makeButton("刷新日志", v -> {
+        // 运行状态
+        column.addView(Miui.sectionTitle(this, "运行状态"));
+        LinearLayout statusCard = Miui.card(this);
+        statusValue = Miui.text(this, "正在启动内置环境…", 14, Miui.TEXT_SECONDARY, false);
+        statusCard.addView(Miui.valueRow(this, "运行环境", statusValue));
+        statusCard.addView(Miui.divider(this));
+        elapsedValue = Miui.text(this, "00:00", 14, Miui.TEXT_SECONDARY, false);
+        statusCard.addView(Miui.valueRow(this, "已运行时长", elapsedValue));
+        statusCard.addView(Miui.divider(this));
+        statusCard.addView(Miui.valueRow(this, "面板地址",
+                Miui.text(this, "127.0.0.1:" + WEBUI_PORT, 14, Miui.TEXT_SECONDARY, false)));
+        column.addView(statusCard);
+
+        openButton = Miui.pillButton(this, "打开面板", true, v -> openPanel());
+        LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        openParams.topMargin = Miui.dp(this, 14);
+        openParams.bottomMargin = Miui.dp(this, 2);
+        column.addView(openButton, openParams);
+
+        // 功能
+        column.addView(Miui.sectionTitle(this, "功能"));
+        LinearLayout actionCard = Miui.card(this);
+        actionCard.addView(Miui.actionRow(this, android.R.drawable.ic_lock_idle_alarm, Miui.ACCENT,
+                "保活设置", "通知权限 / 电池优化 / 自启动", true, v -> showKeepAliveDialog()));
+        actionCard.addView(Miui.divider(this));
+        actionCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_preferences, 0xFF7C4DFF,
+                "运行环境设置", "重启环境 / 日志位置 / 运行环境", true, v -> showSettingsDialog()));
+        actionCard.addView(Miui.divider(this));
+        actionCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_rotate, 0xFF00B85C,
+                "刷新日志", "重新读取运行环境输出", true, v -> {
                     lastLog = "";
                     tick();
-                })));
+                }));
+        column.addView(actionCard);
+
+        // 日志终端
+        column.addView(Miui.sectionTitle(this, "运行环境日志"));
+        LinearLayout logCard = Miui.card(this);
+
+        LinearLayout logHeader = new LinearLayout(this);
+        logHeader.setOrientation(LinearLayout.HORIZONTAL);
+        logHeader.setGravity(Gravity.CENTER_VERTICAL);
+        logHeader.setPadding(Miui.dp(this, 16), Miui.dp(this, 10), Miui.dp(this, 8), Miui.dp(this, 8));
+        TextView logTitle = Miui.text(this, "实时输出", 14, Miui.TEXT_PRIMARY, false);
+        logHeader.addView(logTitle);
+        TextView clearLog = Miui.text(this, "清空", 13, Miui.ACCENT, false);
+        clearLog.setPadding(Miui.dp(this, 12), Miui.dp(this, 4), Miui.dp(this, 12), Miui.dp(this, 4));
+        clearLog.setBackground(Miui.unboundedRipple(0x1F3482FF));
+        clearLog.setOnClickListener(v -> {
+            RuntimeLog.clear(this);
+            lastLog = "";
+            tick();
+            Toast.makeText(this, "日志已清空", Toast.LENGTH_SHORT).show();
+        });
+        logHeader.addView(clearLog);
+        logCard.addView(logHeader);
 
         logScroll = new ScrollView(this);
-        logScroll.setBackgroundColor(Color.parseColor("#101418"));
-        logScroll.setPadding(dp(8), dp(8), dp(8), dp(8));
+        logScroll.setBackground(Miui.rounded(Miui.TERMINAL_BG, Miui.dp(this, 14)));
+        logScroll.setPadding(Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12));
+        logScroll.setClipToPadding(false);
 
         logView = new TextView(this);
-        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTypeface(android.graphics.Typeface.MONOSPACE);
         logView.setTextSize(11f);
-        logView.setTextColor(Color.parseColor("#D6E2EA"));
+        logView.setTextColor(Miui.TERMINAL_TEXT);
         logView.setTextIsSelectable(true);
         logScroll.addView(logView);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        lp.topMargin = dp(8);
-        column.addView(logScroll, lp);
+        LinearLayout.LayoutParams terminalParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, terminalHeight());
+        terminalParams.leftMargin = Miui.dp(this, 10);
+        terminalParams.rightMargin = Miui.dp(this, 10);
+        terminalParams.bottomMargin = Miui.dp(this, 10);
+        logCard.addView(logScroll, terminalParams);
+        column.addView(logCard);
 
-        return column;
+        return page;
     }
 
-    private Button makeButton(String text, View.OnClickListener listener) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setAllCaps(false);
-        button.setOnClickListener(listener);
-        return button;
-    }
-
-    private LinearLayout row(Button left, Button right) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lpLeft.rightMargin = dp(8);
-        row.addView(left, lpLeft);
-        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(right, lpRight);
-        return row;
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+    private int terminalHeight() {
+        int screenHeight = getResources().getDisplayMetrics().heightPixels;
+        return Math.max(Miui.dp(this, 190), Math.min(Miui.dp(this, 320), screenHeight / 3));
     }
 
     private void requestNotificationPermission() {
@@ -189,7 +235,6 @@ public class MainActivity extends Activity {
                 applyLog(log);
                 if (ready) {
                     webLoaded = true;
-                    openButton.setEnabled(true);
                 }
                 updateStatus();
                 if (consoleView.getVisibility() == View.VISIBLE) {
@@ -217,26 +262,48 @@ public class MainActivity extends Activity {
 
     private void updateStatus() {
         long elapsed = (System.currentTimeMillis() - startedAt) / 1000L;
-        String main;
-        if (webLoaded) {
-            main = "运行环境已就绪";
-        } else if (elapsed * 1000L > MAX_WAIT_MS) {
-            main = "启动超时，请查看下方日志排查";
-        } else {
-            main = "正在启动内置运行环境… 已用 " + elapsed + " 秒";
-        }
         String service = HulibotService.getStatus();
-        if (!webLoaded && service != null && !service.isEmpty()) {
-            main = main + "\n" + service;
+
+        if (webLoaded) {
+            setPill("运行中", Miui.SUCCESS, Miui.SUCCESS_LIGHT);
+            statusValue.setText("运行中，面板已就绪");
+        } else if (elapsed * 1000L > MAX_WAIT_MS) {
+            setPill("启动超时", Miui.DANGER, Miui.DANGER_LIGHT);
+            statusValue.setText("启动超时，请查看下方日志排查");
+        } else if (service != null && !service.isEmpty()) {
+            setPill("启动中", Miui.ACCENT, Miui.ACCENT_LIGHT);
+            statusValue.setText(service);
+        } else {
+            setPill("启动中", Miui.ACCENT, Miui.ACCENT_LIGHT);
+            statusValue.setText("正在启动内置环境…");
         }
-        statusView.setText(main);
+
+        elapsedValue.setText(formatDuration(elapsed));
+        openButton.setEnabled(webLoaded);
+        openButton.setAlpha(webLoaded ? 1f : 0.45f);
+    }
+
+    private void setPill(String label, int textColor, int backgroundColor) {
+        statusPill.setText(label);
+        statusPill.setTextColor(textColor);
+        statusPill.setBackground(Miui.rounded(backgroundColor, Miui.dp(this, 999)));
+    }
+
+    private static String formatDuration(long seconds) {
+        long hours = seconds / 3600L;
+        long minutes = (seconds % 3600L) / 60L;
+        long secs = seconds % 60L;
+        if (hours > 0) {
+            return String.format("%02d:%02d:%02d", hours, minutes, secs);
+        }
+        return String.format("%02d:%02d", minutes, secs);
     }
 
     private boolean probeWebUi() {
-        HttpURLConnection conn = null;
+        java.net.HttpURLConnection conn = null;
         try {
-            URL url = new URL(PANEL_URL);
-            conn = (HttpURLConnection) url.openConnection();
+            java.net.URL url = new java.net.URL(PANEL_URL);
+            conn = (java.net.HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(2000);
             conn.setRequestMethod("GET");
@@ -272,13 +339,24 @@ public class MainActivity extends Activity {
 
     private void showSettingsDialog() {
         String service = HulibotService.getStatus();
-        String message = "面板地址：" + PANEL_URL
-                + "\n运行状态：" + (service == null || service.isEmpty() ? "启动中" : service)
-                + "\n日志文件：" + RuntimeLog.file(this).getAbsolutePath()
-                + "\n适用平台：Android arm64（内置 Debian + proot）";
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Miui.dp(this, 20), Miui.dp(this, 12), Miui.dp(this, 20), 0);
+
+        LinearLayout card = Miui.card(this);
+        card.addView(Miui.valueRow(this, "运行状态", Miui.text(this,
+                service == null || service.isEmpty() ? "启动中" : service, 14, Miui.TEXT_SECONDARY, false)));
+        card.addView(Miui.divider(this));
+        card.addView(Miui.valueRow(this, "日志文件", Miui.text(this,
+                RuntimeLog.file(this).getAbsolutePath(), 13, Miui.TEXT_SECONDARY, false)));
+        card.addView(Miui.divider(this));
+        card.addView(Miui.valueRow(this, "运行环境", Miui.text(this,
+                "Android arm64（内置 Debian + proot）", 14, Miui.TEXT_SECONDARY, false)));
+        content.addView(card);
+
         new AlertDialog.Builder(this)
                 .setTitle("设置")
-                .setMessage(message)
+                .setView(content)
                 .setPositiveButton("重启环境", (d, w) -> restartRuntime())
                 .setNeutralButton("清空日志", (d, w) -> {
                     RuntimeLog.clear(this);
@@ -294,7 +372,6 @@ public class MainActivity extends Activity {
         RuntimeLog.append(this, "[app] 用户请求重启运行环境");
         stopService(new Intent(this, HulibotService.class));
         webLoaded = false;
-        openButton.setEnabled(false);
         startedAt = System.currentTimeMillis();
         webView.loadUrl("about:blank");
         webView.setVisibility(View.GONE);
@@ -310,31 +387,44 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
         boolean ignoringBattery = isIgnoringBatteryOptimizations();
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, dp(8), pad, 0);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Miui.dp(this, 20), Miui.dp(this, 12), Miui.dp(this, 20), 0);
 
-        TextView state = new TextView(this);
-        state.setText("通知权限：" + (notifGranted ? "已授权" : "未授权")
-                + "\n电池优化：" + (ignoringBattery ? "已豁免" : "未豁免（可能被后台清理）")
-                + "\n\n建议：允许通知、关闭电池优化，并在系统设置中允许自启动，避免运行环境被系统杀掉。");
-        box.addView(state);
+        LinearLayout card = Miui.card(this);
+        card.addView(switchRow("通知权限", notifGranted, v -> requestNotificationPermission()));
+        card.addView(Miui.divider(this));
+        card.addView(switchRow("忽略电池优化", ignoringBattery, v -> requestIgnoreBatteryOptimizations()));
+        content.addView(card);
 
-        Button notif = makeButton("申请通知权限", v -> requestNotificationPermission());
-        box.addView(notif);
-
-        Button battery = makeButton("忽略电池优化", v -> requestIgnoreBatteryOptimizations());
-        box.addView(battery);
-
-        Button detail = makeButton("打开应用详情（自启动/后台）", v -> openAppSettings());
-        box.addView(detail);
+        TextView hint = Miui.text(this,
+                "建议在系统设置中允许自启动，避免运行环境被系统清理。", 12, Miui.TEXT_SECONDARY, false);
+        hint.setPadding(0, Miui.dp(this, 14), 0, 0);
+        content.addView(hint);
 
         new AlertDialog.Builder(this)
                 .setTitle("保活设置")
-                .setView(box)
+                .setView(content)
+                .setPositiveButton("打开应用详情", (d, w) -> openAppSettings())
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    private LinearLayout switchRow(String label, boolean checked, View.OnClickListener onToggle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Miui.dp(this, 16), Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12));
+
+        TextView title = Miui.text(this, label, 15, Miui.TEXT_PRIMARY, false);
+        row.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        MiuiSwitch toggle = new MiuiSwitch(this);
+        toggle.setChecked(checked, false);
+        toggle.setOnCheckedChangeListener((view, isChecked) -> onToggle.onClick(view));
+        row.addView(toggle);
+        return row;
     }
 
     private boolean isIgnoringBatteryOptimizations() {

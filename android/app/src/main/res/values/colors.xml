@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MIUI 浅色配色 -->
+    <color name="miui_accent">#FF3482FF</color>
+    <color name="miui_accent_light">#FFEAF2FF</color>
+    <color name="miui_background">#FFF6F6F6</color>
+    <color name="miui_surface">#FFFFFFFF</color>
+    <color name="miui_text_primary">#FF1A1A1A</color>
+    <color name="miui_text_secondary">#FF8C8C8C</color>
+    <color name="miui_divider">#FFEDEDED</color>
+</resources>

@@ -81,7 +81,7 @@ public class HulibotService extends Service {
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Hulibot 运行环境", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW);
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) {
                 nm.createNotificationChannel(channel);
@@ -104,7 +104,7 @@ public class HulibotService extends Service {
         }
         PendingIntent pending = PendingIntent.getActivity(this, 0, open, flags);
         return builder
-                .setContentTitle("Hulibot")
+                .setContentTitle(getString(R.string.notif_title))
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentIntent(pending)
