@@ -186,30 +186,30 @@ public class MainActivity extends Activity {
         avatar.setAdjustViewBounds(true);
         avatar.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(
-                Miui.dp(this, 52), Miui.dp(this, 52));
+                Miui.dp(this, 48), Miui.dp(this, 48));
         avatarParams.rightMargin = Miui.dp(this, 12);
         header.addView(avatar, avatarParams);
 
         LinearLayout headerText = new LinearLayout(this);
         headerText.setOrientation(LinearLayout.VERTICAL);
-        TextView title = Miui.text(this, getString(R.string.app_name), 30, Miui.TEXT_PRIMARY, true);
+        TextView title = Miui.text(this, getString(R.string.app_name), 26, Miui.TEXT_PRIMARY, true);
         headerText.addView(title);
         TextView subtitle = Miui.text(this, "内置运行环境控制台", 13, Miui.TEXT_SECONDARY, false);
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subtitleParams.topMargin = Miui.dp(this, 4);
+        subtitleParams.topMargin = Miui.dp(this, 3);
         headerText.addView(subtitle, subtitleParams);
         header.addView(headerText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        column.addView(header);
 
         statusPill = Miui.text(this, "启动中", 12, Miui.ACCENT, false);
         statusPill.setPadding(Miui.dp(this, 12), Miui.dp(this, 5), Miui.dp(this, 12), Miui.dp(this, 5));
         statusPill.setBackground(Miui.rounded(Miui.ACCENT_LIGHT, Miui.dp(this, 999)));
         LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillParams.topMargin = Miui.dp(this, 14);
-        column.addView(statusPill, pillParams);
+        pillParams.leftMargin = Miui.dp(this, 12);
+        header.addView(statusPill, pillParams);
+        column.addView(header);
 
         column.addView(Miui.sectionTitle(this, "运行状态"));
         LinearLayout statusCard = Miui.card(this);
@@ -233,19 +233,31 @@ public class MainActivity extends Activity {
         column.addView(openButton, openParams);
 
         column.addView(Miui.sectionTitle(this, "运行环境日志"));
-        LinearLayout logCard = Miui.card(this);
 
-        LinearLayout logHeader = new LinearLayout(this);
-        logHeader.setOrientation(LinearLayout.HORIZONTAL);
-        logHeader.setGravity(Gravity.CENTER_VERTICAL);
-        logHeader.setPadding(Miui.dp(this, 16), Miui.dp(this, 10), Miui.dp(this, 8), Miui.dp(this, 8));
-        logHeader.addView(Miui.text(this, "实时输出", 14, Miui.TEXT_PRIMARY, false));
+        // 日志卡片的所有层级都使用确定性的固定高度。
+        // 之前卡片使用 WRAP_CONTENT，在部分机型上会被外层 ScrollView 拉伸到
+        // 剩余高度，导致固定高度的终端被挤出卡片并被裁剪（日志区整块空白）。
+        int headerHeight = Miui.dp(this, 44);
+        int terminalHeight = terminalHeight();
+        int cardHeight = headerHeight + terminalHeight + Miui.dp(this, 12);
+
+        LinearLayout logCard = Miui.card(this);
+        logCard.setGravity(Gravity.TOP);
+        logCard.setClipToOutline(false);
+
+        // 标题栏用 FrameLayout 定位两端，避免使用 weight 占位 View。
+        FrameLayout logHeader = new FrameLayout(this);
+
+        LinearLayout headerLeft = new LinearLayout(this);
+        headerLeft.setOrientation(LinearLayout.HORIZONTAL);
+        headerLeft.setGravity(Gravity.CENTER_VERTICAL);
+        headerLeft.addView(Miui.text(this, "实时输出", 14, Miui.TEXT_PRIMARY, false));
 
         TextView autoLabel = Miui.text(this, "自动滚动", 12, Miui.TEXT_SECONDARY, false);
         LinearLayout.LayoutParams autoLabelParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         autoLabelParams.leftMargin = Miui.dp(this, 8);
-        logHeader.addView(autoLabel, autoLabelParams);
+        headerLeft.addView(autoLabel, autoLabelParams);
 
         autoScrollSwitch = new MiuiSwitch(this);
         autoScrollSwitch.setChecked(autoScroll, false);
@@ -258,42 +270,49 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams autoSwitchParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         autoSwitchParams.leftMargin = Miui.dp(this, 6);
-        logHeader.addView(autoScrollSwitch, autoSwitchParams);
+        headerLeft.addView(autoScrollSwitch, autoSwitchParams);
 
-        View headerSpacer = new View(this);
-        logHeader.addView(headerSpacer, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout.LayoutParams headerLeftParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        headerLeftParams.leftMargin = Miui.dp(this, 16);
+        logHeader.addView(headerLeft, headerLeftParams);
 
         TextView clearLog = Miui.text(this, "清空", 13, Miui.ACCENT, false);
         clearLog.setPadding(Miui.dp(this, 12), Miui.dp(this, 4), Miui.dp(this, 12), Miui.dp(this, 4));
         clearLog.setBackground(Miui.unboundedRipple(0x1F3482FF));
         clearLog.setOnClickListener(v -> clearLogs());
-        logHeader.addView(clearLog);
-        logCard.addView(logHeader);
+        FrameLayout.LayoutParams clearParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        clearParams.rightMargin = Miui.dp(this, 8);
+        logHeader.addView(clearLog, clearParams);
+
+        logCard.addView(logHeader, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, headerHeight));
 
         logScroll = new ScrollView(this);
         logScroll.setBackground(Miui.rounded(Miui.TERMINAL_BG, Miui.dp(this, 14)));
-        logScroll.setPadding(Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12));
+        logScroll.setPadding(Miui.dp(this, 12), Miui.dp(this, 10), Miui.dp(this, 12), Miui.dp(this, 10));
         logScroll.setClipToPadding(false);
-        logScroll.setFillViewport(true);
 
         logView = new TextView(this);
         logView.setTypeface(android.graphics.Typeface.MONOSPACE);
         logView.setTextSize(11f);
         logView.setTextColor(Miui.TERMINAL_TEXT);
         logView.setTextIsSelectable(true);
-        logView.setBackgroundColor(Miui.TERMINAL_BG);
-        logView.setLineSpacing(0f, 1.15f);
-        logScroll.addView(logView, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        logView.setLineSpacing(0f, 1.12f);
+        logScroll.addView(logView);
 
         LinearLayout.LayoutParams terminalParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, terminalHeight());
+                ViewGroup.LayoutParams.MATCH_PARENT, terminalHeight);
         terminalParams.leftMargin = Miui.dp(this, 10);
         terminalParams.rightMargin = Miui.dp(this, 10);
-        terminalParams.bottomMargin = Miui.dp(this, 10);
+        terminalParams.bottomMargin = Miui.dp(this, 12);
         logCard.addView(logScroll, terminalParams);
-        column.addView(logCard);
+
+        column.addView(logCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, cardHeight));
 
         frame.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -302,7 +321,7 @@ public class MainActivity extends Activity {
 
     private int terminalHeight() {
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
-        return Math.max(Miui.dp(this, 190), Math.min(Miui.dp(this, 320), screenHeight / 3));
+        return Math.max(Miui.dp(this, 180), Math.min(Miui.dp(this, 260), screenHeight / 4));
     }
 
     // ------------------------------------------------------------------
