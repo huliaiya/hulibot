@@ -275,13 +275,17 @@ public class MainActivity extends Activity {
         logScroll.setBackground(Miui.rounded(Miui.TERMINAL_BG, Miui.dp(this, 14)));
         logScroll.setPadding(Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12));
         logScroll.setClipToPadding(false);
+        logScroll.setFillViewport(true);
 
         logView = new TextView(this);
         logView.setTypeface(android.graphics.Typeface.MONOSPACE);
         logView.setTextSize(11f);
         logView.setTextColor(Miui.TERMINAL_TEXT);
         logView.setTextIsSelectable(true);
-        logScroll.addView(logView);
+        logView.setBackgroundColor(Miui.TERMINAL_BG);
+        logView.setLineSpacing(0f, 1.15f);
+        logScroll.addView(logView, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams terminalParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, terminalHeight());
@@ -650,16 +654,17 @@ public class MainActivity extends Activity {
     }
 
     private void applyLog(String log) {
-        if (log == null || log.equals(lastLog)) {
+        String text = (log == null || log.trim().isEmpty()) ? "等待运行环境输出…" : log;
+        if (text.equals(lastLog)) {
             return;
         }
-        lastLog = log;
+        lastLog = text;
         if (autoScroll) {
-            logView.setText(log);
+            logView.setText(text);
             scrollLogToBottom();
         } else {
             int keep = logScroll.getScrollY();
-            logView.setText(log);
+            logView.setText(text);
             logScroll.post(() -> logScroll.scrollTo(0, keep));
         }
     }

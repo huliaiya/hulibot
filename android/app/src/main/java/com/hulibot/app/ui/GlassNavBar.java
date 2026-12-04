@@ -33,9 +33,9 @@ public class GlassNavBar extends LinearLayout {
     private static final int TAB_COUNT = 3;
     private static final String[] LABELS = {"主页", "WebUI", "设置"};
     private static final int[] ICONS = {
-            android.R.drawable.ic_menu_view,
-            android.R.drawable.ic_menu_compass,
-            android.R.drawable.ic_menu_preferences
+            com.hulibot.app.R.drawable.ic_tab_home,
+            com.hulibot.app.R.drawable.ic_tab_chat,
+            com.hulibot.app.R.drawable.ic_tab_settings
     };
 
     private final Paint glassPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -137,7 +137,7 @@ public class GlassNavBar extends LinearLayout {
             iconViews[i].setColorFilter(color);
             labelViews[i].setTextColor(color);
             labelViews[i].setTypeface(i == selected
-                    ? Miui.typeface(getContext(), false)
+                    ? Miui.typefaceMedium(getContext())
                     : Miui.typeface(getContext(), false));
         }
     }

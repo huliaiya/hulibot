@@ -75,8 +75,13 @@ serverRequest.interceptors.response.use((response) => {
   }
   if (response.data.code !== 0) {
     if (response.data.message === 'Unauthorized') {
+      // 只有本次请求确实携带了凭证，才认为当前登录态失效。
+      // 启动阶段的探测请求（如 checkWebUiLogined）在自动登录成功之后才返回时，
+      // 不能因为此时 localStorage 已写入新凭证就把它清掉，否则会把刚登录的用户踢出。
+      const sentAuth = response.config?.headers?.['Authorization']
+        || response.config?.headers?.['authorization'];
       const token = localStorage.getItem(key.token);
-      if (token && JSON.parse(token)) {
+      if (sentAuth && token && JSON.parse(token)) {
         localStorage.removeItem(key.token);
         window.location.reload();
       }
