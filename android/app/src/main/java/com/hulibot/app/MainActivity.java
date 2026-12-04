@@ -297,7 +297,8 @@ public class MainActivity extends Activity {
         logScroll.setClipToPadding(false);
 
         logView = new TextView(this);
-        logView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        // 使用内置 MiSans：设备自带中文回退字体会给中文加拼音注音，终端内的中文提示同样受影响。
+        logView.setTypeface(Miui.typeface(this, false));
         logView.setTextSize(11f);
         logView.setTextColor(Miui.TERMINAL_TEXT);
         logView.setTextIsSelectable(true);

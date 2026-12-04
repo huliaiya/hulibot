@@ -92,7 +92,7 @@ public class GlassNavBar extends LinearLayout {
             label.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            labelParams.topMargin = Miui.dp(getContext(), 2);
+            labelParams.topMargin = Miui.dp(getContext(), 8);
             item.addView(label, labelParams);
 
             final int index = i;
