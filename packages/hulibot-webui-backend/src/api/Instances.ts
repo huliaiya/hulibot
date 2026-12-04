@@ -25,6 +25,34 @@ interface InstanceInfo {
   nickname: string;
 }
 
+/**
+ * 额外实例的扫码设备序号：主实例显示“生死符”（无序号），
+ * 新增实例按已有 device-name.json 的最大序号递增，显示“生死符N”。
+ */
+function nextInstanceDeviceOrdinal (baseDir: string): number {
+  let max = 0;
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  } catch {
+    return 1;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^hulibot(-|$)/.test(entry.name)) continue;
+    try {
+      const data = JSON.parse(
+        fs.readFileSync(path.join(baseDir, entry.name, 'device-name.json'), 'utf8')
+      ) as { ordinal?: unknown };
+      if (typeof data.ordinal === 'number' && data.ordinal > max) {
+        max = data.ordinal;
+      }
+    } catch {
+      // 老实例没有这个文件，不参与序号计算
+    }
+  }
+  return max + 1;
+}
+
 function readJsonFile<T> (filePath: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
@@ -542,10 +570,24 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
       return sendError(res, `未找到 QQ 可执行文件: ${qqBinary}`);
     }
 
+    // 扫码登录时显示的设备名：主实例是“生死符”，额外实例带递增序号。
+    const deviceOrdinal = nextInstanceDeviceOrdinal(baseDir);
+    const instanceDeviceName = `生死符${deviceOrdinal}`;
+    try {
+      fs.writeFileSync(
+        path.join(workdir, 'device-name.json'),
+        JSON.stringify({ ordinal: deviceOrdinal, name: instanceDeviceName }, null, 2),
+        'utf8'
+      );
+    } catch {
+      // 写失败也不阻断实例创建，进程仍会用环境变量里的名字
+    }
+
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: homeDir,
       HULIBOT_WORKDIR: workdir,
+      HULIBOT_DEVICE_NAME: instanceDeviceName,
       DISPLAY: process.env['DISPLAY'] || ':99',
       TZ: process.env['TZ'] || 'Asia/Shanghai',
     };
@@ -568,7 +610,7 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
     // 等 WebUI 端口就绪再返回，让前端创建后立刻显示「运行中」
     let started = false;
     for (let i = 0; i < 30; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((resolve) => setTimeout(resolve, 2000));
       if (!(await isPortBusy(port))) continue;
       started = true;
       break;

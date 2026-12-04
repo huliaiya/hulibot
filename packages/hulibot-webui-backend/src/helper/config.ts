@@ -7,7 +7,7 @@ import fs, { constants } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { deepMerge } from '../utils/object';
-import { themeType } from '../types/theme';
+import { themeType, LEGACY_PINK_PRIMARY, LEGACY_BLUE_PRIMARY, blueThemeOverrides } from '../types/theme';
 import { getRandomToken } from '../utils/url';
 
 // 限制尝试端口的次数，避免死循环
@@ -45,9 +45,36 @@ export type WebUiConfigType = Static<typeof WebUiConfigSchema>;
 export class WebUiConfigWrapper {
   WebUiConfigData: WebUiConfigType | undefined = undefined;
 
+  // 旧版本默认主题是粉色，后来改成过深蓝，当前统一为浅蓝。存量 webui.json 里保存的是
+  // 旧默认值时，仅靠修改默认值不会生效，这里在读取/更新配置时一次性迁移到浅蓝色。
+  private migrateLegacyTheme (config: Partial<WebUiConfigType>): Partial<WebUiConfigType> {
+    const theme = config.theme;
+    if (!theme) {
+      return config;
+    }
+    const light = theme.light as Record<string, string>;
+    const dark = theme.dark as Record<string, string>;
+    const legacyPrimaries: Array<string | undefined> = [LEGACY_PINK_PRIMARY, LEGACY_BLUE_PRIMARY];
+    const isLegacy =
+      legacyPrimaries.includes(light['--heroui-primary']) ||
+      legacyPrimaries.includes(dark['--heroui-primary']);
+    if (!isLegacy) {
+      return config;
+    }
+    return {
+      ...config,
+      theme: {
+        ...theme,
+        light: { ...light, ...blueThemeOverrides.light },
+        dark: { ...dark, ...blueThemeOverrides.dark },
+      },
+    };
+  }
+
   private validateAndApplyDefaults (config: Partial<WebUiConfigType>): WebUiConfigType {
     let data = config;
     data = Value.Parse(WebUiConfigSchema, data) as Partial<WebUiConfigType>;
+    data = this.migrateLegacyTheme(data);
     const validate = TypeCompiler.Compile(WebUiConfigSchema);
     if (!validate.Check(data)) {
       // Return original if validation failed, or throw

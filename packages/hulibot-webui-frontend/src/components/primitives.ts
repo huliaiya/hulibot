@@ -4,12 +4,12 @@ export const title = tv({
   base: 'tracking-tight inline font-semibold',
   variants: {
     color: {
-      violet: 'from-[#FF1CF7] to-[#b249f8]',
+      violet: 'from-[#7DD3FC] to-[#2F88FF]',
       yellow: 'from-[#FF705B] to-[#FFB457]',
       blue: 'from-[#5EA2EF] to-[#0072F5]',
       cyan: 'from-[#00b7fa] to-[#01cfea]',
       green: 'from-[#6FEE8D] to-[#17c964]',
-      pink: 'from-[#FF72E1] to-[#F54C7A]',
+      lightblue: 'from-[#BAE6FD] to-[#38BDF8]',
       foreground: 'from-[#FFFFFF] to-[#4B4B4B]',
     },
     size: {
@@ -37,7 +37,7 @@ export const title = tv({
         'blue',
         'cyan',
         'green',
-        'pink',
+        'lightblue',
         'foreground',
       ],
       class: 'bg-clip-text text-transparent bg-gradient-to-b',

@@ -26,7 +26,7 @@ export interface SectionProps {
   | 'blue'
   | 'cyan'
   | 'green'
-  | 'pink'
+  | 'lightblue'
   | 'foreground';
   icon: React.ReactNode;
   children: React.ReactNode;

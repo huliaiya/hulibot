@@ -16,7 +16,7 @@ import {
   WrapperNodeApi,
   WrapperSessionInitConfig,
 } from 'hulibot-core';
-import { hostname, systemVersion } from 'hulibot-common/src/system';
+import { deviceName, systemVersion } from 'hulibot-common/src/system';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -717,7 +717,7 @@ export async function NCoreInitShell () {
   if (!basicInfoWrapper.QQVersionAppid || !basicInfoWrapper.QQVersionQua) throw new Error('QQVersionAppid or QQVersionQua  is not defined');
 
   await initializeEngine(engine, basicInfoWrapper, dataPathGlobal, systemPlatform, systemVersion);
-  await initializeLoginService(loginService, basicInfoWrapper, dataPathGlobal, systemVersion, hostname);
+  await initializeLoginService(loginService, basicInfoWrapper, dataPathGlobal, systemVersion, deviceName);
   handleProxy(session, logger);
 
   let quickLoginUin: string | undefined;

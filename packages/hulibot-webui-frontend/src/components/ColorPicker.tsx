@@ -392,7 +392,7 @@ const ColorPicker: React.FC<ColorPickerProps> = ({ color, onChange }) => {
           </div>
 
           <div className='flex gap-1 mt-2 flex-wrap justify-between'>
-            {['#006FEE', '#17C964', '#F5A524', '#F31260', '#7828C8', '#000000', '#FFFFFF'].map((c) => (
+            {['#006FEE', '#17C964', '#F5A524', '#38BDF8', '#7828C8', '#000000', '#FFFFFF'].map((c) => (
               <button
                 key={c}
                 className='w-6 h-6 rounded-full border border-default-200 shadow-sm transition-transform hover:scale-110 active:scale-95'

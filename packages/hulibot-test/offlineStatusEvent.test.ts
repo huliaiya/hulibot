@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { HulibotCore } from '../hulibot-core/index';
 import type { SelfStatusInfo, SelfInfo } from '../hulibot-core/types';
 
@@ -61,8 +61,16 @@ function createCore (online: boolean | undefined) {
   };
 }
 
+// status=20 会先进入 20 秒宽限期，收到消息则视为在线，宽限期结束后才判定离线。
+const OFFLINE_GRACE_MS = 20_000;
+
 describe('silent offline (SelfOffline) event', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -71,6 +79,7 @@ describe('silent offline (SelfOffline) event', () => {
     await core.initHulibotCoreListeners();
 
     profileListener()!.onSelfStatusChanged(status(20));
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
 
     expect(emit).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith('SelfOffline', expect.stringContaining('账号状态变更为离线'));
@@ -84,6 +93,7 @@ describe('silent offline (SelfOffline) event', () => {
     profileListener()!.onSelfStatusChanged(status(20));
     profileListener()!.onSelfStatusChanged(status(20));
     profileListener()!.onSelfStatusChanged(status(20));
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
 
     expect(emit).toHaveBeenCalledTimes(1);
   });
@@ -93,8 +103,10 @@ describe('silent offline (SelfOffline) event', () => {
     await core.initHulibotCoreListeners();
 
     profileListener()!.onSelfStatusChanged(status(20));
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
     profileListener()!.onSelfStatusChanged(status(10));
     profileListener()!.onSelfStatusChanged(status(20));
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
 
     expect(emit).toHaveBeenCalledTimes(2);
     expect(core.selfInfo.online).toBe(false);
@@ -105,9 +117,22 @@ describe('silent offline (SelfOffline) event', () => {
     await core.initHulibotCoreListeners();
 
     profileListener()!.onSelfStatusChanged(status(20));
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
 
     expect(emit).not.toHaveBeenCalled();
     expect(core.selfInfo.online).toBe(false);
+  });
+
+  test('treats a message received during the grace period as still online', async () => {
+    const { core, emit, profileListener } = createCore(true);
+    await core.initHulibotCoreListeners();
+
+    profileListener()!.onSelfStatusChanged(status(20));
+    core.lastRecvAt = Date.now() + 1;
+    await vi.advanceTimersByTimeAsync(OFFLINE_GRACE_MS);
+
+    expect(emit).not.toHaveBeenCalled();
+    expect(core.selfInfo.online).toBe(true);
   });
 
   test('keeps emitting KickedOffLine as before', async () => {

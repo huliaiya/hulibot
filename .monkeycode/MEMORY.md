@@ -1,0 +1,88 @@
+# User Instruction Memory
+
+This file records user instructions, preferences, and teachings for reference in future interactions.
+
+## Format
+
+### User Instruction Entry
+User instruction entries should follow this format:
+
+[User Instruction Summary]
+- Date: [YYYY-MM-DD]
+- Context: [Mentioned scenario or time]
+- Instructions:
+  - [Content of user teaching or instruction, described line by line]
+
+### Project Knowledge Entry
+Entries discovered by the Agent during task execution should follow this format:
+
+[Project Knowledge Summary]
+- Date: [YYYY-MM-DD]
+- Context: Discovered by Agent while performing [specific task description]
+- Category: [Operations & Deployment|Build Methods|Testing Methods|Troubleshooting & Debugging|Workflow & Collaboration|Environment Configuration]
+- Instructions:
+  - [Specific knowledge points, described line by line]
+
+## Deduplication Strategy
+- Before adding a new entry, check for similar or identical instructions.
+- If a duplicate is found, skip the new entry or merge it with the existing one.
+- When merging, update the context or date information.
+- This helps avoid redundant entries and keeps the memory file tidy.
+
+## Entries
+
+[User Instruction Summary]
+- Date: 2026-11-27
+- Context: 用户在会话中明确提出语言要求
+- Instructions:
+  - 所有回复与思考过程统一使用简体中文
+
+[Project Knowledge Summary]
+- Date: 2026-11-28
+- Context: Discovered by Agent while debugging hulibot builtin plugin reload failure
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - hulibot plugin init 抛错后，hulibot.mjs 的 loadPlugin 会因 runtime.status === "error" 直接 return false，后续 SetStatus enable=true 也不会重试；必须重启实例（面板 /api/Instances/Stop + /api/Instances/Start）才能清除该状态
+  - 验证插件是否真的加载：/api/Plugin/List 的 status 为 active，且 instance.log 出现 [PluginManager] Initialized plugin: <id>
+
+[Project Knowledge Summary]
+- Date: 2026-11-28
+- Context: Discovered by Agent while moving plugin store data to a dedicated branch
+- Category: Workflow & Collaboration
+- Instructions:
+  - 插件商店索引 plugins.v4.json 只放在 plugins 分支，main 不再保留该文件
+  - 商店默认从 https://raw.githubusercontent.com/huliaiya/hulibot/plugins/plugins.v4.json 读取，可用环境变量 PLUGIN_STORE_BRANCH 覆盖分支
+  - 默认内置插件 hulibot-plugin-builtin 的代码仍保留在 main
+
+[Project Knowledge Summary]
+- Date: 2026-12-04
+- Context: Discovered by Agent while building and validating the Android arm64 APK
+- Category: Build Methods
+- Instructions:
+  - 本机无 Android SDK/Gradle，Java 源码用 ecj 校验：`cd /tmp/opencode && java -jar ecj-3.38.jar -1.8 -proc:none -nowarn -cp "android-34.jar:commons-compress-1.26.2.jar:commons-io-2.16.1.jar:commons-lang3-3.14.0.jar" -d fullcheck-out @sources.txt`，EXIT=0 即通过；sources.txt 列出 android/app/src/main/java 下全部 java 文件加 R.java 桩
+  - 依赖 jar 来源：ecj 用 Maven `org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar`；android.jar 从 `https://dl.google.com/android/repository/platform-34-ext7_r03.zip` 解压得到；commons-compress 用 `org/apache/commons/commons-compress/1.26.2`
+  - JDK 17 下 ecj 必须用 `-1.8`（不要用 `-17`，否则报 “package java.io is accessible from more than one module” 等大量误报）
+  - 本地也能出 APK（无 docker 时）：下载 Android cmdline-tools + `platforms;android-34` + `build-tools;34.0.0` 与 Gradle 8.7；必须装 `openjdk-17-jdk-headless` 提供 `jlink`，否则 `JdkImageTransform` 报 `jlink executable ... does not exist`
+  - 复用线上 Release APK 的 `assets/rootfs.tgz` 可跳过 docker/arm64 构建：解包后把 `/opt/hulibot/shell` 换成仓库本地 `packages/hulibot-shell/dist`（先 `vite build` webui 再 shell，保留旧 `node_modules`），重新 gzip 打包并放回 `android/app/src/main/assets/rootfs.tgz`；`jniLibs/arm64-v8a/*.so` 同理解包复用
+  - 本地构建命令：`cd android && ANDROID_HOME=<sdk> JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 <gradle>/bin/gradle assembleRelease --no-daemon`，产物 `android/app/build/outputs/apk/release/app-release.apk`；`apksigner verify` 校验签名
+  - CI 方式：workflow_dispatch 触发 `.github/workflows/release.yml`，`-f version=vX.Y.Z -f build_linux=false -f build_plugin=false -f build_android=true`，只跑 android job；版本号即 Release tag，APK 以 `hulibot-<version>-arm64.apk` 直接附加，不打 zip
+  - 触发 CI 需要 GitHub token：`printf 'protocol=https\nhost=github.com\n' | git credential fill` 取 password 后设 GH_TOKEN；本环境 `gh run watch` 常 502，改用循环 `gh run view <id> --json status,conclusion` 轮询
+
+[Project Knowledge Summary]
+- Date: 2026-12-04
+- Context: Discovered by Agent while validating the Android APK and UI layout regressions
+- Category: Testing Methods
+- Instructions:
+  - rootfs 回归自检：`java -Xmx512m -XX:+UseSerialGC -cp "/tmp/opencode/hulibot-rootfs-classes:<commons jars>" com.hulibot.app.HulibotRootfsCheck <apk>`，输出 `PASS: full fresh install` 与 `PASS: partial install retry`
+  - APK 结构校验：res/* 会被 AGP 改名成短名，按数量/类型核对；字体在 res/*.ttf；v2 签名块以 "APK Sig Block 42" 魔数判定
+  - 校验改动的 UI 逻辑是否真的进了包：用 androguard 反编译 classes.dex 并 dump 指定方法的指令表（const/high16 浮点常量、LayoutParams 构造参数），与源码逐条比对
+  - 真机 UI 只能靠用户回传截图确认；本地可用 PIL 按 dp 密度画出等比示意图自检版式
+
+[Project Knowledge Summary]
+- Date: 2026-12-04
+- Context: Discovered by Agent while fixing the blank runtime-log area on a MIUI/HyperOS device
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - 部分定制 ROM 会把 ScrollView/LinearLayout 里 WRAP_CONTENT 的子 View 拉伸到剩余高度，导致固定高度的后续子 View 被挤出并被裁剪；日志区曾因此整块空白
+  - 对策：卡片、标题栏、终端三层全部写死像素高度（不依赖 weight 或 WRAP_CONTENT），标题栏用 FrameLayout 两端定位代替 weight 占位 View，终端用 ScrollView + 深色圆角背景
+  - 终端文本要用内置 MiSans（Miui.typeface），设备中文回退字体会给中文加拼音注音

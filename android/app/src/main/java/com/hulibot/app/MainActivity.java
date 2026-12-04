@@ -62,6 +62,9 @@ public class MainActivity extends Activity {
     private FrameLayout homePage;
     private FrameLayout browserPage;
     private ScrollView settingsPage;
+    private LinearLayout homeColumn;
+    private LinearLayout settingsColumn;
+    private LinearLayout browserPlaceholder;
 
     private ScrollView logScroll;
     private TextView statusPill;
@@ -79,6 +82,11 @@ public class MainActivity extends Activity {
     private MiuiSwitch batterySwitch;
     private MiuiSwitch autoScrollSwitch;
 
+    private TextView updateStatus;
+    private UpdateManager updateManager;
+    private File pendingUpdateApk;
+    private boolean waitingInstallPermission;
+
     private long startedAt;
     private volatile boolean webLoaded;
     private boolean tickScheduled;
@@ -93,6 +101,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updateManager = new UpdateManager(this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Miui.BACKGROUND);
@@ -121,12 +130,76 @@ public class MainActivity extends Activity {
         startedAt = System.currentTimeMillis();
 
         nav.setOnTabSelectedListener(this::onTabSelected);
+        nav.addOnLayoutChangeListener((view, left, top, right, bottom,
+                                       oldLeft, oldTop, oldRight, oldBottom) -> nav.post(this::applyNavInsets));
         applyTab(0);
         nav.select(0, false);
 
         startRuntimeService();
         tick();
         maybeRequestPermissionsOnFirstLaunch();
+        handler.postDelayed(this::checkForUpdates, 5000L);
+    }
+
+    private void checkForUpdates() {
+        if (updateManager == null || updateManager.isRunning()) {
+            return;
+        }
+        updateManager.checkAndUpdate(new UpdateManager.Callback() {
+            @Override
+            public void onStatus(String status) {
+                setUpdateStatus(status);
+            }
+
+            @Override
+            public void onProgress(int percent) {
+                setUpdateStatus("正在下载更新 " + percent + "%");
+            }
+
+            @Override
+            public void onUpdateReady(File apk) {
+                pendingUpdateApk = apk;
+                setUpdateStatus("下载完成，准备安装…");
+                attemptInstallUpdate();
+            }
+
+            @Override
+            public void onNoUpdate(String currentVersion, String latestVersion) {
+                setUpdateStatus("已是最新版本 v" + currentVersion);
+            }
+
+            @Override
+            public void onError(String message) {
+                setUpdateStatus(message);
+            }
+        });
+    }
+
+    private void setUpdateStatus(String text) {
+        if (updateStatus != null) {
+            updateStatus.setText(text);
+        }
+    }
+
+    private void attemptInstallUpdate() {
+        if (pendingUpdateApk == null) {
+            return;
+        }
+        if (!UpdateManager.canInstall(this)) {
+            if (!waitingInstallPermission) {
+                waitingInstallPermission = true;
+                setUpdateStatus("请允许安装未知应用，返回后自动继续");
+                UpdateManager.openInstallPermission(this);
+            }
+            return;
+        }
+        waitingInstallPermission = false;
+        File apk = pendingUpdateApk;
+        pendingUpdateApk = null;
+        if (!updateManager.install(this, apk)) {
+            pendingUpdateApk = apk;
+            setUpdateStatus("无法打开安装器，请稍后重试");
+        }
     }
 
     /**
@@ -201,6 +274,38 @@ public class MainActivity extends Activity {
         // 模糊后会在玻璃内形成明显白色色带）。此方法保留以兼容既有调用点。
     }
 
+    /**
+     * 底部导航栏是浮层，高度会随系统字体缩放变化。布局完成后按真实高度回写
+     * WebView 底部留白和页面底部内边距：内容能一直排到导航栏上方，又不会被导航栏遮住按钮。
+     */
+    private void applyNavInsets() {
+        if (nav == null) {
+            return;
+        }
+        int navHeight = nav.getHeight();
+        if (navHeight <= 0) {
+            return;
+        }
+        int inset = navHeight + Miui.dp(this, 16);
+        if (webView != null) {
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) webView.getLayoutParams();
+            if (params.bottomMargin != inset) {
+                params.bottomMargin = inset;
+                webView.setLayoutParams(params);
+            }
+        }
+        int bottom = inset + Miui.dp(this, 8);
+        applyColumnBottomPadding(homeColumn, bottom);
+        applyColumnBottomPadding(settingsColumn, bottom);
+    }
+
+    private void applyColumnBottomPadding(LinearLayout column, int bottom) {
+        if (column != null && column.getPaddingBottom() != bottom) {
+            column.setPadding(column.getPaddingLeft(), column.getPaddingTop(),
+                    column.getPaddingRight(), bottom);
+        }
+    }
+
     // ------------------------------------------------------------------
     // 主页
     // ------------------------------------------------------------------
@@ -218,6 +323,7 @@ public class MainActivity extends Activity {
         column.setPadding(pad, Miui.dp(this, 20), pad, Miui.dp(this, NAV_HEIGHT_DP));
         page.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeColumn = column;
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -364,9 +470,10 @@ public class MainActivity extends Activity {
 
     private int terminalHeight() {
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
-        // 日志是这一页的核心信息，给足可视高度：下限 240dp，上限 380dp，
-        // 常规屏幕取三分之一屏高。卡片本身在 ScrollView 内，超出可滚动查看。
-        return Math.max(Miui.dp(this, 240), Math.min(Miui.dp(this, 380), screenHeight / 3));
+        // 日志是这一页的核心信息，给足可视高度：下限 320dp，上限 520dp，
+        // 常规屏幕取 45% 屏高。卡片本身在 ScrollView 内，超出可滚动查看。
+        return Math.max(Miui.dp(this, 320),
+                Math.min(Miui.dp(this, 520), Math.round(screenHeight * 0.45f)));
     }
 
     // ------------------------------------------------------------------
@@ -400,6 +507,7 @@ public class MainActivity extends Activity {
         placeholder.setOrientation(LinearLayout.VERTICAL);
         placeholder.setGravity(Gravity.CENTER);
         placeholder.setPadding(Miui.dp(this, 32), 0, Miui.dp(this, 32), Miui.dp(this, 120));
+        browserPlaceholder = placeholder;
 
         browserHint = Miui.text(this, "运行环境尚未就绪", 16, Miui.TEXT_SECONDARY, false);
         browserHint.setGravity(Gravity.CENTER);
@@ -429,10 +537,17 @@ public class MainActivity extends Activity {
         }
         if (!webLoaded) {
             webView.setVisibility(View.GONE);
+            if (browserPlaceholder != null) {
+                browserPlaceholder.setVisibility(View.VISIBLE);
+            }
             browserHint.setVisibility(View.VISIBLE);
             browserReload.setVisibility(View.VISIBLE);
             browserHint.setText("运行环境尚未就绪，正在后台启动…");
             return;
+        }
+        // 就绪后隐藏整个占位层，避免透明占位层留在 WebView 上方拦截触摸、遮挡按钮。
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
         }
         browserHint.setVisibility(View.GONE);
         browserReload.setVisibility(View.GONE);
@@ -551,6 +666,7 @@ public class MainActivity extends Activity {
         column.setPadding(pad, Miui.dp(this, 20), pad, Miui.dp(this, NAV_HEIGHT_DP));
         page.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        settingsColumn = column;
 
         TextView title = Miui.text(this, "设置", 30, Miui.TEXT_PRIMARY, true);
         column.addView(title);
@@ -583,6 +699,21 @@ public class MainActivity extends Activity {
                 12, Miui.TEXT_SECONDARY, false);
         hint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(hint);
+
+        // 应用更新
+        column.addView(Miui.sectionTitle(this, "应用更新"));
+        LinearLayout updateCard = Miui.card(this);
+        updateCard.addView(Miui.valueRow(this, "当前版本",
+                Miui.text(this, updateManager.currentVersion(), 14, Miui.TEXT_SECONDARY, false)));
+        updateCard.addView(Miui.divider(this));
+        updateStatus = Miui.text(this, "启动后会自动检查更新", 12, Miui.TEXT_SECONDARY, false);
+        updateStatus.setPadding(Miui.dp(this, 18), Miui.dp(this, 12),
+                Miui.dp(this, 18), Miui.dp(this, 12));
+        updateCard.addView(updateStatus);
+        updateCard.addView(Miui.divider(this));
+        updateCard.addView(Miui.actionRow(this, android.R.drawable.stat_sys_download, 0xFF3482FF,
+                "检查更新", "发现新版本后自动下载并打开安装器", true, v -> checkForUpdates()));
+        column.addView(updateCard);
 
         // 运行环境
         column.addView(Miui.sectionTitle(this, "运行环境"));
@@ -908,6 +1039,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshSettings();
+        if (pendingUpdateApk != null && UpdateManager.canInstall(this)) {
+            attemptInstallUpdate();
+        }
         if (currentTab == 0 || currentTab == 1) {
             tick();
         }

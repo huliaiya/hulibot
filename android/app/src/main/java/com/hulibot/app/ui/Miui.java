@@ -114,12 +114,9 @@ public final class Miui {
     public static LinearLayout card(Context context) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        // 不再使用 elevation 投影：白色圆角卡片叠在浅灰背景上时，投影在四个圆角
-        // 处会形成一圈发暗的「暗角」，观感脏。改为极细的浅色描边勾勒边缘，保持干净。
-        GradientDrawable background = rounded(SURFACE, dp(context, CARD_RADIUS));
-        background.setStroke(dp(context, 1), 0x0D000000);
-        card.setBackground(background);
-        card.setClipToOutline(true);
+        // 纯白卡片直接叠在浅灰背景上，靠明度差区分层次：不加投影、不加暗色描边，
+        // 也不再裁切到描边轮廓，避免圆角处出现一圈发暗的「暗角」。
+        card.setBackground(rounded(SURFACE, dp(context, CARD_RADIUS)));
         return card;
     }
 

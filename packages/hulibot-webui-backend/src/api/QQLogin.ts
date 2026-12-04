@@ -21,6 +21,8 @@ import {
 } from '@/hulibot-webui-backend/src/utils/guid';
 import os from 'node:os';
 
+import { deviceName } from 'hulibot-common/src/system';
+
 // oidb 新设备验证请求辅助函数
 function oidbRequest (uid: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -780,7 +782,7 @@ export const QQGetNewDeviceQRCodeHandler: RequestHandler = async (req, res) => {
     uint32_url_type: 0,
     str_uin_token: strUinToken,
     str_dev_type: 'Windows',
-    str_dev_name: os.hostname() || 'DESKTOP-HULIBOT',
+    str_dev_name: deviceName,
   };
 
   const result = await oidbRequest(uin, body);

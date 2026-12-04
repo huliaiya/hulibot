@@ -26,7 +26,7 @@ import { QQBasicInfoWrapper } from '@/hulibot-core/helper/qq-basic-info';
 import { getQQDataDirOverride, HulibotPathWrapper } from 'hulibot-common/src/path';
 import path from 'node:path';
 import fs from 'node:fs';
-import { hostname, systemName, systemVersion } from 'hulibot-common/src/system';
+import { deviceName, systemName, systemVersion } from 'hulibot-common/src/system';
 import { NTEventWrapper } from '@/hulibot-core/helper/event';
 import { createSessionProxy } from '@/hulibot-core/helper/session-proxy';
 import { KickedOffLineInfo, RawMessage, SelfInfo, SelfStatusInfo } from '@/hulibot-core/types';
@@ -372,7 +372,7 @@ export async function genSessionConfig (
       guid,
       buildVer: QQVersion,
       localId: 2052,
-      devName: hostname,
+      devName: deviceName,
       devType: systemName,
       vendorName: '',
       osVer: systemVersion,
