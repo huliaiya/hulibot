@@ -3,6 +3,7 @@ package com.hulibot.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -49,6 +50,8 @@ public class MainActivity extends Activity {
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
+    private static final String PREFS = "hulibot_prefs";
+    private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final int NAV_HEIGHT_DP = 104;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,6 +88,7 @@ public class MainActivity extends Activity {
     private String lastLog = "";
     private String webuiToken = "";
     private boolean panelLoaded = false;
+    private boolean firstLaunchPermissionFlow = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -122,6 +126,44 @@ public class MainActivity extends Activity {
 
         startRuntimeService();
         tick();
+        maybeRequestPermissionsOnFirstLaunch();
+    }
+
+    /**
+     * 首次进入时一次性申请全部必要权限：通知权限（运行时）→ 忽略电池优化（系统弹窗）。
+     * 自启动等机型相关权限只能跳转系统设置，在「设置」页提供入口。
+     * 只自动执行一次，之后可在「设置」页查看状态并手动开启。
+     */
+    private void maybeRequestPermissionsOnFirstLaunch() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_PERMISSIONS_ASKED, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_PERMISSIONS_ASKED, true).apply();
+        handler.postDelayed(this::startPermissionFlow, 700);
+    }
+
+    private void startPermissionFlow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted()) {
+            firstLaunchPermissionFlow = true;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+        } else {
+            firstLaunchPermissionFlow = false;
+            requestBatteryExemptionInFlow();
+        }
+    }
+
+    private void requestBatteryExemptionInFlow() {
+        if (isIgnoringBatteryOptimizations()) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+            // 部分 ROM 无此系统页，忽略；设置页仍可手动前往。
+        }
     }
 
     private void onTabSelected(int index) {
@@ -322,7 +364,9 @@ public class MainActivity extends Activity {
 
     private int terminalHeight() {
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
-        return Math.max(Miui.dp(this, 180), Math.min(Miui.dp(this, 260), screenHeight / 4));
+        // 日志是这一页的核心信息，给足可视高度：下限 240dp，上限 380dp，
+        // 常规屏幕取三分之一屏高。卡片本身在 ScrollView 内，超出可滚动查看。
+        return Math.max(Miui.dp(this, 240), Math.min(Miui.dp(this, 380), screenHeight / 3));
     }
 
     // ------------------------------------------------------------------
@@ -346,8 +390,11 @@ public class MainActivity extends Activity {
         webView.setVisibility(View.GONE);
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new android.webkit.WebChromeClient());
-        frame.addView(webView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 底部预留导航栏高度：面板页面底部的按钮不能被浮层导航栏遮住。
+        FrameLayout.LayoutParams webParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        webParams.bottomMargin = Miui.dp(this, NAV_HEIGHT_DP);
+        frame.addView(webView, webParams);
 
         LinearLayout placeholder = new LinearLayout(this);
         placeholder.setOrientation(LinearLayout.VERTICAL);
@@ -508,10 +555,10 @@ public class MainActivity extends Activity {
         TextView title = Miui.text(this, "设置", 30, Miui.TEXT_PRIMARY, true);
         column.addView(title);
 
-        // 保活
-        column.addView(Miui.sectionTitle(this, "保活"));
+        // 保活 / 权限
+        column.addView(Miui.sectionTitle(this, "保活与权限"));
         LinearLayout keepCard = Miui.card(this);
-        notifSwitch = addSwitchRow(keepCard, "通知权限", false, (view, checked) -> {
+        notifSwitch = addSwitchRow(keepCard, "通知权限", "前台服务常驻通知所需", (view, checked) -> {
             if (checked) {
                 requestNotificationPermission();
             } else {
@@ -519,7 +566,7 @@ public class MainActivity extends Activity {
             }
         });
         keepCard.addView(Miui.divider(this));
-        batterySwitch = addSwitchRow(keepCard, "忽略电池优化", false, (view, checked) -> {
+        batterySwitch = addSwitchRow(keepCard, "忽略电池优化", "防止后台被系统休眠", (view, checked) -> {
             if (checked) {
                 requestIgnoreBatteryOptimizations();
             } else {
@@ -528,11 +575,12 @@ public class MainActivity extends Activity {
         });
         keepCard.addView(Miui.divider(this));
         keepCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage, 0xFF7C4DFF,
-                "应用详情", "自启动 / 后台运行等系统设置", true, v -> openAppSettings()));
+                "自启动 / 后台运行", "机型相关的系统设置，需手动开启", true, v -> openAppSettings()));
         column.addView(keepCard);
 
         TextView hint = Miui.text(this,
-                "建议在系统设置中允许自启动，避免运行环境被系统清理。", 12, Miui.TEXT_SECONDARY, false);
+                "首次进入已自动申请通知与电池优化权限。自启动需在系统设置中手动允许，避免运行环境被清理。",
+                12, Miui.TEXT_SECONDARY, false);
         hint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(hint);
 
@@ -570,19 +618,31 @@ public class MainActivity extends Activity {
         return page;
     }
 
-    private MiuiSwitch addSwitchRow(LinearLayout card, String label, boolean checked,
+    private MiuiSwitch addSwitchRow(LinearLayout card, String label, String subtitle,
                                     MiuiSwitch.OnCheckedChangeListener listener) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Miui.dp(this, 16), Miui.dp(this, 12), Miui.dp(this, 12), Miui.dp(this, 12));
+        row.setPadding(Miui.dp(this, 18), Miui.dp(this, 14), Miui.dp(this, 18), Miui.dp(this, 14));
 
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
         TextView title = Miui.text(this, label, 15, Miui.TEXT_PRIMARY, false);
-        row.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        texts.addView(title);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = Miui.text(this, subtitle, 12, Miui.TEXT_SECONDARY, false);
+            LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subParams.topMargin = Miui.dp(this, 3);
+            texts.addView(sub, subParams);
+        }
+        LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsParams.rightMargin = Miui.dp(this, 12);
+        row.addView(texts, textsParams);
 
         MiuiSwitch toggle = new MiuiSwitch(this);
-        toggle.setChecked(checked, false);
+        toggle.setChecked(false, false);
         toggle.setOnCheckedChangeListener(listener);
         row.addView(toggle);
         card.addView(row);
@@ -801,8 +861,10 @@ public class MainActivity extends Activity {
             if (notifSwitch != null) {
                 notifSwitch.setChecked(granted, true);
             }
-            if (!granted) {
-                Toast.makeText(this, "未授予通知权限，可稍后在应用详情中开启", Toast.LENGTH_SHORT).show();
+            // 首次进入的权限流程：通知处理完紧接着申请电池优化豁免。
+            if (firstLaunchPermissionFlow) {
+                firstLaunchPermissionFlow = false;
+                handler.postDelayed(this::requestBatteryExemptionInFlow, 300);
             }
         }
     }
