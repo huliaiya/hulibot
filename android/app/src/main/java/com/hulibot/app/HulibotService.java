@@ -73,29 +73,31 @@ public class HulibotService extends Service {
         }
 
         // 更新后完整重启依赖本循环重新拉起 proot 环境。
+        int failures = 0;
         while (!stopping) {
             try {
                 setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
                 runtimeProcess = ProotLauncher.start(this, rootfs);
                 setStatus(this, "运行中，面板端口 " + 1314);
                 int code = runtimeProcess.waitFor();
+                failures = 0;
                 RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code);
                 if (stopping) {
                     break;
                 }
                 status = "运行环境已退出（code=" + code + "），3 秒后自动重启…";
                 updateNotification(status);
+                sleepBeforeRestart(3000);
             } catch (Throwable t) {
                 if (stopping) {
                     break;
                 }
-                status = "启动失败：" + t.getMessage() + "，5 秒后重试…";
+                failures++;
+                long delay = Math.min(60000L, 3000L << Math.min(failures, 4));
+                status = "启动失败：" + t.getMessage() + "，" + (delay / 1000) + " 秒后重试…";
                 RuntimeLog.append(this, "[service] fatal: " + t);
                 updateNotification(status);
-                sleepBeforeRestart(5000);
-            }
-            if (!stopping) {
-                sleepBeforeRestart(3000);
+                sleepBeforeRestart(delay);
             }
         }
     }

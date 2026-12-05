@@ -117,7 +117,14 @@ public final class UpdateManager {
                     status(callback, "安装包已下载，准备安装…");
                 } else {
                     File part = new File(dir, target.getName() + ".part");
-                    download(url, part, expected, callback);
+                    try {
+                        download(url, part, expected, callback);
+                    } catch (Exception e) {
+                        if (part.exists()) {
+                            part.delete();
+                        }
+                        throw e;
+                    }
                     if (target.exists() && !target.delete()) {
                         fail(callback, "无法替换旧的安装包");
                         return;
@@ -163,6 +170,9 @@ public final class UpdateManager {
                     }
                 }
                 out.flush();
+                if (total > 0 && written != total) {
+                    throw new IllegalStateException("安装包下载不完整：" + written + "/" + total);
+                }
             }
         } finally {
             conn.disconnect();

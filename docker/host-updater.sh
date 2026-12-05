@@ -45,9 +45,16 @@ rm -f "$REQUEST_FILE"
 write_status () {
   local state="$1"
   local message="$2"
+  local tmp="${STATUS_FILE}.tmp.$$"
   printf '{"state":"%s","message":"%s","mode":"%s","updatedAt":"%s"}\n' \
-    "$state" "$message" "$MODE" "$(date -Iseconds)" > "$STATUS_FILE"
+    "$state" "$message" "$MODE" "$(date -Iseconds)" > "$tmp"
+  mv -f "$tmp" "$STATUS_FILE"
 }
+
+# 限制日志大小，避免长期更新导致 data 目录无限增长。
+if [ -f "$LOG_FILE" ] && [ "$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+  tail -n 200 "$LOG_FILE" > "${LOG_FILE}.tmp.$$" && mv -f "${LOG_FILE}.tmp.$$" "$LOG_FILE"
+fi
 
 write_status running "正在构建并重启容器，请稍候"
 printf '[%s] 开始更新，模式: %s\n' "$(date '+%F %T')" "$MODE" >> "$LOG_FILE"
@@ -63,7 +70,7 @@ if ( cd "$ROOT" && ./update.sh "${update_args[@]}" ) >> "$LOG_FILE" 2>&1; then
   printf '[%s] 更新完成\n' "$(date '+%F %T')" >> "$LOG_FILE"
 else
   code=$?
-  tail_text="$(tail -n 20 "$LOG_FILE" | tr '\n' ' ' | tr -d '"')"
+  tail_text="$(tail -n 20 "$LOG_FILE" | tr '\n' ' ' | tr -d '"\\' | tr -cd '[:print:]' | cut -c1-500)"
   write_status failed "更新失败，退出码 ${code}：${tail_text}"
   printf '[%s] 更新失败，退出码 %s\n' "$(date '+%F %T')" "$code" >> "$LOG_FILE"
   exit "$code"

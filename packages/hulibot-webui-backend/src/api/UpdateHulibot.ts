@@ -149,6 +149,8 @@ async function downloadFile (url: string, dest: string, authHeader?: string): Pr
   });
 }
 
+let updateInProgress = false;
+
 export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
   try {
     // Docker 部署的应用目录是只读的，必须在宿主机重建镜像；直接覆盖文件会失败。
@@ -156,6 +158,11 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
       sendError(res, 'Docker 部署请使用「Docker 更新」在宿主机重建容器，不能直接覆盖容器内文件');
       return;
     }
+    if (updateInProgress) {
+      sendError(res, '已有更新任务正在进行，请稍后重试');
+      return;
+    }
+    updateInProgress = true;
 
     // 从请求体获取目标版本（可选）
     const { targetVersion, force, mirror } = req.body as UpdateRequestBody;
@@ -356,11 +363,19 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
             fs.mkdirSync(targetDir, { recursive: true });
           }
 
-          // 尝试直接替换文件
-          if (fs.existsSync(targetFilePath)) {
-            fs.unlinkSync(targetFilePath); // 删除旧文件
+          // 先写临时文件再重命名，避免复制中途失败导致旧文件被删、程序无法启动。
+          const tempTarget = `${targetFilePath}.update-${process.pid}`;
+          fs.copyFileSync(fileInfo.sourcePath, tempTarget);
+          try {
+            fs.renameSync(tempTarget, targetFilePath);
+          } catch (renameError) {
+            // Windows 下目标存在时 rename 可能失败，退回删除后重命名。
+            if (fs.existsSync(targetFilePath)) {
+              fs.unlinkSync(targetFilePath);
+            }
+            fs.renameSync(tempTarget, targetFilePath);
+            webUiLogger?.logWarn('[Hulibot Update] Fallback replace after rename failure:', renameError);
           }
-          fs.copyFileSync(fileInfo.sourcePath, targetFilePath);
         } catch (error) {
           // 如果替换失败，添加到失败列表
           webUiLogger?.logError(`[Hulibot Update] Failed to update ${targetFilePath}, will retry on next startup:`, error);
@@ -403,6 +418,8 @@ export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
   } catch (error: any) {
     webUiLogger?.logError('[Hulibot Update] 更新失败:', error);
     sendError(res, '更新失败: ' + error.message);
+  } finally {
+    updateInProgress = false;
   }
 };
 
@@ -519,6 +536,16 @@ export const RequestDockerUpdateHandler: RequestHandler = (req, res) => {
       requestedAt: new Date().toISOString(),
     });
   } catch (error) {
+    // 提交失败时清理可能已写入的 running 状态，避免页面长时间停留在“更新中”。
+    try {
+      fs.writeFileSync(UPDATE_STATUS_PATH, JSON.stringify({
+        state: 'failed',
+        message: '提交更新任务失败: ' + (error as Error).message,
+        updatedAt: new Date().toISOString(),
+      }), 'utf8');
+    } catch {
+      // 忽略清理失败
+    }
     sendError(res, '提交更新任务失败: ' + (error as Error).message);
   }
 };

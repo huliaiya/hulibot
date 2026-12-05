@@ -59,14 +59,33 @@ function canSuperviseFullRestart (): boolean {
 }
 
 function exitForFullRestart (): void {
+  if (isShuttingDown) {
+    return;
+  }
   isShuttingDown = true;
   logger.log('[hulibot] [Process] 收到完整重启请求，正在退出以加载更新后的代码...');
-  if (currentWorker) {
-    currentWorker.postMessage({ type: 'shutdown' });
+
+  const finish = () => process.exit(0);
+  const worker = currentWorker;
+  if (!worker) {
+    setTimeout(finish, 200);
+    return;
   }
+
+  // 等 Worker 真正退出后再退出 Master，避免遗留进程继续占用 WebUI 端口。
+  let exited = false;
+  worker.once('exit', () => {
+    exited = true;
+    setTimeout(finish, 100);
+  });
+  worker.postMessage({ type: 'shutdown' });
   setTimeout(() => {
-    process.exit(0);
-  }, 800);
+    if (!exited) {
+      logger.logWarn('[hulibot] [Process] Worker 未在 1.5 秒内退出，强制结束');
+      worker.kill();
+    }
+  }, 1500);
+  setTimeout(finish, 4000);
 }
 
 const logger = new LogWrapper(pathWrapper.logsPath);

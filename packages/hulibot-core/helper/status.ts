@@ -83,7 +83,7 @@ export class StatusHelper {
 
   private sysMemoryUsage () {
     const total = this.sysMemoryTotal();
-    const free = Math.min(os.freemem(), total);
+    const free = Math.max(0, Math.min(os.freemem(), total));
     return ((total - free) / 1024 / 1024).toFixed(2);
   }
 
@@ -96,7 +96,7 @@ export class StatusHelper {
     this.psCurrentTime = process.hrtime();
     const usageMS = (usageDiff.user + usageDiff.system) / 1e3;
     const totalMS = endTime[0] * 1e3 + endTime[1] / 1e6;
-    const normPercent = (usageMS / totalMS / numCpus) * 100;
+    const normPercent = totalMS > 0 ? (usageMS / totalMS / numCpus) * 100 : 0;
     return {
       cpu: this.replaceNaN(normPercent).toFixed(2),
       memory: ((mem.heapTotal + mem.external + mem.arrayBuffers) / 1024 / 1024).toFixed(2),

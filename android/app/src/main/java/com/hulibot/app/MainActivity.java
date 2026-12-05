@@ -105,6 +105,7 @@ public class MainActivity extends Activity {
     private volatile boolean webLoaded;
     private boolean tickScheduled;
     private boolean ticking;
+    private volatile boolean destroyed;
     private boolean autoScroll = true;
     private int currentTab = -1;
     private String lastLog = "";
@@ -263,12 +264,14 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
         handler.removeCallbacks(vpnWatchdog);
+        handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
     private void checkForUpdates() {
-        if (updateManager == null || updateManager.isRunning()) {
+        if (destroyed || updateManager == null || updateManager.isRunning()) {
             return;
         }
         updateManager.checkAndUpdate(new UpdateManager.Callback() {
@@ -947,6 +950,9 @@ public class MainActivity extends Activity {
     }
 
     private void tick() {
+        if (destroyed) {
+            return;
+        }
         tickScheduled = false;
         if (currentTab < 0) {
             return;

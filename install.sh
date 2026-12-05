@@ -577,23 +577,38 @@ download_shell () {
 deploy_payload () {
   local payload="$QQ_ROOT/resources/app/app_launcher/hulibot"
   local loader="$DIST_DIR/loader.cjs"
+  local staging="${payload}.staging-$$"
+  local backup="${payload}.backup-$$"
   [ -f "$loader" ] || loader="$SRC_DIR/docker/loader.cjs"
   log "部署 hulibot 到 $payload ..."
-  rm -rf "$payload"
-  mkdir -p "$payload"
-  cp -a "$DIST_DIR/." "$payload/"
+
+  # 先完整写入临时目录，成功后再原子替换，避免复制中断导致旧版本被破坏。
+  rm -rf "$staging"
+  mkdir -p "$staging"
+  cp -a "$DIST_DIR/." "$staging/"
   if [ -f "$loader" ]; then
-    cp -a "$loader" "$payload/loader.cjs"
+    cp -a "$loader" "$staging/loader.cjs"
   else
     warn "找不到 loader.cjs，QQ 将无法启动 hulibot"
   fi
 
-  rm -f "$payload/launcher.bat" "$payload/launcher-elevate.ps1" \
-        "$payload/launcher-user.bat" "$payload/launcher-win10-user.bat" \
-        "$payload/launcher-win10.bat" "$payload/loadHulibot.js" \
-        "$payload/qqnt.json" "$payload/quickLoginExample.bat" \
-        "$payload/KillQQ.bat" "$payload/HulibotWinBootMain.exe" \
-        "$payload/HulibotWinBootHook.dll"
+  rm -f "$staging/launcher.bat" "$staging/launcher-elevate.ps1" \
+        "$staging/launcher-user.bat" "$staging/launcher-win10-user.bat" \
+        "$staging/launcher-win10.bat" "$staging/loadHulibot.js" \
+        "$staging/qqnt.json" "$staging/quickLoginExample.bat" \
+        "$staging/KillQQ.bat" "$staging/HulibotWinBootMain.exe" \
+        "$staging/HulibotWinBootHook.dll"
+
+  rm -rf "$backup"
+  if [ -e "$payload" ]; then
+    mv "$payload" "$backup" || { rm -rf "$staging"; die "备份旧版本失败: $payload"; }
+  fi
+  if ! mv "$staging" "$payload"; then
+    [ -e "$backup" ] && mv "$backup" "$payload"
+    rm -rf "$staging"
+    die "部署新版本失败，已恢复旧版本"
+  fi
+  rm -rf "$backup"
 
   mkdir -p "$INSTALL_DIR"/config "$INSTALL_DIR"/logs \
            "$INSTALL_DIR"/cache "$INSTALL_DIR"/plugins

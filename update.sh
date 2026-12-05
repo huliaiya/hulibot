@@ -67,9 +67,8 @@ EOF
   esac
 done
 
-install_host_updater
-
 if [ "$INSTALL_UPDATER_ONLY" = "1" ]; then
+  install_host_updater
   exit 0
 fi
 
@@ -131,13 +130,22 @@ refresh_source_from_archive () {
     case "$name" in
       data|qq-config) continue ;;
     esac
-    cp -a "$entry" ./
+    # 顶层普通文件用重命名替换，避免覆盖正在执行的 update.sh 触发 Text file busy。
+    if [ -f "$entry" ] && [ ! -L "$entry" ]; then
+      cp -a "$entry" "./.${name}.update.$$"
+      mv -f "./.${name}.update.$$" "./$name"
+    elif [ -d "$entry" ] && [ -d "./$name" ]; then
+      cp -a "$entry/." "./$name/"
+    else
+      cp -a "$entry" ./
+    fi
   done
   rm -rf "$tmp"
 }
 
 if [ "$MODE" = "pull" ]; then
   [ -n "${HULIBOT_IMAGE:-}" ] || { echo "请先设置 HULIBOT_IMAGE=仓库/镜像:tag" >&2; exit 1; }
+  install_host_updater
   docker compose pull hulibot
   docker compose up -d
 else
@@ -148,7 +156,13 @@ else
       refresh_source_from_archive || exit 1
     fi
   fi
-  HULIBOT_VERSION="${DETECTED_VERSION:-${HULIBOT_VERSION:-0.0.1}}" docker compose up -d --build
+  if [ -z "$DETECTED_VERSION" ] && [ -d .git ]; then
+    DETECTED_VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')" || true
+  fi
+  HULIBOT_VERSION="${DETECTED_VERSION:-${HULIBOT_VERSION:-0.0.1}}"
+  # 源码刷新后再安装一次，确保更新助手本身也升级到最新版本。
+  install_host_updater
+  HULIBOT_VERSION="$HULIBOT_VERSION" docker compose up -d --build
 fi
 
 docker image prune -f >/dev/null 2>&1 || true
