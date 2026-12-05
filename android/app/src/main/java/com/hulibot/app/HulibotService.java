@@ -1,5 +1,6 @@
 package com.hulibot.app;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,9 +9,18 @@ import android.app.Service;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.io.File;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -21,7 +31,11 @@ public class HulibotService extends Service {
 
     private static final String CHANNEL_ID = "hulibot_runtime";
     private static final int NOTIFICATION_ID = 1001;
+    private static final int WEBUI_PORT = 1314;
     private static final long STABLE_RUN_MS = 60_000L;
+    private static final long HEALTH_INTERVAL_MS = 60_000L;
+    private static final long HEALTH_STARTUP_GRACE_MS = 15 * 60_000L;
+    private static final int HEALTH_FAIL_THRESHOLD = 2;
     private static final int MAX_AUTO_RESTARTS = 6;
 
     private static volatile String status = "正在准备运行环境…";
@@ -29,6 +43,13 @@ public class HulibotService extends Service {
     private Thread worker;
     private volatile Process runtimeProcess;
     private volatile boolean stopping = false;
+    private volatile boolean runtimeExpected = false;
+    private volatile boolean runtimePaused = false;
+    private volatile boolean webUiReady = false;
+    private volatile long runtimeStartedAt = 0L;
+    private volatile int healthFailures = 0;
+    private ScheduledExecutorService healthExecutor;
+    private PowerManager.WakeLock wakeLock;
 
     static String getStatus() {
         return status;
@@ -44,16 +65,25 @@ public class HulibotService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        acquireWakeLock();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(NOTIFICATION_ID, buildNotification("正在准备运行环境…"));
-        if (worker == null || !worker.isAlive()) {
-            worker = new Thread(this::bootRuntime, "hulibot-runtime");
-            worker.start();
-        }
+        acquireWakeLock();
+        startHealthMonitor();
+        runtimePaused = false;
+        startWorker();
         return START_STICKY;
+    }
+
+    private void startWorker() {
+        if (worker != null && worker.isAlive()) {
+            return;
+        }
+        worker = new Thread(this::bootRuntime, "hulibot-runtime");
+        worker.start();
     }
 
     private void bootRuntime() {
@@ -100,9 +130,16 @@ public class HulibotService extends Service {
             try {
                 setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
                 long startedAt = SystemClock.elapsedRealtime();
+                runtimeExpected = true;
+                webUiReady = false;
+                healthFailures = 0;
+                runtimeStartedAt = startedAt;
                 runtimeProcess = ProotLauncher.start(this, rootfs);
-                setStatus(this, "运行中，面板端口 " + 1314);
+                setStatus(this, "环境进程已启动，等待面板端口 " + WEBUI_PORT + "…");
                 int code = runtimeProcess.waitFor();
+                runtimeExpected = false;
+                webUiReady = false;
+                runtimeStartedAt = 0L;
                 long ranFor = SystemClock.elapsedRealtime() - startedAt;
                 RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code + "，运行 "
                         + (ranFor / 1000) + " 秒");
@@ -112,6 +149,7 @@ public class HulibotService extends Service {
                 // 只有稳定运行过一段时间才清零计数，避免启动即崩溃时 3 秒一轮热重启。
                 failures = ranFor >= STABLE_RUN_MS ? 0 : failures + 1;
                 if (failures > MAX_AUTO_RESTARTS) {
+                    runtimePaused = true;
                     status = "多次启动失败，已暂停自动重启。请在设置中手动重启运行环境";
                     RuntimeLog.append(this, "[service] 连续失败 " + failures + " 次，暂停自动重启");
                     updateNotification(status);
@@ -127,6 +165,7 @@ public class HulibotService extends Service {
                 }
                 failures++;
                 if (failures > MAX_AUTO_RESTARTS) {
+                    runtimePaused = true;
                     status = "启动失败：" + t.getMessage() + "。已暂停自动重启，请在设置中手动重试";
                     RuntimeLog.append(this, "[service] 连续失败 " + failures + " 次，暂停自动重启");
                     updateNotification(status);
@@ -167,6 +206,168 @@ public class HulibotService extends Service {
         }
     }
 
+    private void startHealthMonitor() {
+        if (healthExecutor != null && !healthExecutor.isShutdown()) {
+            return;
+        }
+        healthExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hulibot-health");
+            thread.setDaemon(true);
+            return thread;
+        });
+        healthExecutor.scheduleWithFixedDelay(
+                this::runHealthCheck,
+                HEALTH_INTERVAL_MS,
+                HEALTH_INTERVAL_MS,
+                TimeUnit.MILLISECONDS);
+    }
+
+    private void runHealthCheck() {
+        if (stopping) {
+            return;
+        }
+        try {
+            doHealthCheck();
+        } catch (Throwable t) {
+            RuntimeLog.append(this, "[service] 健康检查异常: " + t);
+        }
+    }
+
+    private void doHealthCheck() {
+        Process process = runtimeProcess;
+        boolean processAlive = process != null && process.isAlive();
+        boolean portReady = canConnectWebUi();
+        long uptime = runtimeStartedAt > 0L
+                ? SystemClock.elapsedRealtime() - runtimeStartedAt
+                : 0L;
+
+        if (processAlive && portReady) {
+            healthFailures = 0;
+            if (!webUiReady) {
+                webUiReady = true;
+                setStatus(this, "运行中，面板端口 " + WEBUI_PORT + " 正常");
+            }
+        } else {
+            if (webUiReady) {
+                webUiReady = false;
+                RuntimeLog.append(this, "[service] 健康检查：面板端口失联");
+            }
+            Thread currentWorker = worker;
+            boolean workerAlive = currentWorker != null && currentWorker.isAlive();
+            if (!runtimePaused && !workerAlive && !processAlive) {
+                RuntimeLog.append(this, "[service] 健康检查：运行环境未运行，重新拉起");
+                runtimeExpected = false;
+                runtimeStartedAt = 0L;
+                setStatus(this, "运行环境未运行，正在重新拉起…");
+                startWorker();
+            } else if (runtimeExpected && processAlive && uptime >= HEALTH_STARTUP_GRACE_MS) {
+                healthFailures++;
+                if (healthFailures >= HEALTH_FAIL_THRESHOLD) {
+                    restartForHealthFailure(process);
+                }
+            }
+        }
+
+        String text = buildHealthText(processAlive, portReady, uptime);
+        updateNotification(text);
+    }
+
+    private String buildHealthText(boolean processAlive, boolean portReady, long uptime) {
+        boolean preparing = runtimeStartedAt == 0L && worker != null && worker.isAlive();
+        String processText = processAlive
+                ? "存活"
+                : (runtimeExpected ? "未运行" : (preparing ? "准备中" : "已停止"));
+        String portText = portReady
+                ? "端口 " + WEBUI_PORT + " 正常"
+                : (runtimeExpected ? "端口等待中" : (preparing ? "端口未启动" : "端口未监听"));
+        String checkedAt = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        return "状态：" + status
+                + "\n进程：" + processText + " · " + portText
+                + "\n运行：" + formatDuration(uptime) + " · 可用内存：" + availableMemory()
+                + "\n检查：" + checkedAt + "（每分钟更新）";
+    }
+
+    private void restartForHealthFailure(Process process) {
+        healthFailures = 0;
+        runtimeExpected = false;
+        runtimeStartedAt = 0L;
+        webUiReady = false;
+        setStatus(this, "健康检查发现面板端口无响应，正在重启运行环境…");
+        RuntimeLog.append(this, "[service] 健康检查触发重启：进程存活但 WebUI 端口长时间无响应");
+        process.destroy();
+        Thread reaper = new Thread(() -> {
+            try {
+                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
+            } catch (InterruptedException ignored) {
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
+            }
+        }, "hulibot-health-reaper");
+        reaper.setDaemon(true);
+        reaper.start();
+    }
+
+    private boolean canConnectWebUi() {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", WEBUI_PORT), 1500);
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private String availableMemory() {
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (manager == null) {
+            return "未知";
+        }
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        return String.format(Locale.US, "%.1f GB", info.availMem / 1073741824.0);
+    }
+
+    private static String formatDuration(long millis) {
+        if (millis <= 0L) {
+            return "--";
+        }
+        long totalSeconds = millis / 1000L;
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+        if (hours > 0L) {
+            return hours + "小时" + minutes + "分";
+        }
+        if (minutes > 0L) {
+            return minutes + "分" + seconds + "秒";
+        }
+        return seconds + "秒";
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock == null) {
+            PowerManager manager = (PowerManager) getSystemService(POWER_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            wakeLock = manager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    getPackageName() + ":runtime");
+            wakeLock.setReferenceCounted(false);
+        }
+        if (!wakeLock.isHeld()) {
+            wakeLock.acquire();
+            RuntimeLog.append(this, "[service] 已持有 CPU 唤醒锁");
+        }
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+    }
+
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -195,8 +396,10 @@ public class HulibotService extends Service {
         return builder
                 .setContentTitle(getString(R.string.notif_title))
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_stat_hulibot)
                 .setContentIntent(pending)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build();
     }
@@ -211,6 +414,13 @@ public class HulibotService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
+        runtimeExpected = false;
+        runtimeStartedAt = 0L;
+        if (healthExecutor != null) {
+            healthExecutor.shutdownNow();
+            healthExecutor = null;
+        }
+        releaseWakeLock();
         final Process p = runtimeProcess;
         if (p != null) {
             p.destroy();
@@ -233,6 +443,15 @@ public class HulibotService extends Service {
         }
         status = "运行环境已停止";
         super.onDestroy();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        RuntimeLog.append(this, "[service] 应用任务已从最近任务移除，前台服务继续运行");
+        if (!runtimePaused) {
+            startWorker();
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
