@@ -72,6 +72,17 @@ if [ "$INSTALL_UPDATER_ONLY" = "1" ]; then
   exit 0
 fi
 
+# 串行化手动更新与 WebUI 触发的更新，避免同时重建镜像
+if command -v flock >/dev/null 2>&1; then
+  mkdir -p /var/lock 2>/dev/null || true
+  LOCK_FILE="${HULIBOT_UPDATE_LOCK:-/var/lock/hulibot-update.lock}"
+  exec 9>"$LOCK_FILE" 2>/dev/null || exec 9>"${TMPDIR:-/tmp}/hulibot-update.lock"
+  if ! flock -n 9; then
+    echo "[hulibot] 已有更新任务正在运行，请稍后重试" >&2
+    exit 1
+  fi
+fi
+
 DETECTED_VERSION=""
 
 # 解析最新 Release tag，失败时返回空

@@ -8,8 +8,10 @@ import android.app.Service;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 
 import java.io.File;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 前台服务：负责解压 rootfs（首次）、通过 proot 启动内置 Linux 环境并保持常驻。
@@ -19,6 +21,8 @@ public class HulibotService extends Service {
 
     private static final String CHANNEL_ID = "hulibot_runtime";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long STABLE_RUN_MS = 60_000L;
+    private static final int MAX_AUTO_RESTARTS = 6;
 
     private static volatile String status = "正在准备运行环境…";
 
@@ -56,10 +60,28 @@ public class HulibotService extends Service {
         File rootfs = new File(getFilesDir(), "rootfs");
         try {
             File marker = new File(rootfs, ".installed");
-            if (!marker.exists()) {
-                setStatus(this, "首次启动：正在解压内置环境（约 1-2 分钟）…");
+            File versionFile = new File(rootfs, ".version");
+            String installedVersion = "";
+            if (versionFile.exists()) {
+                try {
+                    installedVersion = new String(java.nio.file.Files.readAllBytes(versionFile.toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8).trim();
+                } catch (Exception ignored) {
+                }
+            }
+            String expectedVersion = appVersionCode();
+            if (!marker.exists() || !expectedVersion.equals(installedVersion)) {
+                setStatus(this, marker.exists()
+                        ? "正在更新内置环境…"
+                        : "首次启动：正在解压内置环境（约 1-2 分钟）…");
                 RootfsInstaller.install(this, rootfs);
-                RuntimeLog.append(this, "[service] 内置环境解压完成");
+                try {
+                    java.nio.file.Files.write(versionFile.toPath(),
+                            expectedVersion.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    RuntimeLog.append(this, "[service] 写入环境版本失败: " + e.getMessage());
+                }
+                RuntimeLog.append(this, "[service] 内置环境解压完成，版本 " + expectedVersion);
             } else {
                 RuntimeLog.append(this, "[service] 检测到已安装的内置环境");
             }
@@ -77,29 +99,64 @@ public class HulibotService extends Service {
         while (!stopping) {
             try {
                 setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
+                long startedAt = SystemClock.elapsedRealtime();
                 runtimeProcess = ProotLauncher.start(this, rootfs);
                 setStatus(this, "运行中，面板端口 " + 1314);
                 int code = runtimeProcess.waitFor();
-                failures = 0;
-                RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code);
+                long ranFor = SystemClock.elapsedRealtime() - startedAt;
+                RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code + "，运行 "
+                        + (ranFor / 1000) + " 秒");
                 if (stopping) {
                     break;
                 }
-                status = "运行环境已退出（code=" + code + "），3 秒后自动重启…";
+                // 只有稳定运行过一段时间才清零计数，避免启动即崩溃时 3 秒一轮热重启。
+                failures = ranFor >= STABLE_RUN_MS ? 0 : failures + 1;
+                if (failures > MAX_AUTO_RESTARTS) {
+                    status = "多次启动失败，已暂停自动重启。请在设置中手动重启运行环境";
+                    RuntimeLog.append(this, "[service] 连续失败 " + failures + " 次，暂停自动重启");
+                    updateNotification(status);
+                    break;
+                }
+                long delay = restartDelay(failures);
+                status = "运行环境已退出（code=" + code + "），" + (delay / 1000) + " 秒后自动重启…";
                 updateNotification(status);
-                sleepBeforeRestart(3000);
+                sleepBeforeRestart(delay);
             } catch (Throwable t) {
                 if (stopping) {
                     break;
                 }
                 failures++;
-                long delay = Math.min(60000L, 3000L << Math.min(failures, 4));
+                if (failures > MAX_AUTO_RESTARTS) {
+                    status = "启动失败：" + t.getMessage() + "。已暂停自动重启，请在设置中手动重试";
+                    RuntimeLog.append(this, "[service] 连续失败 " + failures + " 次，暂停自动重启");
+                    updateNotification(status);
+                    break;
+                }
+                long delay = restartDelay(failures);
                 status = "启动失败：" + t.getMessage() + "，" + (delay / 1000) + " 秒后重试…";
                 RuntimeLog.append(this, "[service] fatal: " + t);
                 updateNotification(status);
                 sleepBeforeRestart(delay);
             }
         }
+    }
+
+    private String appVersionCode() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return String.valueOf(info.getLongVersionCode());
+            }
+            return String.valueOf(info.versionCode);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static long restartDelay(int failures) {
+        int shift = Math.min(Math.max(failures - 1, 0), 5);
+        return Math.min(60_000L, 3_000L << shift);
     }
 
     private void sleepBeforeRestart(long millis) {
@@ -154,9 +211,21 @@ public class HulibotService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
-        Process p = runtimeProcess;
+        final Process p = runtimeProcess;
         if (p != null) {
             p.destroy();
+            // proot 需要一点时间清理子进程；超时后强制结束，避免服务退出后残留。
+            Thread reaper = new Thread(() -> {
+                try {
+                    if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                        p.destroyForcibly();
+                    }
+                } catch (InterruptedException ignored) {
+                    p.destroyForcibly();
+                }
+            }, "hulibot-proot-reaper");
+            reaper.setDaemon(true);
+            reaper.start();
         }
         Thread t = worker;
         if (t != null) {

@@ -2,8 +2,11 @@ package com.hulibot.app;
 
 import android.content.Context;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +42,7 @@ final class ProotLauncher {
 
         List<String> cmd = new ArrayList<>();
         cmd.add(proot.getAbsolutePath());
+        cmd.add("--kill-on-exit");
         cmd.add("--link2symlink");
         cmd.add("-0");
         cmd.add("-r");
@@ -77,8 +81,20 @@ final class ProotLauncher {
         env.put("LD_LIBRARY_PATH", nativeDir);
         pb.directory(context.getFilesDir());
         pb.redirectErrorStream(true);
-        File log = new File(context.getFilesDir(), "hulibot.log");
-        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log));
-        return pb.start();
+        Process process = pb.start();
+        // 由 RuntimeLog 统一写入并轮转，避免重定向句柄导致日志无限增长。
+        Thread pump = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    RuntimeLog.append(context, line);
+                }
+            } catch (Exception ignored) {
+            }
+        }, "hulibot-proot-log");
+        pump.setDaemon(true);
+        pump.start();
+        return process;
     }
 }

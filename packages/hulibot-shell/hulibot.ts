@@ -96,6 +96,8 @@ if (!ENV.isWorkerProcess && !ENV.isMultiProcessDisabled) {
 // 进程管理器和当前 Worker 进程引用
 let processManager: IProcessManager | null = null;
 let currentWorker: IWorkerProcess | null = null;
+let lastWorkerSecretKey: string | undefined;
+let lastWorkerPort: number | undefined;
 let isElectron = false;
 let isRestarting = false;
 let isShuttingDown = false;
@@ -193,63 +195,74 @@ async function cleanupOrphanedProcesses (excludePids: number[]): Promise<void> {
  * 重启 Worker 进程
  */
 export async function restartWorker (secretKey?: string, port?: number): Promise<void> {
-  isRestarting = true;
-
-  if (!currentWorker) {
-    logger.logWarn('[hulibot] [Process] 没有运行中的Worker进程');
-    await startWorker(false);
-    isRestarting = false;
+  if (isRestarting) {
+    logger.logWarn('[hulibot] [Process] 已有重启任务进行中，忽略重复请求');
     return;
   }
+  isRestarting = true;
+  if (secretKey !== undefined) {
+    lastWorkerSecretKey = secretKey;
+  }
+  if (port !== undefined) {
+    lastWorkerPort = port;
+  }
 
-  const workerPid = currentWorker.pid;
-
-  // 1. 通知旧进程准备重启（旧进程会自行退出）
-  currentWorker.postMessage({ type: 'restart-prepare' });
-
-  // 2. 等待进程退出（最多 5 秒，给更多时间让进程自行清理）
-  await new Promise<void>((resolve) => {
-    const timeout = setTimeout(() => {
-      logger.logWarn('[hulibot] [Process] Worker进程未在 5 秒内退出，尝试发送强制关闭信号');
-      currentWorker?.postMessage({ type: 'shutdown' });
-
-      // 再等待 2 秒
-      setTimeout(() => {
-        logger.logWarn('[hulibot] [Process] Worker进程仍未退出，尝试 kill');
-        currentWorker?.kill();
-        resolve();
-      }, 2000);
-    }, 5000);
-
-    currentWorker?.once('exit', () => {
-      clearTimeout(timeout);
-      resolve();
-    });
-  });
-
-  // 3. 二次确认进程是否真的被终止（兜底检查）
-  if (workerPid && isProcessAlive(workerPid)) {
-    logger.logWarn(`[hulibot] [Process] 进程 ${workerPid} 仍在运行，尝试强制杀掉`);
-    forceKillProcess(workerPid);
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    if (isProcessAlive(workerPid)) {
-      logger.logError(`[hulibot] [Process] 进程 ${workerPid} 无法终止，可能需要手动处理`);
+  try {
+    if (!currentWorker) {
+      logger.logWarn('[hulibot] [Process] 没有运行中的Worker进程');
+      await startWorker(false, lastWorkerSecretKey, lastWorkerPort);
+      return;
     }
+
+    const workerPid = currentWorker.pid;
+
+    // 1. 通知旧进程准备重启（旧进程会自行退出）
+    currentWorker.postMessage({ type: 'restart-prepare' });
+
+    // 2. 等待进程退出（最多 5 秒，给更多时间让进程自行清理）
+    await new Promise<void>((resolve) => {
+      const timeout = setTimeout(() => {
+        logger.logWarn('[hulibot] [Process] Worker进程未在 5 秒内退出，尝试发送强制关闭信号');
+        currentWorker?.postMessage({ type: 'shutdown' });
+
+        // 再等待 2 秒
+        setTimeout(() => {
+          logger.logWarn('[hulibot] [Process] Worker进程仍未退出，尝试 kill');
+          currentWorker?.kill();
+          resolve();
+        }, 2000);
+      }, 5000);
+
+      currentWorker?.once('exit', () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+
+    // 3. 二次确认进程是否真的被终止（兜底检查）
+    if (workerPid && isProcessAlive(workerPid)) {
+      logger.logWarn(`[hulibot] [Process] 进程 ${workerPid} 仍在运行，尝试强制杀掉`);
+      forceKillProcess(workerPid);
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (isProcessAlive(workerPid)) {
+        logger.logError(`[hulibot] [Process] 进程 ${workerPid} 无法终止，可能需要手动处理`);
+      }
+    }
+
+    // 4. 等待后启动新进程
+    await new Promise(resolve => setTimeout(resolve, 3000));
+
+    // 5. 启动新进程（重启模式不传递快速登录参数，传递密钥和端口）
+    await startWorker(false, lastWorkerSecretKey, lastWorkerPort);
+
+    // 6. Electron 模式下清理可能残留的子进程
+    if (isElectron && currentWorker?.pid) {
+      const excludePids = [process.pid, currentWorker.pid];
+      await cleanupOrphanedProcesses(excludePids);
+    }
+  } finally {
+    isRestarting = false;
   }
-
-  // 4. 等待后启动新进程
-  await new Promise(resolve => setTimeout(resolve, 3000));
-
-  // 5. 启动新进程（重启模式不传递快速登录参数，传递密钥和端口）
-  await startWorker(false, secretKey, port);
-
-  // 6. Electron 模式下清理可能残留的子进程
-  if (isElectron && currentWorker?.pid) {
-    const excludePids = [process.pid, currentWorker.pid];
-    await cleanupOrphanedProcesses(excludePids);
-  }
-
-  isRestarting = false;
 }
 
 /**
@@ -261,6 +274,12 @@ export async function restartWorker (secretKey?: string, port?: number): Promise
 async function startWorker (passQuickLogin: boolean = true, secretKey?: string, preferredPort?: number): Promise<void> {
   if (!processManager) {
     throw new Error('进程管理器未初始化');
+  }
+  if (secretKey !== undefined) {
+    lastWorkerSecretKey = secretKey;
+  }
+  if (preferredPort !== undefined) {
+    lastWorkerPort = preferredPort;
   }
 
   const workerScript = getWorkerScriptPath();
@@ -355,7 +374,7 @@ async function startWorker (passQuickLogin: boolean = true, secretKey?: string, 
 
       logger.logWarn(`[hulibot] [${processType}] Worker进程意外退出 (${recentCrashTimestamps.length}/${MAX_CRASHES_IN_WINDOW})，正在尝试重新拉起...`);
 
-      startWorker(true).catch(e => {
+      startWorker(true, lastWorkerSecretKey, lastWorkerPort).catch(e => {
         logger.logError(`[hulibot] [${processType}] 重新拉起Worker进程失败:`, e);
       });
     }

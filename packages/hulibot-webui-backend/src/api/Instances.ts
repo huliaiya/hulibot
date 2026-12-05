@@ -206,12 +206,6 @@ export const GetInstancesHandler: RequestHandler = async (_, res) => {
     const currentWorkdir = webUiPathWrapper.configPath.replace(/[/\\]config$/, '');
     const dirs = scanInstanceDirs(currentWorkdir);
 
-    // 配置软链修复有开销，限流到 60 秒一次，避免每次轮询都扫盘
-    if (Date.now() - lastSharedConfigSync > 60_000) {
-      lastSharedConfigSync = Date.now();
-      ensureSharedConfigs(path.join(currentWorkdir, 'config'), [currentWorkdir, ...dirs]);
-    }
-
     const instances: InstanceInfo[] = await Promise.all(dirs.map(async (dir) => {
       const cfg = readJsonFile<{ port?: number; token?: string; autoLoginAccount?: string }>(
         path.join(dir, 'config', 'webui.json')
@@ -267,9 +261,6 @@ function normalizeInstanceName (raw: string): string | null {
 function resolveQqBinary (): string {
   return process.env['HULIBOT_QQ_BINARY'] || '/opt/QQ/qq';
 }
-
-// 配置软链修复的限流时间戳
-let lastSharedConfigSync = 0;
 
 /** 探测端口是否已被占用 */
 function isPortBusy (port: number): Promise<boolean> {
@@ -542,6 +533,7 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
       }
     }
 
+    ensureSharedConfigs(path.join(currentWorkdir, 'config'), [currentWorkdir, ...scanInstanceDirs(currentWorkdir)]);
     linkSharedConfigs(path.join(currentWorkdir, 'config'), configDir);
 
     // 账号级的配置文件直接指向主实例的权威文件，实现所有账号共用一套配置

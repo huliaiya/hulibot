@@ -152,6 +152,12 @@ fi
 
 if [ "$ACTION" != "check" ] && [ "$ACTION" != "doctor" ]; then
   [ "$(id -u)" = "0" ] || die "请用 root 运行：sudo bash $0"
+  # 与 update.sh 串行，避免两个更新同时重建镜像
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p /var/lock 2>/dev/null || true
+    exec 9>/var/lock/hulibot-install.lock
+    flock -n 9 || die "已有安装或更新任务正在运行，请稍后重试"
+  fi
 fi
 
 # ---------------- 系统识别 ----------------

@@ -12,8 +12,11 @@ ROOT="${ROOT%/}"
 DATA_DIR="${HULIBOT_DATA_DIR:-$ROOT/data}"
 REQUEST_FILE="$DATA_DIR/update-request"
 STATUS_FILE="$DATA_DIR/update-status.json"
-LOG_FILE="$DATA_DIR/update.log"
-LOCK_FILE="$DATA_DIR/.update.lock"
+LOG_DIR="/var/log"
+LOG_FILE="$LOG_DIR/hulibot-updater.log"
+LOCK_FILE="/var/lock/hulibot-updater.lock"
+
+[ -L "$DATA_DIR" ] && { echo "[hulibot-updater] data 目录不能是符号链接" >&2; exit 1; }
 
 # 拒绝跟随 data 目录内由容器写入的符号链接，避免以 root 身份写入任意宿主文件
 is_unsafe_entry () {
@@ -21,7 +24,7 @@ is_unsafe_entry () {
   [ -e "$1" ] && [ ! -f "$1" ] && return 0
   return 1
 }
-for f in "$REQUEST_FILE" "$STATUS_FILE" "$LOG_FILE" "$LOCK_FILE"; do
+for f in "$REQUEST_FILE" "$STATUS_FILE"; do
   if is_unsafe_entry "$f"; then
     echo "[hulibot-updater] 拒绝处理非普通文件的 $f" >&2
     exit 1
@@ -30,7 +33,7 @@ done
 
 [ -f "$REQUEST_FILE" ] || exit 0
 
-mkdir -p "$DATA_DIR"
+mkdir -p "$DATA_DIR" "$LOG_DIR" /var/lock
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
@@ -45,13 +48,14 @@ rm -f "$REQUEST_FILE"
 write_status () {
   local state="$1"
   local message="$2"
-  local tmp="${STATUS_FILE}.tmp.$$"
+  local tmp
+  tmp="$(mktemp "$DATA_DIR/.update-status.XXXXXX")" || return 1
   printf '{"state":"%s","message":"%s","mode":"%s","updatedAt":"%s"}\n' \
     "$state" "$message" "$MODE" "$(date -Iseconds)" > "$tmp"
   mv -f "$tmp" "$STATUS_FILE"
 }
 
-# 限制日志大小，避免长期更新导致 data 目录无限增长。
+# 限制日志大小，避免长期更新导致日志无限增长。
 if [ -f "$LOG_FILE" ] && [ "$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 1048576 ]; then
   tail -n 200 "$LOG_FILE" > "${LOG_FILE}.tmp.$$" && mv -f "${LOG_FILE}.tmp.$$" "$LOG_FILE"
 fi

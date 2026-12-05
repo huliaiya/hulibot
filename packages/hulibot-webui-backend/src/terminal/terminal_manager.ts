@@ -21,6 +21,8 @@ interface TerminalInstance {
 class TerminalManager {
   private terminals: Map<string, TerminalInstance> = new Map();
   private wss: WebSocketServer | null = null;
+  private static readonly MAX_TERMINALS = 20;
+  private static readonly MAX_BUFFER_CHARS = 256 * 1024;
 
   initialize (req: any, socket: any, head: any, logger?: ILogWrapper) {
     logger?.log('[hulibot] [WebUi] terminal websocket initialized');
@@ -83,7 +85,10 @@ class TerminalManager {
         }
 
         ws.on('message', (data) => {
-          if (instance) {
+          if (!instance) {
+            return;
+          }
+          try {
             let text: string;
             if (Array.isArray(data)) {
               text = Buffer.concat(data).toString();
@@ -91,13 +96,18 @@ class TerminalManager {
               text = data.toString();
             }
             const result = JSON.parse(text);
-            if (result.type === 'input') {
+            if (!result || typeof result !== 'object') {
+              return;
+            }
+            if (result.type === 'input' && typeof result.data === 'string') {
               instance.pty.write(result.data);
             }
             // 新增：处理 resize 消息
-            if (result.type === 'resize') {
+            if (result.type === 'resize' && Number.isFinite(result.cols) && Number.isFinite(result.rows)) {
               instance.pty.resize(result.cols, result.rows);
             }
+          } catch {
+            // 忽略无法解析的消息，避免单个客户端异常断开整个连接
           }
         });
 
@@ -121,6 +131,20 @@ class TerminalManager {
 
   // 修改：新增 cols 和 rows 参数，同步 xterm 尺寸，防止错位
   createTerminal (cols: number, rows: number) {
+    while (this.terminals.size >= TerminalManager.MAX_TERMINALS) {
+      let oldestId: string | null = null;
+      let oldestAccess = Number.POSITIVE_INFINITY;
+      for (const [id, instance] of this.terminals) {
+        if (instance.lastAccess < oldestAccess) {
+          oldestAccess = instance.lastAccess;
+          oldestId = id;
+        }
+      }
+      if (!oldestId) {
+        break;
+      }
+      this.closeTerminal(oldestId);
+    }
     const id = randomUUID();
     const shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
     const pty = ptySpawn(shell, [], {
@@ -143,8 +167,8 @@ class TerminalManager {
       buffer: '', // 初始化终端内容缓存
     };
     pty.onData((data: any) => {
-      // 追加数据到 buffer
-      instance.buffer += data;
+      // 环形保留尾部内容，避免长时间运行后 buffer 无限增长
+      instance.buffer = (instance.buffer + data).slice(-TerminalManager.MAX_BUFFER_CHARS);
       // 发送数据给已连接的 websocket
       instance.sockets.forEach((ws) => {
         if (ws.readyState === WebSocket.OPEN) {

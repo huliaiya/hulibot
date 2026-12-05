@@ -18,6 +18,7 @@ final class RuntimeLog {
 
     static final String FILE_NAME = "hulibot.log";
     private static final long TAIL_BYTES = 64 * 1024;
+    private static final long MAX_BYTES = 4 * 1024 * 1024;
 
     private RuntimeLog() {
     }
@@ -27,10 +28,28 @@ final class RuntimeLog {
     }
 
     static synchronized void append(Context context, String message) {
-        try (FileWriter fw = new FileWriter(file(context), true)) {
+        File f = file(context);
+        rotateIfNeeded(f);
+        try (FileWriter fw = new FileWriter(f, true)) {
             String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
             fw.write("[" + ts + "] " + message + "\n");
         } catch (Exception ignored) {
+        }
+    }
+
+    private static void rotateIfNeeded(File file) {
+        if (file.length() <= MAX_BYTES) {
+            return;
+        }
+        File old = new File(file.getParentFile(), FILE_NAME + ".1");
+        if (old.exists()) {
+            old.delete();
+        }
+        if (!file.renameTo(old)) {
+            try (FileWriter fw = new FileWriter(file, false)) {
+                fw.write("");
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -41,6 +60,10 @@ final class RuntimeLog {
                 fw.write("");
             } catch (Exception ignored) {
             }
+        }
+        File old = new File(f.getParentFile(), FILE_NAME + ".1");
+        if (old.exists()) {
+            old.delete();
         }
     }
 

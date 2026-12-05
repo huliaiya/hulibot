@@ -12,7 +12,9 @@ if [ -d /opt/hulibot/default-plugins ]; then
   for src in /opt/hulibot/default-plugins/*; do
     [ -d "$src" ] || continue
     name="$(basename "$src")"
-    cp -a "$src" "$HULIBOT_WORKDIR/plugins/$name"
+    dest="$HULIBOT_WORKDIR/plugins/$name"
+    mkdir -p "$dest"
+    cp -a "$src/." "$dest/"
     echo "[hulibot] 已部署默认插件: $name"
   done
 fi
@@ -24,9 +26,22 @@ chmod 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$HOME/.config/QQ"
 rm -rf "$HOME/.config/QQ/crash_files" 2>/dev/null || true
 
-# 首次启动下载 QQ
+# 首次启动下载 QQ；失败后 10 分钟内不再重试，避免反复下载上百 MB
+QQ_FAILED_MARKER="$HULIBOT_WORKDIR/.qq-provision-failed"
 if [ ! -x /opt/QQ/qq ]; then
-  /usr/local/bin/provision-qq
+  if [ -f "$QQ_FAILED_MARKER" ]; then
+    last="$(stat -c %Y "$QQ_FAILED_MARKER" 2>/dev/null || echo 0)"
+    now="$(date +%s)"
+    if [ $((now - last)) -lt 600 ]; then
+      echo "[hulibot] QQ 上次下载失败，10 分钟后重试；可在设置中手动重启运行环境" >&2
+      exit 1
+    fi
+  fi
+  if ! /usr/local/bin/provision-qq; then
+    touch "$QQ_FAILED_MARKER"
+    exit 1
+  fi
+  rm -f "$QQ_FAILED_MARKER"
 fi
 
 echo "[hulibot] 启动 QQ + WebUI（默认端口 1314）..."

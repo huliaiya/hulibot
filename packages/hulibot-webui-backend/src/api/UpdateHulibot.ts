@@ -107,11 +107,26 @@ function scanFilesRecursively (dirPath: string, basePath: string = dirPath): Arr
  * 私有仓库的 release 资产需要带 Authorization 头；GitHub 会重定向到临时签名地址，
  * 重定向后的域名（objects.githubusercontent.com）不能带 GitHub token，否则会 401。
  */
-async function downloadFile (url: string, dest: string, authHeader?: string): Promise<void> {
+async function downloadFile (url: string, dest: string, authHeader?: string, redirects = 0): Promise<void> {
+  if (redirects > 5) {
+    throw new Error('下载重定向次数过多');
+  }
   webUiLogger?.log('[Hulibot Update] Starting download from:', url);
-  const file = fs.createWriteStream(dest);
-
-  return new Promise((resolve, reject) => {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      try {
+        if (fs.existsSync(dest)) fs.unlinkSync(dest);
+      } catch {
+        // 忽略清理失败
+      }
+    };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
     const headers: Record<string, string> = { 'User-Agent': 'Hulibot-WebUI' };
     if (authHeader) {
       headers['Authorization'] = authHeader;
@@ -124,34 +139,47 @@ async function downloadFile (url: string, dest: string, authHeader?: string): Pr
       webUiLogger?.log('[Hulibot Update] Content-Type:', res.headers['content-type']);
 
       if (res.statusCode === 302 || res.statusCode === 301 || res.statusCode === 307 || res.statusCode === 308) {
-        webUiLogger?.log('[Hulibot Update] Following redirect to:', res.headers.location);
-        file.close();
-        if (fs.existsSync(dest)) fs.unlinkSync(dest);
+        const location = res.headers.location;
+        res.resume();
+        if (!location) {
+          fail(new Error('重定向响应缺少 Location'));
+          return;
+        }
+        webUiLogger?.log('[Hulibot Update] Following redirect to:', location);
         // 重定向后的地址是临时签名 URL，不能再携带 GitHub 认证头
-        downloadFile(res.headers.location!, dest, undefined).then(resolve).catch(reject);
+        downloadFile(location, dest, undefined, redirects + 1).then(() => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        }, fail);
         return;
       }
 
       if (res.statusCode !== 200) {
-        file.close();
-        if (fs.existsSync(dest)) fs.unlinkSync(dest);
-        reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
+        res.resume();
+        fail(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
         return;
       }
 
-      res.pipe(file);
-      file.on('finish', () => {
-        file.close();
-        webUiLogger?.log('[Hulibot Update] Download completed');
-        resolve();
+      const file = fs.createWriteStream(dest);
+      file.on('error', (error) => {
+        file.destroy();
+        fail(error);
       });
+      res.on('error', fail);
+      res.on('aborted', () => fail(new Error('下载连接中断')));
+      file.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        file.close(() => resolve());
+      });
+      res.pipe(file);
     });
 
-    request.on('error', (err) => {
-      webUiLogger?.logError('[Hulibot Update] Download error:', err);
-      file.close();
-      fs.unlink(dest, () => { });
-      reject(err);
+    request.on('error', fail);
+    request.setTimeout(30_000, () => {
+      request.destroy(new Error('下载超时'));
     });
   });
 }
