@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +22,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -87,6 +91,16 @@ public class MainActivity extends Activity {
     private File pendingUpdateApk;
     private boolean waitingInstallPermission;
 
+    private FrameLayout vpnOverlay;
+    private boolean vpnBlocked;
+    private final Runnable vpnWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            refreshVpnBlock();
+            handler.postDelayed(this, 1000L);
+        }
+    };
+
     private long startedAt;
     private volatile boolean webLoaded;
     private boolean tickScheduled;
@@ -125,6 +139,11 @@ public class MainActivity extends Activity {
         navParams.bottomMargin = Miui.dp(this, 16);
         root.addView(nav, navParams);
 
+        vpnOverlay = buildVpnOverlay();
+        vpnOverlay.setVisibility(View.GONE);
+        root.addView(vpnOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         setContentView(root);
 
         startedAt = System.currentTimeMillis();
@@ -138,7 +157,114 @@ public class MainActivity extends Activity {
         startRuntimeService();
         tick();
         maybeRequestPermissionsOnFirstLaunch();
+        refreshVpnBlock();
+        handler.postDelayed(vpnWatchdog, 1000L);
         handler.postDelayed(this::checkForUpdates, 5000L);
+    }
+
+    private FrameLayout buildVpnOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Miui.BACKGROUND);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+        overlay.setOnClickListener(v -> {
+            // 拦截所有点击，VPN 开启期间不允许操作任何功能
+        });
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(Miui.dp(this, 36), Miui.dp(this, 24),
+                Miui.dp(this, 36), Miui.dp(this, 24));
+        FrameLayout.LayoutParams columnParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        columnParams.gravity = Gravity.CENTER;
+        overlay.addView(column, columnParams);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(android.R.drawable.ic_lock_lock);
+        icon.setColorFilter(Miui.ACCENT);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(
+                Miui.dp(this, 64), Miui.dp(this, 64));
+        column.addView(icon, iconParams);
+
+        TextView title = Miui.text(this, "检测到 VPN", 22, Miui.TEXT_PRIMARY, true);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleParams.topMargin = Miui.dp(this, 22);
+        column.addView(title, titleParams);
+
+        TextView body = Miui.text(this,
+                "本应用禁止在 VPN 环境下使用\n请先关闭系统 VPN 或代理类 VPN 应用",
+                14, Miui.TEXT_SECONDARY, false);
+        body.setGravity(Gravity.CENTER);
+        body.setLineSpacing(Miui.dp(this, 5), 1f);
+        LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bodyParams.topMargin = Miui.dp(this, 14);
+        column.addView(body, bodyParams);
+
+        TextView hint = Miui.text(this, "关闭 VPN 后将自动恢复，无需重启应用",
+                12, Miui.TEXT_SECONDARY, false);
+        hint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintParams.topMargin = Miui.dp(this, 10);
+        column.addView(hint, hintParams);
+
+        return overlay;
+    }
+
+    private void refreshVpnBlock() {
+        if (vpnOverlay == null) {
+            return;
+        }
+        boolean vpn = isVpnActive();
+        if (vpn == vpnBlocked) {
+            return;
+        }
+        vpnBlocked = vpn;
+        vpnOverlay.setVisibility(vpn ? View.VISIBLE : View.GONE);
+        if (vpn) {
+            vpnOverlay.bringToFront();
+            if (webView != null) {
+                webView.setEnabled(false);
+            }
+        } else if (webView != null) {
+            webView.setEnabled(true);
+        }
+    }
+
+    private boolean isVpnActive() {
+        ConnectivityManager manager =
+                (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (manager == null) {
+            return false;
+        }
+        Network active = manager.getActiveNetwork();
+        if (active != null) {
+            NetworkCapabilities caps = manager.getNetworkCapabilities(active);
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                return true;
+            }
+        }
+        Network[] networks = manager.getAllNetworks();
+        if (networks != null) {
+            for (Network network : networks) {
+                NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(vpnWatchdog);
+        super.onDestroy();
     }
 
     private void checkForUpdates() {
@@ -1049,6 +1175,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (vpnBlocked) {
+            return;
+        }
         if (currentTab == 1 && webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
