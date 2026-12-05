@@ -7,21 +7,21 @@ import { promises as dns } from 'node:dns';
 
 // ===== 临时诊断：红包 walletElement 探针 =====
 // 目的是拿到红包消息的原始字段，确认后删除。
-let lastWallet = null;
-let lastWalletMsg = null;
-let grabFnRef = null;
+let lastWallet: any = null;
+let lastWalletMsg: any = null;
+let grabFnRef: any = null;
 // 已挂载的消息监听。重载插件时必须先摘掉旧的，
 // 否则同一个红包会被多个监听重复处理。
-let msgListenerId = null;
-let msgServiceRef = null;
+let msgListenerId: any = null;
+let msgServiceRef: any = null;
 let levelAccelRunning = false;
-const vipLevelCache = new Map();
+const vipLevelCache = new Map<string, any>();
 let vipBlockedUntil = 0;
 
 // 配置热加载：多个实例共用同一个 config.json，但各自内存里是副本。
 // 在一个实例的 WebUI 改完设置，其他实例不重启就还是旧值，
 // 所以这里按文件 mtime 定时重新读一次。
-let cfgPathRef = null;
+let cfgPathRef: any = null;
 let cfgMtimeMs = 0;
 let cfgCheckedAt = 0;
 
@@ -41,7 +41,7 @@ function refreshConfigIfChanged (ctx) {
       syncImageTamperState();
       ctx.logger.info('[红包设置] 配置已热加载（其他实例修改了设置）');
     }
-  } catch (e) {
+  } catch (_e: any) {
     // 文件读不到时保持现有配置
   }
 }
@@ -79,7 +79,7 @@ function statsFilePath (ctx) {
   return path.join(ctx.dataPath, 'redpacket-stats-' + uin + '.json');
 }
 
-function dayKey (dateObj) {
+function dayKey (dateObj = new Date()) {
   const d = dateObj || new Date();
   const p = (n) => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
@@ -93,7 +93,7 @@ function backfillStats (ctx) {
   let raw = '';
   try {
     raw = fs.readFileSync(logPath, 'utf-8');
-  } catch (e) {
+  } catch (_e: any) {
     return null;
   }
   const stats = { totalCount: 0, totalFen: 0, daily: {} };
@@ -115,7 +115,7 @@ function backfillStats (ctx) {
       day.count += 1;
       day.fen += amount;
       stats.daily[key] = day;
-    } catch (e) {}
+    } catch (_e: any) {}
   }
   return stats.totalCount > 0 ? stats : null;
 }
@@ -128,9 +128,9 @@ function loadStats (ctx) {
     return {
       totalCount: Number(obj.totalCount) || 0,
       totalFen: Number(obj.totalFen) || 0,
-      daily: obj.daily && typeof obj.daily === 'object' ? obj.daily : {}
+      daily: obj.daily && typeof obj.daily === 'object' ? obj.daily : {},
     };
-  } catch (e) {
+  } catch (_e: any) {
     // 没有统计文件时，先尝试从历史日志回填一次
     const filled = backfillStats(ctx);
     if (filled) {
@@ -147,7 +147,7 @@ function saveStats (ctx, stats) {
   try {
     fs.mkdirSync(ctx.dataPath, { recursive: true });
     fs.writeFileSync(p, JSON.stringify(stats, null, 2), 'utf-8');
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 function recordStats (ctx, amountFen) {
@@ -163,7 +163,7 @@ function recordStats (ctx, amountFen) {
   stats.daily[key] = day;
   // 只保留最近 120 天
   const keys = Object.keys(stats.daily).sort();
-  while (keys.length > 120) delete stats.daily[keys.shift()];
+  while (keys.length > 120) { const oldKey = keys.shift(); if (oldKey) delete stats.daily[oldKey]; }
   saveStats(ctx, stats);
 }
 
@@ -180,7 +180,7 @@ function buildStatsMessage (ctx) {
     '🧧 红包统计',
     '累计：' + stats.totalCount + ' 个，共 ' + yuan(stats.totalFen) + ' 元',
     '今日：' + day.count + ' 个，共 ' + yuan(day.fen) + ' 元',
-    '统计时间：' + timeText
+    '统计时间：' + timeText,
   ].join('\n');
 }
 
@@ -224,7 +224,7 @@ const QZONE_BUILTIN_COMMENTS = [
   '生活明朗，万物可爱',
   '慢慢来，比较快',
   '星光不问赶路人，时光不负有心人',
-  '保持热爱，奔赴山海'
+  '保持热爱，奔赴山海',
 ];
 
 // ==================== QQ 空间秒赞 ====================
@@ -247,7 +247,7 @@ function trackTimer (timer) {
 function clearLoopTimers () {
   const set = loopTimerSet();
   for (const timer of set) {
-    try { clearInterval(timer); } catch (e) {}
+    try { clearInterval(timer); } catch (_e: any) {}
   }
   set.clear();
 }
@@ -272,7 +272,7 @@ function runningFlags () {
       likeBackAuto: false,
       likeBackDaily: false,
       groupSign: false,
-      postCleanup: false
+      postCleanup: false,
     };
   }
   return globalThis[RUNNING_FLAGS_KEY];
@@ -317,7 +317,7 @@ async function queryVipQQLevel (ctx, uin) {
       if (resp.status === 403 || resp.status === 501) vipBlockedUntil = Date.now() + 15 * 60 * 1000;
       return null;
     }
-    const json = await resp.json();
+    const json: any = await resp.json();
     const m = json && json.data && json.data.mRes;
     const level = Number(m && m.iQQLevel);
     if (!Number.isFinite(level) || level <= 0) return null;
@@ -338,7 +338,7 @@ async function qzoneAuth (ctx) {
   const pskey = String(cookies['p_skey'] || '');
   const skey = String(cookies['skey'] || '');
   if (!pskey && !skey) throw new Error('QQ 空间取票失败');
-  const parts = [];
+  const parts: any[] = [];
   for (const [k, v] of Object.entries(cookies || {})) {
     if (v === undefined || v === null || v === '') continue;
     parts.push(k + '=' + String(v));
@@ -360,16 +360,16 @@ async function qzoneRpc (auth, service, method, cmd, type, body) {
       Origin: 'https://h5.qzone.qq.com',
       Referer: 'https://h5.qzone.qq.com/pc-qzone/index.html',
       'x-web-qua': 'V1_HT5_QZ_9.9.32_001_IDC_B',
-      'x-oidb': JSON.stringify({ uint32_command: cmd, uint32_service_type: type })
+      'x-oidb': JSON.stringify({ uint32_command: cmd, uint32_service_type: type }),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
   const text = await resp.text();
-  let json = null;
+  let json: any = null;
   try {
     json = JSON.parse(text);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error('QQ 空间响应不是 JSON');
   }
   if (!json || json.retcode !== 0) {
@@ -390,7 +390,7 @@ function loadQzoneLiked (ctx) {
   try {
     const obj = JSON.parse(fs.readFileSync(p, 'utf-8'));
     return obj && typeof obj === 'object' ? obj : {};
-  } catch (e) {
+  } catch (_e: any) {
     return {};
   }
 }
@@ -414,7 +414,7 @@ function saveQzoneLiked (ctx, map) {
   try {
     trimByTime(map, 2000);
     fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 function qzoneCommentedFile (ctx) {
@@ -429,7 +429,7 @@ function loadQzoneCommented (ctx) {
   try {
     const obj = JSON.parse(fs.readFileSync(p, 'utf-8'));
     return obj && typeof obj === 'object' ? obj : {};
-  } catch (e) {
+  } catch (_e: any) {
     return {};
   }
 }
@@ -440,7 +440,7 @@ function saveQzoneCommented (ctx, map) {
   try {
     trimByTime(map, 2000);
     fs.writeFileSync(p, JSON.stringify(map, null, 2), 'utf-8');
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 /** 从说说的 union_id 里提取 tid，H5 评论接口需要 */
@@ -453,8 +453,8 @@ function feedTidOf (feed) {
       (item) => item && item.ext_id_type === 5
     );
     if (ext) {
-      const tid = String(ext.str || '') || (typeof ext.unsigned_numeric === 'number' ? String(ext.unsigned_numeric) : '')
-        || (typeof ext.numeric === 'number' ? String(ext.numeric) : '');
+      const tid = String(ext.str || '') || (typeof ext.unsigned_numeric === 'number' ? String(ext.unsigned_numeric) : '') ||
+        (typeof ext.numeric === 'number' ? String(ext.numeric) : '');
       if (tid) return tid;
     }
   }
@@ -479,9 +479,9 @@ async function resolveCommentText () {
     const url = String(currentConfig.qzoneHitokotoUrl || 'https://v1.hitokoto.cn/?c=a&encode=json');
     try {
       const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      const data = await resp.json();
+      const data: any = await resp.json();
       return String(data.hitokoto || '').trim() || null;
-    } catch (e) {
+    } catch (_e: any) {
       return null;
     }
   }
@@ -519,11 +519,11 @@ function isPrivateIPv4 (ip) {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   const [a, b] = parts;
-  return a === 0 || a === 10 || a === 127 || a >= 224
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168)
-    || (a === 100 && b >= 64 && b <= 127);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127);
 }
 
 function isPrivateAddress (address) {
@@ -534,8 +534,8 @@ function isPrivateAddress (address) {
     if (net.isIPv4(tail)) return isPrivateIPv4(tail);
     const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
     if (hex) {
-      const hi = parseInt(hex[1], 16);
-      const lo = parseInt(hex[2], 16);
+      const hi = parseInt(hex[1]!, 16);
+      const lo = parseInt(hex[2]!, 16);
       return isPrivateIPv4([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
     }
     return true;
@@ -563,8 +563,8 @@ async function assertPublicHost (hostname) {
 }
 
 function buildUploadBody (account, skey, pskey, gtk, base64) {
-  const backUrls = 'http://upbak.photo.qzone.qq.com/cgi-bin/upload/cgi_upload_image,http://119.147.64.75/cgi-bin/upload/cgi_upload_image'
-    + '&url=https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=' + gtk;
+  const backUrls = 'http://upbak.photo.qzone.qq.com/cgi-bin/upload/cgi_upload_image,http://119.147.64.75/cgi-bin/upload/cgi_upload_image' +
+    '&url=https://up.qzone.qq.com/cgi-bin/upload/cgi_upload_image?g_tk=' + gtk;
   return {
     filename: 'filename',
     uin: account,
@@ -587,7 +587,7 @@ function buildUploadBody (account, skey, pskey, gtk, base64) {
     base64: '1',
     jsonhtml_callback: 'callback',
     picfile: base64,
-    qzreferrer: 'https://user.qzone.qq.com/' + account + '/main'
+    qzreferrer: 'https://user.qzone.qq.com/' + account + '/main',
   };
 }
 
@@ -600,8 +600,8 @@ async function fetchImageAsBase64 (raw) {
   const resp = await fetch(u.href, { signal: AbortSignal.timeout(20000) });
   // 跟随重定向后最终地址也可能指向内网，再校验一次
   if (resp.url) {
-    let finalHost = null;
-    try { finalHost = new URL(resp.url).hostname; } catch (e) {}
+    let finalHost: any = null;
+    try { finalHost = new URL(resp.url).hostname; } catch (_e: any) {}
     if (finalHost) await assertPublicHost(finalHost);
   }
   if (!resp.ok) throw new Error('图片下载失败 HTTP ' + resp.status);
@@ -616,7 +616,7 @@ async function fetchImageAsBase64 (raw) {
 async function uploadQzoneImage (ctx, source) {
   const auth = await qzoneAuth(ctx);
   let local;
-  let temporary = false;
+  const temporary = false;
   if (source.startsWith('base64://')) {
     const data = source.slice('base64://'.length);
     const dir = path.join(os.tmpdir(), 'hulibot-qzone');
@@ -639,7 +639,7 @@ async function uploadQzoneImage (ctx, source) {
       method: 'POST',
       headers: { Cookie: auth.cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
-      signal: AbortSignal.timeout(30000)
+      signal: AbortSignal.timeout(30000),
     }).then((r) => r.text());
     // 返回可能是 jsonp 包裹，提取 JSON
     const start = text.indexOf('{');
@@ -661,7 +661,7 @@ async function uploadQzoneImage (ctx, source) {
 }
 
 /** 空间评论（H5 接口，支持带图） */
-async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
+async function qzoneCommentH5 (_ctx, auth, targetUin, tid, content, richval) {
   const body = {
     uin: auth.uin,
     hostUin: targetUin,
@@ -679,7 +679,7 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
     plat: 'qzone',
     source: 'ic',
     platformid: '52',
-    qzreferrer: 'https://user.qzone.qq.com/' + auth.uin
+    qzreferrer: 'https://user.qzone.qq.com/' + auth.uin,
   };
   const url = 'https://taotao.qzone.qq.com/cgi-bin/emotion_cgi_re_feeds?g_tk=' + encodeURIComponent(String(auth.gtk || ''));
   const text = await fetch(url, {
@@ -688,12 +688,12 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
       Cookie: auth.cookie,
       'Content-Type': 'application/x-www-form-urlencoded',
       Origin: 'https://user.qzone.qq.com',
-      Referer: 'https://user.qzone.qq.com/' + targetUin
+      Referer: 'https://user.qzone.qq.com/' + targetUin,
     },
     body: new URLSearchParams(body).toString(),
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   }).then((r) => r.text());
-  let parsed = null;
+  let parsed: any = null;
   try {
     parsed = JSON.parse(text);
   } catch {
@@ -717,7 +717,7 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
       host_uin: String(targetUin),
       tid: String(tid),
       page_start: 0,
-      req_num: 20
+      req_num: 20,
     });
     const comments = detail.comment_list || detail.comments || [];
     const mine = comments.filter((x) => String((x.user || {}).uin || x.uin || '') === auth.uin);
@@ -730,7 +730,7 @@ async function qzoneCommentH5 (ctx, auth, targetUin, tid, content, richval) {
 }
 
 /** 执行一轮：拉好友动态 → 过滤新帖 → 点赞 */
-async function qzoneLikeTick (ctx, options = {}) {
+async function qzoneLikeTick (ctx, options: any = {}) {
   // 进程内互斥：自动循环、手动触发、以及重载前未跑完的旧一轮，都可能同时进来，
   // 若并发处理同一批动态就会对同一条说说重复点赞/评论。
   const lock = globalThis[QZONE_TICK_LOCK_KEY] || (globalThis[QZONE_TICK_LOCK_KEY] = { busy: false });
@@ -745,7 +745,7 @@ async function qzoneLikeTick (ctx, options = {}) {
   }
 }
 
-async function qzoneLikeTickInner (ctx, options = {}) {
+async function qzoneLikeTickInner (ctx, options: any = {}) {
   const auth = await qzoneAuth(ctx);
   const data = await qzoneRpc(
     auth,
@@ -760,7 +760,6 @@ async function qzoneLikeTickInner (ctx, options = {}) {
   const commented = loadQzoneCommented(ctx);
   const likeEnabled = currentConfig.qzoneLikeEnabled === true;
   const commentEnabled = currentConfig.qzoneCommentEnabled === true;
-  const commentText = String(currentConfig.qzoneCommentText || '').trim();
   const self = ctx.core.selfInfo || {};
   const intervalMin = Math.max(1, Number(currentConfig.qzoneLikeIntervalMin) || 10);
   // 只处理最近几个周期内发出的说说，避免刚开启时把历史动态全翻出来
@@ -796,13 +795,13 @@ async function qzoneLikeTickInner (ctx, options = {}) {
 
     if (needLike) {
       try {
-        const body = { like_key: likeKey, union_id: unionId, like_type: 1 };
+        const body: any = { like_key: likeKey, union_id: unionId, like_type: 1 };
         if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
         await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'DoLike', '0x9699', '1', body);
         liked[likeKey] = now;
         result.liked++;
         ctx.logger.info('[空间] 已点赞 作者=' + (authorUin || '?') + ' 时间=' + timeSec);
-      } catch (e) {
+      } catch (e: any) {
         result.failed++;
         ctx.logger.warn('[空间] 点赞失败: ' + ((e && e.message) || e));
       }
@@ -823,10 +822,10 @@ async function qzoneLikeTickInner (ctx, options = {}) {
           .filter(Boolean);
         const pool = [
           ...fileImages.map((name) => ({ kind: 'file', value: name })),
-          ...urlImages.map((u) => ({ kind: 'url', value: u }))
+          ...urlImages.map((u) => ({ kind: 'url', value: u })),
         ];
         if (pool.length) {
-          const pick = pool[Math.floor(Math.random() * pool.length)];
+          const pick = pool[Math.floor(Math.random() * pool.length)]!;
           richval = pick.kind === 'file'
             ? await uploadQzoneImage(ctx, path.join(qzoneImageDir(ctx), pick.value))
             : await uploadQzoneImage(ctx, await fetchImageAsBase64(pick.value));
@@ -845,7 +844,7 @@ async function qzoneLikeTickInner (ctx, options = {}) {
           }
         }
         if (via === 'rpc') {
-          const body = {
+          const body: any = {
             union_id: unionId,
             comment: {
               user: { uin: auth.uin, uid: String(self.uid || ''), nick: String(self.nick || '') },
@@ -857,9 +856,9 @@ async function qzoneLikeTickInner (ctx, options = {}) {
                 uid: '',
                 uin: '',
                 url: '',
-                who: 0
-              }]
-            }
+                who: 0,
+              }],
+            },
           };
           if (common.cell_feed_transfer !== undefined) body.cell_feed_transfer = common.cell_feed_transfer;
           await qzoneRpc(auth, 'trpc.qzone.interaction_writer.InteractionWriter', 'AddComment', '0x9676', '1', body);
@@ -867,7 +866,7 @@ async function qzoneLikeTickInner (ctx, options = {}) {
         commented[likeKey] = now;
         result.commented++;
         ctx.logger.info('[空间] 已评论 作者=' + (authorUin || '?') + ' 方式=' + via + ' 内容=' + (text || '（图片）'));
-      } catch (e) {
+      } catch (e: any) {
         result.failed++;
         ctx.logger.warn('[空间] 评论失败: ' + ((e && e.message) || e));
       }
@@ -924,15 +923,15 @@ async function qqSignPost (s, action, body) {
       'Content-Type': 'application/json',
       Referer: 'https://ti.qq.com/signin/public/index.html?_wv=1090528161&_wwv=13',
       Origin: 'https://ti.qq.com',
-      Cookie: s.cookie
+      Cookie: s.cookie,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
   const text = await res.text();
   try {
     return JSON.parse(text);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error('打卡响应非 JSON: ' + text.slice(0, 120));
   }
 }
@@ -944,7 +943,7 @@ function qqSignCards (page) {
     type: Number(c.type) || 0,
     subType: Number(c.subType) || 0,
     done: Number(c.signInResult) === 1,
-    title: String((c.signInCover && c.signInCover.title) || c.title || ('类型' + (c.type || '?')))
+    title: String((c.signInCover && c.signInCover.title) || c.title || ('类型' + (c.type || '?'))),
   }));
 }
 
@@ -961,13 +960,13 @@ function qqSignFindInt (node, key) {
   return NaN;
 }
 
-async function qqSignTick (ctx, options = {}) {
+async function qqSignTick (ctx, options: any = {}) {
   if (currentConfig.qqSignAutoEnabled !== true && !options.force) return null;
   const s = await qqSignSession(ctx);
   const page = await qqSignPost(s, 'SignInMainPage', { uin: s.uin });
   const cards = qqSignCards(page);
   if (!cards.length) throw new Error('未解析到打卡卡片: ' + JSON.stringify(page).slice(0, 160));
-  const out = { uin: s.uin, total: cards.length, signed: [], already: [], pending: [], failed: [] };
+  const out: any = { uin: s.uin, total: cards.length, signed: [], already: [], pending: [], failed: [] };
   for (const c of cards) {
     if (c.done) { out.already.push(c.title); continue; }
     try {
@@ -976,11 +975,8 @@ async function qqSignTick (ctx, options = {}) {
       if (!Number.isFinite(code)) {
         out.failed.push(c.title + ':无retCode');
         ctx.logger.warn('[打卡] ' + c.title + ' 响应异常: ' + JSON.stringify(r).slice(0, 200));
-      } else if (code === 0) { out.signed.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 完成'); }
-      else if (code === 1) { out.already.push(c.title); }
-      else if (code === 2) { out.pending.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 还没到打卡时间'); }
-      else { out.failed.push(c.title + ':' + code); ctx.logger.warn('[打卡] ' + c.title + ' retCode=' + code); }
-    } catch (e) {
+      } else if (code === 0) { out.signed.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 完成'); } else if (code === 1) { out.already.push(c.title); } else if (code === 2) { out.pending.push(c.title); ctx.logger.info('[打卡] ' + c.title + ' 还没到打卡时间'); } else { out.failed.push(c.title + ':' + code); ctx.logger.warn('[打卡] ' + c.title + ' retCode=' + code); }
+    } catch (e: any) {
       out.failed.push(c.title + ':异常');
       ctx.logger.warn('[打卡] ' + c.title + ' 失败: ' + ((e && e.message) || e));
     }
@@ -1013,7 +1009,7 @@ function readRunMark (ctx, name) {
   try {
     const d = JSON.parse(fs.readFileSync(path.join(ctx.dataPath, name), 'utf-8'));
     return d && typeof d === 'object' ? d : {};
-  } catch (e) {
+  } catch (_e: any) {
     return {};
   }
 }
@@ -1021,7 +1017,7 @@ function readRunMark (ctx, name) {
 function writeRunMark (ctx, name, mark) {
   try {
     fs.writeFileSync(path.join(ctx.dataPath, name), JSON.stringify(mark));
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 function levelDoneFile (ctx) {
@@ -1036,7 +1032,7 @@ function readLevelDone (ctx) {
   try {
     const d = JSON.parse(fs.readFileSync(p, 'utf-8'));
     return d && typeof d === 'object' ? d : {};
-  } catch (e) {
+  } catch (_e: any) {
     return {};
   }
 }
@@ -1046,21 +1042,21 @@ function writeLevelDone (ctx, map) {
   if (!p) return;
   try {
     fs.writeFileSync(p, JSON.stringify(map));
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 // 浏览好友说说：分页拉取动态流，逐个访问说说页，凑满 10 条（等级任务「浏览十条」）
 async function browseFriendFeeds (ctx, limit = 10) {
   const auth = await qzoneAuth(ctx);
   const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
-  const visited = [];
+  const visited: any[] = [];
   const seen = new Set();
-  const candidates = [];
+  const candidates: any[] = [];
   let attachInfo = '';
   let feedPages = 0;
   // 首页只有部分好友动态，其余是自己或非说说类型，需要翻页凑够 10 条好友动态
   for (let p = 1; p <= 8 && candidates.length < limit; p++) {
-    const body = { refresh_id: auth.uin + '_' + Date.now() };
+    const body: any = { refresh_id: auth.uin + '_' + Date.now() };
     if (attachInfo) body.attach_info = attachInfo;
     let data;
     try {
@@ -1072,7 +1068,7 @@ async function browseFriendFeeds (ctx, limit = 10) {
         '0',
         body
       );
-    } catch (e) {
+    } catch (e: any) {
       if (!candidates.length) throw e;
       break;
     }
@@ -1100,10 +1096,10 @@ async function browseFriendFeeds (ctx, limit = 10) {
     try {
       await fetch('https://user.qzone.qq.com/' + c.authorUin + '/mood/' + c.tid, {
         headers: { Cookie: auth.cookie, 'User-Agent': ua, Referer: 'https://user.qzone.qq.com/' + auth.uin },
-        signal: AbortSignal.timeout(12000)
+        signal: AbortSignal.timeout(12000),
       });
       visited.push(c);
-    } catch (e) {}
+    } catch (_e: any) {}
     await humanPause(1800, 5200);
   }
   ctx.logger.info('[等级] 已浏览 ' + visited.length + ' 条好友说说，动态流 ' + feedPages + ' 页');
@@ -1111,10 +1107,10 @@ async function browseFriendFeeds (ctx, limit = 10) {
 }
 
 // 领取已完成待领取的等级任务（接口来自抓包）
-async function claimLevelRewards (ctx, options = {}) {
+async function claimLevelRewards (ctx, options: any = {}) {
   const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
-  let ti = {};
-  try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+  let ti: any = {};
+  try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (_e: any) {}
   const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
   const uin = String(zone.uin || (ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
   const pskey = String(zone.p_skey || ti.p_skey || '');
@@ -1122,14 +1118,14 @@ async function claimLevelRewards (ctx, options = {}) {
   const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
   const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
     headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   }).then((r) => r.text());
   const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
   if (!m) throw new Error('未解析到等级数据');
-  const d = JSON.parse(m[1]);
+  const d = JSON.parse(m[1]!);
   const pending = (d.taskList || []).filter((x) => x.awardRuleId && (Number(x.status) === 2 || (options.force && Number(x.status) === 3)));
-  const claimed = [];
-  const failed = [];
+  const claimed: any[] = [];
+  const failed: any[] = [];
   for (const t of pending) {
     const subActId = String(t.awardRuleId);
     const taskId = Number(t.businessTaskId || t.uniqueTaskId || 0);
@@ -1141,7 +1137,7 @@ async function claimLevelRewards (ctx, options = {}) {
           'Content-Type': 'application/json',
           Referer: 'https://ti.qq.com/qqlevel/index',
           Origin: 'https://ti.qq.com',
-          'User-Agent': ua
+          'User-Agent': ua,
         },
         body: JSON.stringify({
           ActReqData: JSON.stringify({
@@ -1149,24 +1145,24 @@ async function claimLevelRewards (ctx, options = {}) {
             task_id: taskId,
             uid: uin,
             unique_task_id: Number(t.uniqueTaskId || taskId),
-            business_task_id: Number(t.businessTaskId || taskId)
+            business_task_id: Number(t.businessTaskId || taskId),
           }),
           SubActId: subActId,
-          ReportInfo: JSON.stringify({ enteranceId: 'cty' })
+          ReportInfo: JSON.stringify({ enteranceId: 'cty' }),
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(15000),
       });
       const text = await res.text();
-      let json = null;
+      let json: any = null;
       try {
         json = JSON.parse(text);
-      } catch (e) {
+      } catch (_e: any) {
         throw new Error('响应非 JSON: ' + text.slice(0, 120));
       }
       if (Number(json.Code) !== 0) throw new Error('Code=' + json.Code + ' ' + (json.Msg || '') + ' ' + text.slice(0, 100));
       claimed.push(String(t.title || ''));
       ctx.logger.info('[等级] 已领取 ' + t.title);
-    } catch (e) {
+    } catch (e: any) {
       failed.push(String(t.title || '') + ':' + ((e && e.message) || e));
       ctx.logger.warn('[等级] 领取失败 ' + t.title + '：' + ((e && e.message) || e));
     }
@@ -1186,23 +1182,23 @@ async function actAuth (ctx) {
 
 async function vipAuth (ctx) {
   const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
-  let cookies = {};
+  let cookies: any = {};
   for (const domain of ['vip.qq.com', 'club.vip.qq.com']) {
     try {
       const c = await ctx.core.apis.UserApi.getCookies(domain);
       if (c && c.p_skey) { cookies = c; break; }
-    } catch (e) {}
+    } catch (_e: any) {}
   }
   const pskey = String(cookies['p_skey'] || '');
   if (!pskey) throw new Error('会员域取票失败');
   return {
     uin,
     gtk: bknHash(pskey),
-    cookie: 'uin=' + uin + '; p_uin=' + uin + '; p_skey=' + pskey
+    cookie: 'uin=' + uin + '; p_uin=' + uin + '; p_skey=' + pskey,
   };
 }
 
-async function claimBenefitCoupon (ctx, options = {}) {
+async function claimBenefitCoupon (ctx, options: any = {}) {
   const vip = await vipAuth(ctx);
   const ua = 'Dalvik/2.1.0 (Linux; U; Android 16; PJV110 Build/BP2A.250605.015) V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI';
   const referer = 'https://club.vip.qq.com/kuikly/vas_qqvip_benefit/2130';
@@ -1213,17 +1209,17 @@ async function claimBenefitCoupon (ctx, options = {}) {
     headers: { Cookie: vip.cookie, 'Content-Type': 'application/json', Referer: referer, 'User-Agent': ua },
     body: JSON.stringify({
       data: { source: 1, count },
-      opt: { extendContext: { 'vipopen-env': 'debug', fromsrc: 'benefits_center_page', 'vipopen-version': '1' } }
+      opt: { extendContext: { 'vipopen-env': 'debug', fromsrc: 'benefits_center_page', 'vipopen-version': '1' } },
     }),
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
-  const list = await listRes.json();
+  const list: any = await listRes.json();
   const items = Array.isArray(list && list.benefits) ? list.benefits : [];
   const candidates = items.filter((b) => b && b.base && b.base.tianxuanAct && b.base.tianxuanAct.getSubactId && b.hasGet !== true);
   if (!candidates.length) return { tried: 0, claimed: null, failed: [], total: items.length };
 
   const act = await actAuth(ctx);
-  const failed = [];
+  const failed: any[] = [];
   for (const b of candidates.slice(0, 3)) {
     const name = String((b.base.displayInfo || {}).name || b.base.benefitsId || '');
     const subActId = String(b.base.tianxuanAct.getSubactId);
@@ -1234,7 +1230,7 @@ async function claimBenefitCoupon (ctx, options = {}) {
           Cookie: 'uin=' + act.uin + '; p_uin=' + act.uin + '; p_skey=' + act.pskey,
           'Content-Type': 'application/json',
           Referer: referer,
-          'User-Agent': ua
+          'User-Agent': ua,
         },
         body: JSON.stringify({
           ActReqData: JSON.stringify({
@@ -1243,24 +1239,24 @@ async function claimBenefitCoupon (ctx, options = {}) {
             appid: 'pg_qqvip_benefit',
             page_id: 'pg_new_benefit_homepage',
             date: '0',
-            sub_id: ''
+            sub_id: '',
           }),
           SubActId: subActId,
-          ReportInfo: JSON.stringify({ enteranceId: 'level' })
+          ReportInfo: JSON.stringify({ enteranceId: 'level' }),
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(15000),
       });
       const text = await res.text();
-      let json = null;
+      let json: any = null;
       try {
         json = JSON.parse(text);
-      } catch (e) {
+      } catch (_e: any) {
         throw new Error('响应非 JSON: ' + text.slice(0, 100));
       }
       if (Number(json.Code) !== 0) throw new Error('Code=' + json.Code + ' ' + (json.Msg || ''));
       ctx.logger.info('[福利社] 已领 ' + name);
       return { tried: 1, claimed: { name, subActId }, failed, total: items.length };
-    } catch (e) {
+    } catch (e: any) {
       failed.push(name + ':' + ((e && e.message) || e));
       ctx.logger.warn('[福利社] 领取失败 ' + name + '：' + ((e && e.message) || e));
     }
@@ -1280,7 +1276,7 @@ const VIP_SCORE_SIGN_RULE = '63460_0ef7a815';
 async function vipScoreAuth (ctx) {
   const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
   if (!uin) throw new Error('未登录');
-  let cookies = {};
+  let cookies: any = {};
   for (const domain of ['club.vip.qq.com', 'vip.qq.com', 'qzone.qq.com']) {
     try {
       const c = await ctx.core.apis.UserApi.getCookies(domain);
@@ -1307,9 +1303,9 @@ async function vipScoreGet (auth, name, extra) {
       Accept: 'application/json, text/plain, */*',
       'Accept-Language': 'zh-CN,zh;q=0.9',
       'X-Requested-With': 'com.tencent.mobileqq',
-      Referer: VIP_SCORE_REFERER
+      Referer: VIP_SCORE_REFERER,
     },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
   const text = await resp.text();
   try {
@@ -1363,23 +1359,23 @@ const BIG_VIP_BASE = 'https://h5.qzone.qq.com';
 const BIG_VIP_UA = 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36 V1_AND_SQ_9.3.85_16920_YYB_D QQ/9.3.85.43200 NetType/WIFI';
 const BIG_VIP_RULES = {
   website: { subActId: '102920_9822d87a', taskId: 'task_login_in_qq_big_vip_website', name: '大会员官网签到' },
-  mentor: { subActId: '102921_9d92dbdd', taskId: 'task_qq_big_vip_relationship_sign_in', name: '师徒打卡' }
+  mentor: { subActId: '102921_9d92dbdd', taskId: 'task_qq_big_vip_relationship_sign_in', name: '师徒打卡' },
 };
 
 async function bigVipAuth (ctx) {
   const uin = String((ctx.core.selfInfo || {}).uin || '').replace(/\D/g, '');
   if (!uin) throw new Error('未登录');
-  let cookies = null;
+  let cookies: any = null;
   let cookieDomain = '';
   for (const domain of ['h5.qzone.qq.com', 'qzone.qq.com']) {
     try {
       const c = await ctx.core.apis.UserApi.getCookies(domain);
       if (c && (c.p_skey || c.skey)) { cookies = c; cookieDomain = domain; break; }
-    } catch (e) {}
+    } catch (_e: any) {}
   }
   if (!cookies) throw new Error('未取到大会员票据（p_skey/skey）');
   const pskey = String(cookies.p_skey || cookies.skey || '');
-  const parts = [];
+  const parts: any[] = [];
   for (const [k, v] of Object.entries(cookies)) {
     if (v === undefined || v === null || v === '') continue;
     parts.push(k + '=' + String(v));
@@ -1391,29 +1387,29 @@ async function bigVipAuth (ctx) {
 function bigVipParseJson (text, label) {
   try {
     return JSON.parse(text);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error(label + ' 响应非 JSON: ' + String(text || '').slice(0, 120));
   }
 }
 
 async function bigVipGetTasks (ctx, scene = 'scene_1') {
   const a = await bigVipAuth(ctx);
-  const url = BIG_VIP_BASE + '/v2/vip/dhy/trpc/taskcenter/GetTaskInfos/TaskCenter'
-    + '?appID=qq_big_vip&sceneID=' + encodeURIComponent(scene) + '&clientPlat=1&g_tk=' + a.gtk;
+  const url = BIG_VIP_BASE + '/v2/vip/dhy/trpc/taskcenter/GetTaskInfos/TaskCenter' +
+    '?appID=qq_big_vip&sceneID=' + encodeURIComponent(scene) + '&clientPlat=1&g_tk=' + a.gtk;
   const res = await fetch(url, {
     headers: {
       Cookie: a.cookie,
       Referer: 'https://h5.qzone.qq.com/bigVip/home?_wv=16778243&_wwv=1',
       'User-Agent': BIG_VIP_UA,
-      Accept: 'application/json, text/plain, */*'
+      Accept: 'application/json, text/plain, */*',
     },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
   const text = await res.text();
-  let json = null;
+  let json: any = null;
   try {
     json = JSON.parse(text);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error('GetTaskInfos 响应非 JSON(HTTP ' + res.status + ', ' + a.domain + '): ' + text.slice(0, 180));
   }
   const code = Number(json.code ?? json.Code);
@@ -1433,15 +1429,15 @@ async function bigVipExec (ctx, subActId, actReqData = {}) {
       Referer: 'https://h5.qzone.qq.com/bigVip/home?_wv=16778243&_wwv=1',
       Origin: 'https://h5.qzone.qq.com',
       'User-Agent': BIG_VIP_UA,
-      Accept: 'application/json, text/plain, */*'
+      Accept: 'application/json, text/plain, */*',
     },
     body: JSON.stringify({
       g_tk: a.gtk,
       SubActId: subActId,
       ActReqData: typeof actReqData === 'string' ? actReqData : JSON.stringify(actReqData || {}),
-      ExecInfo: {}
+      ExecInfo: {},
     }),
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(15000),
   });
   const json = bigVipParseJson(await res.text(), 'ExecAct');
   const code = Number(json.Code ?? json.code);
@@ -1450,23 +1446,23 @@ async function bigVipExec (ctx, subActId, actReqData = {}) {
     code: Number.isFinite(code) ? code : -1,
     message: String(json.Msg || json.message || ''),
     billNo: String(data.bill_no || (data.data && data.data.bill_no) || ''),
-    raw: json
+    raw: json,
   };
 }
 
 function bigVipTaskList (json) {
   const infos = (json && json.data && json.data.infos) || (json && json.Data && json.Data.infos) || [];
   return infos.map((info, i) => {
-    let extra = {};
+    let extra: any = {};
     try {
       extra = typeof info.data === 'string' ? JSON.parse(info.data || '{}') : (info.data || {});
-    } catch (e) {}
+    } catch (_e: any) {}
     return {
       taskId: String(info.taskID || info.taskId || extra.task_id || ('task_' + i)),
       state: Number(info.state) || 0,
       budget: extra.user_daily_budget || '',
       title: String(info.taskName || info.title || extra.task_name || ''),
-      raw: info
+      raw: info,
     };
   });
 }
@@ -1474,7 +1470,7 @@ function bigVipTaskList (json) {
 async function bigVipRun (ctx) {
   const before = await bigVipGetTasks(ctx, 'scene_1');
   const tasks = bigVipTaskList(before);
-  const results = [];
+  const results: any[] = [];
   for (const key of Object.keys(BIG_VIP_RULES)) {
     const rule = BIG_VIP_RULES[key];
     const task = tasks.find((t) => t.taskId === rule.taskId);
@@ -1495,13 +1491,13 @@ async function bigVipRun (ctx) {
       } else {
         results.push({ key, name: rule.name, status: 'failed', code: r.code, message: r.message || ('Code=' + r.code) });
       }
-    } catch (e) {
+    } catch (e: any) {
       results.push({ key, name: rule.name, status: 'failed', message: String((e && e.message) || e) });
     }
     await humanPause(1200, 2800);
   }
-  let after = null;
-  try { after = bigVipTaskList(await bigVipGetTasks(ctx, 'scene_1')); } catch (e) {}
+  let after: any = null;
+  try { after = bigVipTaskList(await bigVipGetTasks(ctx, 'scene_1')); } catch (_e: any) {}
   return { results, tasks: after || tasks };
 }
 
@@ -1517,7 +1513,7 @@ async function blindBoxAuth (ctx) {
     try {
       const c = await ctx.core.apis.UserApi.getCookies(domain);
       if (c && (c.p_skey || c.skey)) { cookies = c; cookieDomain = domain; break; }
-    } catch (e) {}
+    } catch (_e: any) {}
   }
   if (!cookies) throw new Error('未取到盲盒签票据（p_skey/skey）');
   const pskey = String(cookies.p_skey || '');
@@ -1548,12 +1544,12 @@ async function blindBoxDraw (ctx) {
     nickname,
     theme,
     platform: 'web',
-    data_report: { parent_trace_id: traceId, root_channel: channel, level: 0 }
+    data_report: { parent_trace_id: traceId, root_channel: channel, level: 0 },
   };
   const body = {
     busiId: 'ai_painting_word_daily_check_entry',
     images: [],
-    extra: JSON.stringify(extra)
+    extra: JSON.stringify(extra),
   };
   const res = await fetch(BLIND_BOX_API, {
     method: 'POST',
@@ -1569,23 +1565,23 @@ async function blindBoxDraw (ctx) {
       'x-qzone-ptlogin-domain-id': '689',
       'x-uin': a.uin,
       'x-platform': 'qq',
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36'
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 11; 21051182C) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36',
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000)
+    signal: AbortSignal.timeout(30000),
   });
   const text = await res.text();
   let json: any = null;
   try {
     json = JSON.parse(text);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error('盲盒签响应非 JSON(HTTP ' + res.status + ', ' + a.domain + '): ' + text.slice(0, 180));
   }
   const code = Number(json.code ?? json.Code);
   if (code !== 0) throw new Error('盲盒签失败 Code=' + code + ' ' + (json.msg || json.message || ''));
   let extraOut = json.extra;
   if (typeof extraOut === 'string') {
-    try { extraOut = JSON.parse(extraOut); } catch (e) {}
+    try { extraOut = JSON.parse(extraOut); } catch (_e: any) {}
   }
   return {
     images: (extraOut && extraOut.img_urls) || json.images || [],
@@ -1594,7 +1590,7 @@ async function blindBoxDraw (ctx) {
     traceId,
     domain: a.domain,
     authType: a.authType,
-    raw: json
+    raw: json,
   };
 }
 
@@ -1609,47 +1605,47 @@ async function blindBoxPublish (ctx) {
 }
 
 async function runLevelAcceleration (ctx) {
-  const out = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null, vipScore: null };
+  const out: any = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null, vipScore: null };
   try {
     out.sign = await qqSignTick(ctx, { force: true });
-  } catch (e) {
+  } catch (e: any) {
     out.signError = String((e && e.message) || e);
   }
   await humanPause(2000, 6000);
   try {
     out.browse = await browseFriendFeeds(ctx, 10);
-  } catch (e) {
+  } catch (e: any) {
     out.browseError = String((e && e.message) || e);
   }
   await humanPause(2500, 7000);
   try {
     out.claim = await claimLevelRewards(ctx);
-  } catch (e) {
+  } catch (e: any) {
     out.claimError = String((e && e.message) || e);
   }
   await humanPause(2500, 7000);
   try {
     out.benefit = await claimBenefitCoupon(ctx);
-  } catch (e) {
+  } catch (e: any) {
     out.benefitError = String((e && e.message) || e);
   }
   await humanPause(2500, 7000);
   try {
     out.bigVip = await bigVipRun(ctx);
-  } catch (e) {
+  } catch (e: any) {
     out.bigVipError = String((e && e.message) || e);
   }
   await humanPause(2500, 7000);
   try {
     // 等级任务要求「参与盲盒签并成功发布至空间」，只抽不发不算完成
     out.blindBox = await blindBoxPublish(ctx);
-  } catch (e) {
+  } catch (e: any) {
     out.blindBoxError = String((e && e.message) || e);
   }
   await humanPause(2000, 5000);
   try {
     out.vipScore = await vipScoreSign(ctx);
-  } catch (e) {
+  } catch (e: any) {
     out.vipScoreError = String((e && e.message) || e);
   }
   writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
@@ -1659,7 +1655,7 @@ async function runLevelAcceleration (ctx) {
 function formatLevelReport (out) {
   const lines = ['#等级加速 执行完成'];
   if (out.sign) {
-    const parts = [];
+    const parts: any[] = [];
     if (out.sign.signed && out.sign.signed.length) parts.push('成功 ' + out.sign.signed.join('、'));
     if (out.sign.already && out.sign.already.length) parts.push('已打过 ' + out.sign.already.join('、'));
     if (out.sign.pending && out.sign.pending.length) parts.push('未到时间 ' + out.sign.pending.join('、'));
@@ -1676,7 +1672,7 @@ function formatLevelReport (out) {
   }
 
   if (out.claim) {
-    const parts = [];
+    const parts: any[] = [];
     if (out.claim.claimed && out.claim.claimed.length) parts.push('成功 ' + out.claim.claimed.join('、'));
     if (out.claim.failed && out.claim.failed.length) parts.push('失败 ' + out.claim.failed.join('、'));
     if (!parts.length && out.claim.pending) parts.push('有 ' + out.claim.pending + ' 个任务待领取');
@@ -1686,7 +1682,7 @@ function formatLevelReport (out) {
   }
 
   if (out.benefit) {
-    const parts = [];
+    const parts: any[] = [];
     if (out.benefit.claimed && out.benefit.claimed.name) parts.push('成功 ' + out.benefit.claimed.name);
     if (out.benefit.failed && out.benefit.failed.length) parts.push('失败 ' + out.benefit.failed.join('、'));
     if (!parts.length) parts.push('无');
@@ -1713,7 +1709,7 @@ function formatLevelReport (out) {
 
   if (out.vipScore) {
     const v = out.vipScore;
-    const parts = [];
+    const parts: any[] = [];
     if (v.already) parts.push('今日已签');
     else if (v.success) parts.push('签到成功' + (v.packetName ? '（' + v.packetName + '）' : ''));
     if (v.scoreAfter !== null && v.scoreAfter !== undefined) {
@@ -1791,7 +1787,7 @@ function releaseGroupSign (flags) {
   flags.groupSignAt = 0;
 }
 
-async function groupSignOnce (ctx) {
+async function groupSignOnce (ctx): Promise<any> {
   const groupApi = ctx.core?.apis?.GroupApi;
   if (!groupApi || typeof groupApi.getGroups !== 'function') {
     return { error: '缺少 GroupApi' };
@@ -1799,13 +1795,13 @@ async function groupSignOnce (ctx) {
   let groups;
   try {
     groups = await groupApi.getGroups(true);
-  } catch (e) {
+  } catch (e: any) {
     return { error: 'getGroups failed: ' + ((e && e.message) || e) };
   }
   if (!Array.isArray(groups)) return { error: '群列表格式异常' };
 
   const allow = groupSignSelector();
-  const out = { total: 0, signed: [], skipped: 0, failed: [] };
+  const out: any = { total: 0, signed: [], skipped: 0, failed: [] };
   for (const g of groups) {
     const code = String(g.groupCode || g.groupCodeStr || '').replace(/\D/g, '');
     if (!code) continue;
@@ -1820,7 +1816,7 @@ async function groupSignOnce (ctx) {
       );
       out.signed.push(code);
       ctx.logger.info('[群打卡] 已打卡 ' + code + (g.groupName ? '（' + g.groupName + '）' : ''));
-    } catch (e) {
+    } catch (e: any) {
       const reason = (e && e.message) || String(e);
       out.failed.push(code + ':' + reason);
       ctx.logger.warn('[群打卡] 打卡失败 ' + code + ': ' + reason);
@@ -1834,7 +1830,7 @@ function formatGroupSignReport (out) {
   if (!out || out.error) return '群打卡失败：' + ((out && out.error) || '未知错误');
   const lines = [
     '群打卡完成：成功 ' + out.signed.length + ' / 共 ' + out.total + ' 个群' +
-      (out.skipped ? '，跳过 ' + out.skipped + ' 个' : '')
+      (out.skipped ? '，跳过 ' + out.skipped + ' 个' : ''),
   ];
   if (out.failed.length) lines.push('失败：' + out.failed.join('；'));
   return lines.join('\n');
@@ -1882,7 +1878,7 @@ function notifyGroupSignResult (ctx, out) {
           ctx.adapterName,
           ctx.pluginManager.config
         );
-      } catch (e) {
+      } catch (e: any) {
         ctx.logger.warn('[群打卡] 通知 ' + uin + ' 失败: ' + ((e && e.message) || e));
       }
       await sleep(600);
@@ -1906,7 +1902,7 @@ function loadPostPending (ctx) {
   try {
     const a = JSON.parse(fs.readFileSync(p, 'utf-8'));
     return Array.isArray(a) ? a : [];
-  } catch (e) {
+  } catch (_e: any) {
     return [];
   }
 }
@@ -1916,7 +1912,7 @@ function savePostPending (ctx, list) {
   if (!p) return;
   try {
     fs.writeFileSync(p, JSON.stringify(list));
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 function queuePostDelete (ctx, tid, delayMs = 24 * 60 * 60 * 1000) {
@@ -1936,7 +1932,7 @@ async function qzoneDeleteMood (ctx, tid) {
     Cookie: auth.cookie,
     'Content-Type': 'application/x-www-form-urlencoded',
     Referer: referer,
-    Origin: 'https://user.qzone.qq.com'
+    Origin: 'https://user.qzone.qq.com',
   };
   const candidates = [
     {
@@ -1947,8 +1943,8 @@ async function qzoneDeleteMood (ctx, tid) {
         res_id: tid,
         real_del: '0',
         res_uin: String(auth.uin),
-        format: 'json'
-      }).toString()
+        format: 'json',
+      }).toString(),
     },
     {
       url: 'https://user.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
@@ -1958,8 +1954,8 @@ async function qzoneDeleteMood (ctx, tid) {
         tid,
         t1: tid,
         format: 'json',
-        qzreferrer: referer
-      }).toString()
+        qzreferrer: referer,
+      }).toString(),
     },
     {
       url: 'https://h5.qzone.qq.com/proxy/domain/taotao.qzone.qq.com/cgi-bin/emotion_cgi_delete_v6?g_tk=' + auth.gtk + '&uin=' + auth.uin,
@@ -1968,18 +1964,18 @@ async function qzoneDeleteMood (ctx, tid) {
         hostuin: String(auth.uin),
         tid,
         format: 'json',
-        qzreferrer: referer
-      }).toString()
-    }
+        qzreferrer: referer,
+      }).toString(),
+    },
   ];
-  let lastErr = null;
+  let lastErr: any = null;
   for (const item of candidates) {
     try {
       const text = await fetch(item.url, {
         method: 'POST',
         headers: commonHeaders,
         body: item.body,
-        signal: AbortSignal.timeout(20000)
+        signal: AbortSignal.timeout(20000),
       }).then((r) => r.text());
       const json = JSON.parse(text);
       const code = Number(json && json.code);
@@ -1988,7 +1984,7 @@ async function qzoneDeleteMood (ctx, tid) {
         return json;
       }
       lastErr = new Error('code=' + code + ' ' + (json && (json.message || json.msg)) || '');
-    } catch (e) {
+    } catch (e: any) {
       lastErr = e;
     }
   }
@@ -2002,18 +1998,18 @@ async function qzonePublishContent (ctx, text, imageUrls) {
   // 图片先上传到 Qzone 换 richval，多张用 \t 分隔
   let richval = '';
   if (imageUrls.length) {
-    const parts = [];
+    const parts: any[] = [];
     for (const u of imageUrls.slice(0, 9)) {
       try {
         parts.push(await uploadQzoneImage(ctx, await fetchImageAsBase64(u)));
-      } catch (e) {
+      } catch (e: any) {
         ctx.logger.warn('[说说] 图片处理失败: ' + ((e && e.message) || e));
       }
     }
     richval = parts.join('\t');
   }
 
-  const params = {
+  const params: any = {
     syn_tweet_verson: '1',
     paramstr: '1',
     who: '1',
@@ -2027,7 +2023,7 @@ async function qzonePublishContent (ctx, text, imageUrls) {
     format: 'json',
     qzreferrer: 'https://user.qzone.qq.com/' + auth.uin,
     plat: 'qzone',
-    source: 'ic'
+    source: 'ic',
   };
   if (richval) {
     params.richtype = '1';
@@ -2039,15 +2035,15 @@ async function qzonePublishContent (ctx, text, imageUrls) {
     headers: {
       Cookie: auth.cookie,
       'Content-Type': 'application/x-www-form-urlencoded',
-      Referer: 'https://user.qzone.qq.com/' + auth.uin
+      Referer: 'https://user.qzone.qq.com/' + auth.uin,
     },
     body: new URLSearchParams(params).toString(),
-    signal: AbortSignal.timeout(30000)
+    signal: AbortSignal.timeout(30000),
   }).then((r) => r.text());
-  let json = null;
+  let json: any = null;
   try {
     json = JSON.parse(text2);
-  } catch (e) {
+  } catch (_e: any) {
     throw new Error('说说响应非 JSON: ' + text2.slice(0, 120));
   }
   const code = Number(json && json.code);
@@ -2096,7 +2092,7 @@ function startPostCleanupLoop (ctx) {
       const list = loadPostPending(ctx);
       if (!list.length) return;
       const now = Date.now();
-      const rest = [];
+      const rest: any[] = [];
       for (const item of list) {
         if (!item || !item.tid) continue;
         if (Number(item.deleteAt) > now) {
@@ -2106,7 +2102,7 @@ function startPostCleanupLoop (ctx) {
         try {
           await qzoneDeleteMood(ctx, item.tid);
           ctx.logger.info('[说说] 已按设置删除 tid=' + item.tid);
-        } catch (e) {
+        } catch (e: any) {
           item.tries = Number(item.tries || 0) + 1;
           if (item.tries >= 10) {
             ctx.logger.warn('[说说] 删除连续失败 10 次，放弃 tid=' + item.tid + '：' + ((e && e.message) || e));
@@ -2117,7 +2113,7 @@ function startPostCleanupLoop (ctx) {
         }
       }
       savePostPending(ctx, rest);
-    } catch (e) {
+    } catch (e: any) {
       // 兜底：loadPostPending/savePostPending 读写异常不能变成未捕获的 rejection
       ctx.logger.warn('[说说] 定时删除循环异常: ' + ((e && e.message) || e));
     } finally {
@@ -2126,7 +2122,6 @@ function startPostCleanupLoop (ctx) {
     }
   }, 60000));
 }
-
 
 function startQzonePostLoop (ctx) {
   trackTimer(setInterval(() => {
@@ -2156,7 +2151,7 @@ function startQzonePostLoop (ctx) {
       .then(() => {
         writeRunMark(ctx, markName, {
           date: mode === 'daily' ? qqSignDayKey() : '',
-          ts: Date.now()
+          ts: Date.now(),
         });
       })
       .catch((e) => ctx.logger.warn('[说说] 发布失败: ' + ((e && e.message) || e)))
@@ -2170,7 +2165,7 @@ function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
     let size = 0;
     try {
       size = fs.statSync(filePath).size;
-    } catch (e) {
+    } catch (_e: any) {
       size = 0;
     }
     if (size > maxBytes) {
@@ -2179,7 +2174,7 @@ function appendLogCapped (filePath, text, maxBytes = 2 * 1024 * 1024) {
       fs.writeFileSync(filePath, buf.subarray(Math.max(0, buf.length - keep)));
     }
     fs.appendFileSync(filePath, text, 'utf-8');
-  } catch (e) {
+  } catch (_e: any) {
     // 日志失败不影响业务
   }
 }
@@ -2279,7 +2274,7 @@ function notifyGrabSuccess (ctx, msg, wallet, amountFen, elapsedMs) {
     '发送者：' + sender + '(' + String(msg.senderUin || '') + ')',
     '抢到：' + amount + ' 元',
     '类型：' + redPacketTypeLabel(wallet),
-    '耗时：' + elapsedMs + 'ms'
+    '耗时：' + elapsedMs + 'ms',
   ];
   const content = lines.join('\n');
 
@@ -2296,14 +2291,14 @@ function notifyGrabSuccess (ctx, msg, wallet, amountFen, elapsedMs) {
         );
         const id = r && (r.message_id || r.messageId);
         ctx.logger.info('[红包设置] 已发送抢包通知 -> ' + uin + (id ? (' (msgId=' + id + ')') : ''));
-      } catch (e) {
+      } catch (e: any) {
         ctx.logger.warn('[红包设置] 通知 ' + uin + ' 失败: ' + ((e && e.message) || e));
       }
       await sleep(600);
     }
   })();
 }
-function installRedPacketProbe(ctx) {
+function installRedPacketProbe (ctx) {
   if (msgListenerId !== null) return true;
   const seen = new Set();
   // seen 只用于同一会话内按 msgId 去重；长时间运行会无限增长，需要设上限。
@@ -2317,13 +2312,13 @@ function installRedPacketProbe(ctx) {
   const dumpPath = path.join(ctx.dataPath, 'redpacket-probe.log');
   try {
     fs.mkdirSync(ctx.dataPath, { recursive: true });
-  } catch (e) {}
+  } catch (_e: any) {}
 
   // 已结算红包（确认领到 / 确认已被他人领完），按 billNo 持久化。
   // 只记录确定性结果：超时、异常不记录，留待下次重试。
   // 文件名带 selfUin：两个实例可能共用同一 dataPath，去重必须按账号隔离。
   const settled = new Map();
-  let settledPath = null;
+  let settledPath: any = null;
   let settledLoaded = false;
   const SETTLED_LIMIT = 5000;
   // QQ 红包 24 小时过期，过期后必定领不到，不再发请求
@@ -2340,7 +2335,7 @@ function installRedPacketProbe(ctx) {
       if (obj && typeof obj === 'object') {
         for (const k of Object.keys(obj)) settled.set(String(k), obj[k]);
       }
-    } catch (e) {}
+    } catch (_e: any) {}
   }
 
   function markSettled (billNo, reason) {
@@ -2353,11 +2348,11 @@ function installRedPacketProbe(ctx) {
     if (!settledPath) return;
     try {
       fs.writeFileSync(settledPath, JSON.stringify(Object.fromEntries(settled)), 'utf-8');
-    } catch (e) {}
+    } catch (_e: any) {}
   }
 
   // 串行抢包：多个红包同时到达时排队处理，避免瞬时并发请求
-  const grabQueue = [];
+  const grabQueue: any[] = [];
   let grabRunning = false;
   const GRAB_INTERVAL_MS = 800;
   // 同一个红包会随多条消息重复到达（主消息、回复引用里的 records），
@@ -2388,13 +2383,13 @@ function installRedPacketProbe(ctx) {
           const job = grabQueue.shift();
           try {
             await tryGrab(job.ctx, job.msg, job.wallet, job.msgService, job.at);
-          } catch (e) {
+          } catch (e: any) {
             ctx.logger.warn('[红包设置] 抢包异常: ' + ((e && e.message) || e));
           }
           if (job.key) inFlight.delete(job.key);
           if (grabQueue.length) await sleep(GRAB_INTERVAL_MS);
         }
-      } catch (e) {
+      } catch (e: any) {
         // 兜底：确保任何意外都不会让 grabRunning 永久卡在 true，否则后续红包永远不抢
         ctx.logger.warn('[红包设置] 抢包队列异常: ' + ((e && e.message) || e));
       } finally {
@@ -2416,70 +2411,70 @@ function installRedPacketProbe(ctx) {
       try {
         refreshConfigIfChanged(ctx);
         for (const msg of msgs || []) {
-        for (const el of msg.elements || []) {
-          if (el.elementType !== 9) continue;
-          const w = el.walletElement;
-          if (!w) continue;
-          // 只处理未领取的红包；grabState 非 0 说明已被领（自己或他人），直接忽略
-          if (String(w.grabState) !== '0') continue;
-          const billNo = w.billNo ? String(w.billNo) : '';
-          ensureSettledLoaded();
-          if (billNo && settled.has(billNo)) continue;
-          const key = msg.chatType + ':' + msg.peerUid + ':' + msg.msgId;
-          if (seen.has(key)) continue;
-          markSeen(key);
+          for (const el of msg.elements || []) {
+            if (el.elementType !== 9) continue;
+            const w = el.walletElement;
+            if (!w) continue;
+            // 只处理未领取的红包；grabState 非 0 说明已被领（自己或他人），直接忽略
+            if (String(w.grabState) !== '0') continue;
+            const billNo = w.billNo ? String(w.billNo) : '';
+            ensureSettledLoaded();
+            if (billNo && settled.has(billNo)) continue;
+            const key = msg.chatType + ':' + msg.peerUid + ':' + msg.msgId;
+            if (seen.has(key)) continue;
+            markSeen(key);
 
-          const msgTs = Number(msg.msgTime) || 0;
-          if (msgTs && msgTs + RED_PACKET_TTL_SEC < Math.floor(Date.now() / 1000)) {
+            const msgTs = Number(msg.msgTime) || 0;
+            if (msgTs && msgTs + RED_PACKET_TTL_SEC < Math.floor(Date.now() / 1000)) {
             // 已过期，必然领不到，记录后不再尝试
-            ctx.logger.info('[红包设置] 跳过已过期红包 billNo=' + billNo);
-            markSettled(billNo, 'expired');
-            continue;
-          }
+              ctx.logger.info('[红包设置] 跳过已过期红包 billNo=' + billNo);
+              markSettled(billNo, 'expired');
+              continue;
+            }
 
-          const skipReason = grabSkipReason(msg, w);
-          if (skipReason) {
-            ctx.logger.info('[红包设置] 跳过 billNo=' + billNo + ' 原因=' + skipReason);
-          } else if (msg.isOnlineMsg === false) {
+            const skipReason = grabSkipReason(msg, w);
+            if (skipReason) {
+              ctx.logger.info('[红包设置] 跳过 billNo=' + billNo + ' 原因=' + skipReason);
+            } else if (msg.isOnlineMsg === false) {
             // 历史重放的红包：按上限回填，避免登录瞬间大量请求
-            if (historyGrabbed >= HISTORY_GRAB_LIMIT) {
-              ctx.logger.info('[红包设置] 历史红包回填已达上限，跳过 billNo=' + billNo);
+              if (historyGrabbed >= HISTORY_GRAB_LIMIT) {
+                ctx.logger.info('[红包设置] 历史红包回填已达上限，跳过 billNo=' + billNo);
+              } else {
+                historyGrabbed++;
+                lastWallet = w;
+                lastWalletMsg = msg;
+                enqueueGrab(ctx, msg, w, msgService);
+              }
             } else {
-              historyGrabbed++;
               lastWallet = w;
               lastWalletMsg = msg;
               enqueueGrab(ctx, msg, w, msgService);
             }
-          } else {
-            lastWallet = w;
-            lastWalletMsg = msg;
-            enqueueGrab(ctx, msg, w, msgService);
-          }
 
-          // 捕获记录（含已领的，供回查/恢复）放在抢包之后，不占用抢包热路径
-          const record = {
-            time: new Date().toISOString(),
-            chatType: msg.chatType,
-            peerUid: msg.peerUid,
-            peerUin: msg.peerUin,
-            peerName: msg.peerName,
-            senderUin: String(msg.senderUin || ''),
-            senderName: msg.sendMemberName || msg.sendNickName || '',
-            msgId: msg.msgId,
-            msgSeq: msg.msgSeq,
-            msgTime: msg.msgTime,
-            walletElement: w,
-            allElementTypes: (msg.elements || []).map((x) => x.elementType),
-            selfUin: String((ctx.core.selfInfo || {}).uin || ''),
-            selfNick: (ctx.core.selfInfo || {}).nick || '',
-          };
-          ctx.logger.info('[红包探针] 捕获红包 chatType=' + record.chatType + ' peerUid=' + record.peerUid + ' msgSeq=' + record.msgSeq + ' redType=' + w.redType + ' redChannel=' + w.redChannel + ' msgType=' + w.msgType + ' envelopeId=' + w.envelopeId);
-          try {
-          appendLogCapped(dumpPath, JSON.stringify(record, null, 2) + '\n---\n');
-          } catch (e) {}
+            // 捕获记录（含已领的，供回查/恢复）放在抢包之后，不占用抢包热路径
+            const record = {
+              time: new Date().toISOString(),
+              chatType: msg.chatType,
+              peerUid: msg.peerUid,
+              peerUin: msg.peerUin,
+              peerName: msg.peerName,
+              senderUin: String(msg.senderUin || ''),
+              senderName: msg.sendMemberName || msg.sendNickName || '',
+              msgId: msg.msgId,
+              msgSeq: msg.msgSeq,
+              msgTime: msg.msgTime,
+              walletElement: w,
+              allElementTypes: (msg.elements || []).map((x) => x.elementType),
+              selfUin: String((ctx.core.selfInfo || {}).uin || ''),
+              selfNick: (ctx.core.selfInfo || {}).nick || '',
+            };
+            ctx.logger.info('[红包探针] 捕获红包 chatType=' + record.chatType + ' peerUid=' + record.peerUid + ' msgSeq=' + record.msgSeq + ' redType=' + w.redType + ' redChannel=' + w.redChannel + ' msgType=' + w.msgType + ' envelopeId=' + w.envelopeId);
+            try {
+              appendLogCapped(dumpPath, JSON.stringify(record, null, 2) + '\n---\n');
+            } catch (_e: any) {}
+          }
         }
-      }
-      } catch (e) {
+      } catch (e: any) {
         // 单条消息解析异常不能冒泡到内核监听器，否则可能影响后续消息分发
         ctx.logger.warn('[红包探针] 消息处理异常: ' + ((e && e.message) || e));
       }
@@ -2514,7 +2509,7 @@ function installRedPacketProbe(ctx) {
       name: selfNick,
       wishing,
       msgSeq: msg.msgSeq,
-      pbReserve: wallet.pbReserve
+      pbReserve: wallet.pbReserve,
     };
     const logPath = path.join(ctx.dataPath, 'grab-attempts.log');
 
@@ -2531,7 +2526,7 @@ function installRedPacketProbe(ctx) {
       ctx.logger.info('[红包探针] (' + variant + ') 返回 ' + ms + 'ms: ' + JSON.stringify(ret));
       try {
         appendLogCapped(logPath, JSON.stringify({ time: new Date().toISOString(), billNo: wallet.billNo, variant, req, ret, ms }, null, 2) + '\n---\n');
-      } catch (e) {}
+      } catch (_e: any) {}
       return { ret, amount };
     };
 
@@ -2560,7 +2555,7 @@ function installRedPacketProbe(ctx) {
       }
       ctx.logger.warn('[红包探针] raw-object 未领到 billNo=' + wallet.billNo + ' result=' + code);
       return r.ret;
-    } catch (e) {
+    } catch (e: any) {
       ctx.logger.error('[红包探针] raw-object 抛错/超时，回退 buffer: ' + ((e && e.message) || e));
       try {
         const r = await doGrab('buffer', toBuf(wallet.pcBody), toBuf(wallet.stringIndex), toBuf(wallet.pbReserve));
@@ -2579,7 +2574,7 @@ function installRedPacketProbe(ctx) {
         }
         ctx.logger.warn('[红包探针] buffer 也未领到 billNo=' + wallet.billNo + ' result=' + code);
         return r.ret;
-      } catch (e2) {
+      } catch (e2: any) {
         // 网络级失败：不记录，留待下次重试
         ctx.logger.error('[红包探针] buffer 抛错/超时: ' + ((e2 && e2.message) || e2));
         return null;
@@ -2594,7 +2589,7 @@ function installRedPacketProbe(ctx) {
     msgListenerId = id;
     msgServiceRef = msgService;
     ctx.logger.info('[红包探针] 已挂载监听 id=' + id);
-  } catch (e) {
+  } catch (e: any) {
     ctx.logger.error('[红包探针] 挂载失败', e);
     return false;
   }
@@ -2603,7 +2598,7 @@ function installRedPacketProbe(ctx) {
   try {
     const s = loadStats(ctx);
     ctx.logger.info('[红包设置] 统计已就绪，累计 ' + s.totalCount + ' 个 / ' + (s.totalFen / 100).toFixed(2) + ' 元');
-  } catch (e) {}
+  } catch (_e: any) {}
 
   // 注意：秒赞 / 打卡 / 群打卡 / 发说说等定时循环与红包探针无关，
   // 统一由 onSessionReady 的 ensureFeatureLoops 启动，避免探针挂载失败时这些功能一起失效。
@@ -2613,7 +2608,7 @@ function installRedPacketProbe(ctx) {
     const raw = fs.readFileSync(dumpPath, 'utf-8');
     const parts = raw.split('\n---\n').filter((x) => x.trim());
     if (parts.length) {
-      const last = JSON.parse(parts[parts.length - 1]);
+      const last = JSON.parse(parts[parts.length - 1]!);
       lastWallet = last.walletElement;
       lastWalletMsg = {
         chatType: last.chatType,
@@ -2624,23 +2619,23 @@ function installRedPacketProbe(ctx) {
       };
       ctx.logger.info('[红包探针] 已从日志恢复最近红包 billNo=' + (lastWallet && lastWallet.billNo) + ' grabState=' + (lastWallet && lastWallet.grabState));
     }
-  } catch (e) {}
+  } catch (_e: any) {}
   return true;
 }
 
-var EventType = /* @__PURE__ */ ((EventType2) => {
-  EventType2["META"] = "meta_event";
-  EventType2["REQUEST"] = "request";
-  EventType2["NOTICE"] = "notice";
-  EventType2["MESSAGE"] = "message";
-  EventType2["MESSAGE_SENT"] = "message_sent";
+const EventType: any = /* @__PURE__ */ ((EventType2) => {
+  EventType2['META'] = 'meta_event';
+  EventType2['REQUEST'] = 'request';
+  EventType2['NOTICE'] = 'notice';
+  EventType2['MESSAGE'] = 'message';
+  EventType2['MESSAGE_SENT'] = 'message_sent';
   return EventType2;
-})(EventType || {});
+})({});
 
 const startTime = Date.now();
-let logger = null;
+let logger: any = null;
 let currentConfig = {
-  command: "#hu",
+  command: '#hu',
   enableReply: true,
   grabEnabled: true,
   grabLucky: true,
@@ -2649,73 +2644,73 @@ let currentConfig = {
   grabVoice: true,
   grabOther: true,
   sendPassword: false,
-  listMode: "off",
-  whitelist: "",
-  blacklist: "",
+  listMode: 'off',
+  whitelist: '',
+  blacklist: '',
   grabDelayMs: 0,
   grabReply: false,
-  grabReplyText: "🎉 抢到红包啦",
+  grabReplyText: '🎉 抢到红包啦',
   notifyEnabled: false,
-  notifyUins: "",
+  notifyUins: '',
   // QQ 空间秒赞 / 评论
   qzoneLikeEnabled: false,
   qzoneLikeIntervalMin: 10,
   qzoneCommentEnabled: false,
-  qzoneCommentText: "赞一个",
+  qzoneCommentText: '赞一个',
   // 评论内容来源：text 固定文本 / hitokoto 一言接口 / local 本地一言库
-  qzoneCommentMode: "text",
-  qzoneHitokotoUrl: "https://v1.hitokoto.cn/?c=a&encode=json",
-  qzoneLocalComments: "",
+  qzoneCommentMode: 'text',
+  qzoneHitokotoUrl: 'https://v1.hitokoto.cn/?c=a&encode=json',
+  qzoneLocalComments: '',
   qzoneCommentImages: [],
-  qzoneCommentImageUrls: "",
+  qzoneCommentImageUrls: '',
   // QQ 每日打卡
   qqSignAutoEnabled: false,
-  qqSignAutoTime: "00:00",
+  qqSignAutoTime: '00:00',
   qqSignPanelScheduled: false,
   friendAutoAcceptEnabled: false,
   levelCmdEnabled: false,
-  levelAccelCmdOwner: "",
+  levelAccelCmdOwner: '',
   // 名片赞
   likeBackAutoEnabled: false,
   likeBackMatchReceived: true,
   likeBackMaxPerUser: 20,
   likeBackDailyEnabled: false,
-  likeBackDailyTime: "00:00",
-  likeBackDailyTargets: "",
+  likeBackDailyTime: '00:00',
+  likeBackDailyTargets: '',
   likeBackDailyCount: 1,
   // QQ 空间自动发说说
   qzonePostEnabled: false,
-  qzonePostMode: "interval",
+  qzonePostMode: 'interval',
   qzonePostIntervalMin: 10,
-  qzonePostTime: "00:00",
-  qzonePostText: "",
-  qzonePostRight: "1",
+  qzonePostTime: '00:00',
+  qzonePostText: '',
+  qzonePostRight: '1',
   qzonePostDeleteAfter: false,
-  qzonePostImages: "",
-  blindBoxNickname: "",
-  blindBoxTheme: "2025_new_year",
-  blindBoxChannel: "qiandao",
-  blindBoxShareText: "我抽到了今日专属盲盒签，快来试试～ #抽取今日专属盲盒签#",
+  qzonePostImages: '',
+  blindBoxNickname: '',
+  blindBoxTheme: '2025_new_year',
+  blindBoxChannel: 'qiandao',
+  blindBoxShareText: '我抽到了今日专属盲盒签，快来试试～ #抽取今日专属盲盒签#',
   // 假接龙标签：开启后本框架发出的所有消息都带群接龙 TAG
   dragonTagEnabled: false,
   // 篡改图片比例：发送时改写 picWidth/picHeight，0=关闭，1=1x1，-1=每次随机档位，其他为长边像素
   imageTamperSize: 0,
   // 表情回应：开启后对白名单人 / 白名单群的消息自动点表情
   emojiReactionEnabled: false,
-  emojiReactionUsers: "",
-  emojiReactionGroups: "",
-  emojiReactionEmojiId: "46",
+  emojiReactionUsers: '',
+  emojiReactionGroups: '',
+  emojiReactionEmojiId: '46',
   emojiReactionRandom: false,
   emojiReactionRandomCount: 5,
   // 群打卡
   groupSignEnabled: false,
-  groupSignMode: "all",
-  groupSignWhitelist: "",
-  groupSignBlacklist: "",
-  groupSignTime: "00:00",
-  groupSignNotify: false
+  groupSignMode: 'all',
+  groupSignWhitelist: '',
+  groupSignBlacklist: '',
+  groupSignTime: '00:00',
+  groupSignNotify: false,
 };
-let plugin_config_ui = [];
+let plugin_config_ui: any[] = [];
 
 // 假接龙标签：拦截框架的统一发送事件，给消息属性追加 type=21 的群接龙属性
 const DRAGON_TAG_LADDER_ID = 1919810;
@@ -2801,8 +2796,8 @@ let imageTamperCoreOrig: any = null;
 
 function installImageTamperHook (ctx) {
   const apply = (elements, peer) => {
-    try { refreshConfigIfChanged(ctx); } catch (e) {}
-    try { syncImageTamperState(); } catch (e) {}
+    try { refreshConfigIfChanged(ctx); } catch (_e: any) {}
+    try { syncImageTamperState(); } catch (_e: any) {}
     return tamperImageElements(elements, peer);
   };
 
@@ -2818,7 +2813,7 @@ function installImageTamperHook (ctx) {
       imageTamperObOrig = orig;
       logger?.info('[图片比例] 已挂载发送钩子');
     }
-  } catch (e) {}
+  } catch (_e: any) {}
 
   try {
     const api = ctx && ctx.core && ctx.core.apis && ctx.core.apis.MsgApi;
@@ -2831,7 +2826,7 @@ function installImageTamperHook (ctx) {
       imageTamperCoreApiRef = api;
       imageTamperCoreOrig = orig;
     }
-  } catch (e) {}
+  } catch (_e: any) {}
 }
 
 function installDragonTagHook (ctx) {
@@ -2846,7 +2841,7 @@ function installDragonTagHook (ctx) {
     if (eventName === 'NodeIKernelMsgService/sendMsg' && Array.isArray(args)) {
       try {
         refreshConfigIfChanged(ctx);
-      } catch (e) {}
+      } catch (_e: any) {}
       let nextArgs = args;
       if (dragonTagState().enabled === true) {
         if (nextArgs === args) nextArgs = args.slice();
@@ -2863,20 +2858,19 @@ function installDragonTagHook (ctx) {
   logger?.info('[假接龙] 已挂载发送钩子 v' + SEND_HOOK_VERSION);
 }
 
-
 // 表情回应的预览图必须和 QQ 客户端一致，否则同一个 ID 看起来像另一张脸。
 // 直接读取 QQ 自带的 default-emojis 资源，取不到时前端再回退到在线图床。
-let qqEmojiDirCache = null;
-let qqEmojiListCache = null;
+let qqEmojiDirCache: any = null;
+let qqEmojiListCache: any = null;
 let qqEmojiListCachedAt = 0;
 
 function findQQEmojiDir () {
   if (qqEmojiDirCache !== null) return qqEmojiDirCache;
-  const candidates = [];
-  if (process.env.HULIBOT_QQ_EMOJI_DIR) candidates.push(process.env.HULIBOT_QQ_EMOJI_DIR);
+  const candidates: any[] = [];
+  if (process.env['HULIBOT_QQ_EMOJI_DIR']) candidates.push(process.env['HULIBOT_QQ_EMOJI_DIR']);
   try {
     candidates.push(path.join(path.dirname(process.execPath), 'resources', 'app', 'resource', 'default-emojis'));
-  } catch (e) {}
+  } catch (_e: any) {}
   candidates.push(
     '/opt/QQ/resources/app/resource/default-emojis',
     '/usr/share/qq/resources/app/resource/default-emojis',
@@ -2890,7 +2884,7 @@ function findQQEmojiDir () {
         qqEmojiDirCache = dir;
         return dir;
       }
-    } catch (e) {}
+    } catch (_e: any) {}
   }
   qqEmojiDirCache = '';
   return '';
@@ -2905,7 +2899,7 @@ function readQQEmojiList () {
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'default_config.json'), 'utf-8'));
     const groups = (cfg.normalPanelResult && cfg.normalPanelResult.SysEmojiGroupList) || [];
     const seen = new Set();
-    const list = [];
+    const list: any[] = [];
     for (const group of groups) {
       for (const item of (group.SysEmojiList || [])) {
         const id = String(item.emojiId || '').replace(/\D/g, '');
@@ -2917,7 +2911,7 @@ function readQQEmojiList () {
           id,
           name: String(item.describe || '').replace(/^\//, ''),
           type: Number(item.emojiType) || 0,
-          icon: 'data:image/png;base64,' + fs.readFileSync(file).toString('base64')
+          icon: 'data:image/png;base64,' + fs.readFileSync(file).toString('base64'),
         });
       }
     }
@@ -2925,7 +2919,7 @@ function readQQEmojiList () {
     qqEmojiListCache = list;
     qqEmojiListCachedAt = now;
     return list;
-  } catch (e) {
+  } catch (_e: any) {
     return [];
   }
 }
@@ -2934,14 +2928,14 @@ const plugin_init = async (ctx) => {
   logger = ctx.logger;
   // 热重载时旧模块实例的定时器不会自己停，先清掉再重新挂，避免多套循环并发。
   clearLoopTimers();
-  logger.info("hulibot 内置插件已初始化");
+  logger.info('hulibot 内置插件已初始化');
   syncImageTamperState();
   installDragonTagHook(ctx);
   installImageTamperHook(ctx);
   // 插件可能在扫码登录前就初始化，拿不到 msgService；登录后再挂探针并激活群会话
   let sessionReady = false;
   let loopsStarted = false;
-  let sessionTimer = null;
+  let sessionTimer: any = null;
   const ensureFeatureLoops = () => {
     if (loopsStarted) return;
     loopsStarted = true;
@@ -2962,7 +2956,7 @@ const plugin_init = async (ctx) => {
       sessionReady = true;
       if (sessionTimer) clearInterval(sessionTimer);
       activateGroupChats(ctx, true).catch((e) => logger?.warn('[会话激活] 异常', e));
-    } catch (e) {
+    } catch (e: any) {
       // 会话探测失败不能变成未捕获异常（每 5s 反复抛），记录后等待下一轮重试
       logger?.warn('[会话激活] 探测异常: ' + ((e && e.message) || e));
     }
@@ -2973,89 +2967,89 @@ const plugin_init = async (ctx) => {
     if (sessionTimer.unref) sessionTimer.unref();
   }
   plugin_config_ui = ctx.HulibotConfig.combine(
-    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本和运行时长。</p></div>'),
-    ctx.HulibotConfig.text("command", "触发指令", "#hu", "发送该指令获取 hulibot 运行状态"),
-    ctx.HulibotConfig.boolean("enableReply", "启用回复", true, "关闭后不再响应指令"),
+    ctx.HulibotConfig.html('<div style="padding: 10px; background: rgba(0,0,0,0.05); border-radius: 8px;"><h3>hulibot 状态插件</h3><p>发送触发指令即可获取版本、平台、QQ 版本、协议延迟和运行时长。</p></div>'),
+    ctx.HulibotConfig.text('command', '触发指令', '#hu', '发送该指令获取 hulibot 运行状态'),
+    ctx.HulibotConfig.boolean('enableReply', '启用回复', true, '关闭后不再响应指令'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包设置</h3><p>自动领取群里的 QQ 红包。以下开关保存后立即生效。</p>'),
-    ctx.HulibotConfig.boolean("grabEnabled", "启用抢红包", true, "总开关，关闭后不再自动领取任何红包"),
-    ctx.HulibotConfig.boolean("grabLucky", "拼手气红包", true, "群里的拼手气红包（普通红包）"),
-    ctx.HulibotConfig.boolean("grabExclusive", "专属红包", true, "指定人可领的专属红包"),
-    ctx.HulibotConfig.boolean("grabPassword", "口令红包", true, "口令红包"),
-    ctx.HulibotConfig.boolean("grabVoice", "语音红包", true, "语音红包（Linux 端通常无法领取）"),
-    ctx.HulibotConfig.boolean("grabOther", "其他类型红包", true, "未识别类型的红包"),
-    ctx.HulibotConfig.boolean("sendPassword", "口令红包抢到后发口令", false, "开启后，抢到口令红包时把口令文本发到会话里"),
-    ctx.HulibotConfig.select("listMode", "群名单模式", [
-      { label: "不限制", value: "off" },
-      { label: "仅白名单", value: "whitelist" },
-      { label: "仅黑名单", value: "blacklist" }
-    ], "off", "白名单/黑名单只对群聊生效"),
-    ctx.HulibotConfig.text("whitelist", "白名单群号", "", "仅白名单模式生效，多个群号用逗号或空格分隔"),
-    ctx.HulibotConfig.text("blacklist", "黑名单群号", "", "仅黑名单模式生效，多个群号用逗号或空格分隔"),
-    ctx.HulibotConfig.number("grabDelayMs", "延迟抢（毫秒）", 0, "收到红包后等待指定时间再抢，0 为立即"),
-    ctx.HulibotConfig.boolean("grabReply", "抢到后回复", false, "成功领取红包后自动发送一条消息"),
-    ctx.HulibotConfig.text("grabReplyText", "抢到回复内容", "🎉 抢到红包啦", "可用 {amount} 表示金额（元）"),
+    ctx.HulibotConfig.boolean('grabEnabled', '启用抢红包', true, '总开关，关闭后不再自动领取任何红包'),
+    ctx.HulibotConfig.boolean('grabLucky', '拼手气红包', true, '群里的拼手气红包（普通红包）'),
+    ctx.HulibotConfig.boolean('grabExclusive', '专属红包', true, '指定人可领的专属红包'),
+    ctx.HulibotConfig.boolean('grabPassword', '口令红包', true, '口令红包'),
+    ctx.HulibotConfig.boolean('grabVoice', '语音红包', true, '语音红包（Linux 端通常无法领取）'),
+    ctx.HulibotConfig.boolean('grabOther', '其他类型红包', true, '未识别类型的红包'),
+    ctx.HulibotConfig.boolean('sendPassword', '口令红包抢到后发口令', false, '开启后，抢到口令红包时把口令文本发到会话里'),
+    ctx.HulibotConfig.select('listMode', '群名单模式', [
+      { label: '不限制', value: 'off' },
+      { label: '仅白名单', value: 'whitelist' },
+      { label: '仅黑名单', value: 'blacklist' },
+    ], 'off', '白名单/黑名单只对群聊生效'),
+    ctx.HulibotConfig.text('whitelist', '白名单群号', '', '仅白名单模式生效，多个群号用逗号或空格分隔'),
+    ctx.HulibotConfig.text('blacklist', '黑名单群号', '', '仅黑名单模式生效，多个群号用逗号或空格分隔'),
+    ctx.HulibotConfig.number('grabDelayMs', '延迟抢（毫秒）', 0, '收到红包后等待指定时间再抢，0 为立即'),
+    ctx.HulibotConfig.boolean('grabReply', '抢到后回复', false, '成功领取红包后自动发送一条消息'),
+    ctx.HulibotConfig.text('grabReplyText', '抢到回复内容', '🎉 抢到红包啦', '可用 {amount} 表示金额（元）'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>抢红包通知</h3><p>抢到红包后，把结果私聊发给指定的 QQ 号。</p>'),
-    ctx.HulibotConfig.boolean("notifyEnabled", "启用抢包通知", false, "开启后抢到红包会给下方 QQ 发私聊"),
-    ctx.HulibotConfig.text("notifyUins", "通知QQ号", "", "多个号用逗号或空格分隔"),
+    ctx.HulibotConfig.boolean('notifyEnabled', '启用抢包通知', false, '开启后抢到红包会给下方 QQ 发私聊'),
+    ctx.HulibotConfig.text('notifyUins', '通知QQ号', '', '多个号用逗号或空格分隔'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间</h3><p>定时检查好友动态，自动点赞和评论。</p>'),
-    ctx.HulibotConfig.boolean("qzoneLikeEnabled", "启用空间秒赞", false, "开启后按间隔检查好友动态并点赞"),
-    ctx.HulibotConfig.number("qzoneLikeIntervalMin", "检查间隔（分钟）", 10, "最短 1 分钟，建议 10 分钟以上"),
-    ctx.HulibotConfig.boolean("qzoneCommentEnabled", "启用空间评论", false, "开启后给新说说自动评论"),
-    ctx.HulibotConfig.text("qzoneCommentText", "评论内容", "赞一个", "自动评论时使用的文本"),
-    ctx.HulibotConfig.select("qzoneCommentMode", "评论内容来源", [
-      { label: "固定文本", value: "text" },
-      { label: "一言接口", value: "hitokoto" },
-      { label: "本地一言库", value: "local" }
-    ], "text", "每条评论随机取一条或从接口拉取"),
-    ctx.HulibotConfig.text("qzoneHitokotoUrl", "一言接口地址", "https://v1.hitokoto.cn/?c=a&encode=json", "接口返回 JSON，取 hitokoto 字段"),
-    ctx.HulibotConfig.text("qzoneLocalComments", "本地一言库", "", "每行一条，多条用换行分隔"),
-    ctx.HulibotConfig.text("qzoneCommentImageUrls", "评论图片链接", "", "每行一条，评论时随机取一个并实时下载，不保存到本地"),
+    ctx.HulibotConfig.boolean('qzoneLikeEnabled', '启用空间秒赞', false, '开启后按间隔检查好友动态并点赞'),
+    ctx.HulibotConfig.number('qzoneLikeIntervalMin', '检查间隔（分钟）', 10, '最短 1 分钟，建议 10 分钟以上'),
+    ctx.HulibotConfig.boolean('qzoneCommentEnabled', '启用空间评论', false, '开启后给新说说自动评论'),
+    ctx.HulibotConfig.text('qzoneCommentText', '评论内容', '赞一个', '自动评论时使用的文本'),
+    ctx.HulibotConfig.select('qzoneCommentMode', '评论内容来源', [
+      { label: '固定文本', value: 'text' },
+      { label: '一言接口', value: 'hitokoto' },
+      { label: '本地一言库', value: 'local' },
+    ], 'text', '每条评论随机取一条或从接口拉取'),
+    ctx.HulibotConfig.text('qzoneHitokotoUrl', '一言接口地址', 'https://v1.hitokoto.cn/?c=a&encode=json', '接口返回 JSON，取 hitokoto 字段'),
+    ctx.HulibotConfig.text('qzoneLocalComments', '本地一言库', '', '每行一条，多条用换行分隔'),
+    ctx.HulibotConfig.text('qzoneCommentImageUrls', '评论图片链接', '', '每行一条，评论时随机取一个并实时下载，不保存到本地'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 等级加速</h3><p>调用 ti.qq.com 的每日任务接口，完成日签卡 / 晚安卡 / 收集卡。</p>'),
-    ctx.HulibotConfig.boolean("qqSignAutoEnabled", "启用自动打卡", false, "开启后每天到设定时间自动执行整套等级任务：打卡、浏览、领奖、领券、大会员签到、AI 盲盒签"),
-    ctx.HulibotConfig.text("qqSignAutoTime", "每天执行时间", "00:00", "24 小时制 HH:mm；到点后今日打卡、AI 盲盒、大会员签到等全部等级任务一起执行"),
-    ctx.HulibotConfig.boolean("qqSignPanelScheduled", "由面板调度", false, "开启后插件内部定时器不再触发，改由 1314 面板到点调用（面板常驻，实例重启后也能补跑）"),
-    ctx.HulibotConfig.boolean("friendAutoAcceptEnabled", "自动通过好友申请", false, "开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务"),
-    ctx.HulibotConfig.boolean("levelCmdEnabled", "启用 #我的等级 指令", false, "开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级"),
-    ctx.HulibotConfig.text("levelAccelCmdOwner", "等级加速指令主人", "", "只有该 QQ 号发送 #等级加速 才会执行并回复结果；留空禁用该指令"),
+    ctx.HulibotConfig.boolean('qqSignAutoEnabled', '启用自动打卡', false, '开启后每天到设定时间自动执行整套等级任务：打卡、浏览、领奖、领券、大会员签到、AI 盲盒签'),
+    ctx.HulibotConfig.text('qqSignAutoTime', '每天执行时间', '00:00', '24 小时制 HH:mm；到点后今日打卡、AI 盲盒、大会员签到等全部等级任务一起执行'),
+    ctx.HulibotConfig.boolean('qqSignPanelScheduled', '由面板调度', false, '开启后插件内部定时器不再触发，改由 1314 面板到点调用（面板常驻，实例重启后也能补跑）'),
+    ctx.HulibotConfig.boolean('friendAutoAcceptEnabled', '自动通过好友申请', false, '开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务'),
+    ctx.HulibotConfig.boolean('levelCmdEnabled', '启用 #我的等级 指令', false, '开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级'),
+    ctx.HulibotConfig.text('levelAccelCmdOwner', '等级加速指令主人', '', '只有该 QQ 号发送 #等级加速 才会执行并回复结果；留空禁用该指令'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>名片赞</h3><p>别人给你点赞后自动回赞，也可以每天定时给指定好友点赞。</p>'),
-    ctx.HulibotConfig.boolean("likeBackAutoEnabled", "启用自动回赞", false, "开启后每分钟检查新收到的名片赞，并自动回赞"),
-    ctx.HulibotConfig.boolean("likeBackMatchReceived", "按对方点赞数等量回赞", true, "开启后别人点几个就回几个，上限由下方数量决定；关闭后固定回赞下方数量"),
-    ctx.HulibotConfig.number("likeBackMaxPerUser", "单个好友回赞上限", 20, "1-20，按等量回赞时超过该值只回该值"),
-    ctx.HulibotConfig.boolean("likeBackDailyEnabled", "启用每天定时点赞", false, "每天到设定时间给下方 QQ 号点赞"),
-    ctx.HulibotConfig.text("likeBackDailyTime", "每天点赞时间", "00:00", "24 小时制 HH:mm"),
-    ctx.HulibotConfig.text("likeBackDailyTargets", "定时点赞 QQ 号", "", "多个 QQ 号用逗号、空格或换行分隔"),
-    ctx.HulibotConfig.number("likeBackDailyCount", "每个号点赞次数", 1, "1-20"),
+    ctx.HulibotConfig.boolean('likeBackAutoEnabled', '启用自动回赞', false, '开启后每分钟检查新收到的名片赞，并自动回赞'),
+    ctx.HulibotConfig.boolean('likeBackMatchReceived', '按对方点赞数等量回赞', true, '开启后别人点几个就回几个，上限由下方数量决定；关闭后固定回赞下方数量'),
+    ctx.HulibotConfig.number('likeBackMaxPerUser', '单个好友回赞上限', 20, '1-20，按等量回赞时超过该值只回该值'),
+    ctx.HulibotConfig.boolean('likeBackDailyEnabled', '启用每天定时点赞', false, '每天到设定时间给下方 QQ 号点赞'),
+    ctx.HulibotConfig.text('likeBackDailyTime', '每天点赞时间', '00:00', '24 小时制 HH:mm'),
+    ctx.HulibotConfig.text('likeBackDailyTargets', '定时点赞 QQ 号', '', '多个 QQ 号用逗号、空格或换行分隔'),
+    ctx.HulibotConfig.number('likeBackDailyCount', '每个号点赞次数', 1, '1-20'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>QQ 空间自动发说说</h3><p>按间隔或每天固定时间发一条说说。</p>'),
-    ctx.HulibotConfig.boolean("qzonePostEnabled", "启用自动发说说", false, "开启后按下方模式发布"),
-    ctx.HulibotConfig.select("qzonePostMode", "发布模式", [
-      { label: "按间隔", value: "interval" },
-      { label: "每天定时", value: "daily" }
-    ], "interval", "按间隔：每 N 分钟发一次；每天定时：到点发一次"),
-    ctx.HulibotConfig.number("qzonePostIntervalMin", "间隔（分钟）", 10, "按间隔模式下生效"),
-    ctx.HulibotConfig.text("qzonePostTime", "每天时间", "00:00", "每天定时模式下生效，HH:mm"),
-    ctx.HulibotConfig.text("qzonePostText", "说说内容", "", "要发布的内容，可留空只发图"),
-    ctx.HulibotConfig.select("qzonePostRight", "可见范围", [
-      { label: "所有人", value: "1" },
-      { label: "仅QQ好友", value: "4" },
-      { label: "私密（仅自己）", value: "64" }
-    ], "1", "发布时使用的查看权限"),
-    ctx.HulibotConfig.boolean("qzonePostDeleteAfter", "24 小时后自动删除", false, "开启后发布的说说会在 24 小时后自动删除"),
-    ctx.HulibotConfig.text("qzonePostImages", "说说图片链接", "", "每行一条，发布时全部带上；不保存到本地"),
+    ctx.HulibotConfig.boolean('qzonePostEnabled', '启用自动发说说', false, '开启后按下方模式发布'),
+    ctx.HulibotConfig.select('qzonePostMode', '发布模式', [
+      { label: '按间隔', value: 'interval' },
+      { label: '每天定时', value: 'daily' },
+    ], 'interval', '按间隔：每 N 分钟发一次；每天定时：到点发一次'),
+    ctx.HulibotConfig.number('qzonePostIntervalMin', '间隔（分钟）', 10, '按间隔模式下生效'),
+    ctx.HulibotConfig.text('qzonePostTime', '每天时间', '00:00', '每天定时模式下生效，HH:mm'),
+    ctx.HulibotConfig.text('qzonePostText', '说说内容', '', '要发布的内容，可留空只发图'),
+    ctx.HulibotConfig.select('qzonePostRight', '可见范围', [
+      { label: '所有人', value: '1' },
+      { label: '仅QQ好友', value: '4' },
+      { label: '私密（仅自己）', value: '64' },
+    ], '1', '发布时使用的查看权限'),
+    ctx.HulibotConfig.boolean('qzonePostDeleteAfter', '24 小时后自动删除', false, '开启后发布的说说会在 24 小时后自动删除'),
+    ctx.HulibotConfig.text('qzonePostImages', '说说图片链接', '', '每行一条，发布时全部带上；不保存到本地'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>小功能</h3><p>群打卡：按设定时间自动给群签到（QQ 群打卡）。</p>'),
-    ctx.HulibotConfig.boolean("groupSignEnabled", "启用群打卡", false, "开启后每天到设定时间自动给群打卡签到"),
-    ctx.HulibotConfig.text("groupSignTime", "每天打卡时间", "00:00", "24 小时制 HH:mm；到点后自动执行一次"),
-    ctx.HulibotConfig.select("groupSignMode", "打卡范围", [
-      { label: "全部群聊（默认）", value: "all" },
-      { label: "白名单（只打卡这些群）", value: "whitelist" },
-      { label: "黑名单（这些群不打卡）", value: "blacklist" }
-    ], "all", "默认给全部群打卡；也可只打卡白名单群，或排除黑名单群"),
-    ctx.HulibotConfig.text("groupSignWhitelist", "白名单群号", "", "「白名单」模式生效，多个群号用逗号、空格或换行分隔"),
-    ctx.HulibotConfig.text("groupSignBlacklist", "黑名单群号", "", "「黑名单」模式生效，这些群不打卡；多个用逗号、空格或换行分隔"),
-    ctx.HulibotConfig.boolean("groupSignNotify", "打卡结果通知", false, "勾选后把打卡结果私聊发给「抢红包通知」里配置的 QQ 号")
+    ctx.HulibotConfig.boolean('groupSignEnabled', '启用群打卡', false, '开启后每天到设定时间自动给群打卡签到'),
+    ctx.HulibotConfig.text('groupSignTime', '每天打卡时间', '00:00', '24 小时制 HH:mm；到点后自动执行一次'),
+    ctx.HulibotConfig.select('groupSignMode', '打卡范围', [
+      { label: '全部群聊（默认）', value: 'all' },
+      { label: '白名单（只打卡这些群）', value: 'whitelist' },
+      { label: '黑名单（这些群不打卡）', value: 'blacklist' },
+    ], 'all', '默认给全部群打卡；也可只打卡白名单群，或排除黑名单群'),
+    ctx.HulibotConfig.text('groupSignWhitelist', '白名单群号', '', '「白名单」模式生效，多个群号用逗号、空格或换行分隔'),
+    ctx.HulibotConfig.text('groupSignBlacklist', '黑名单群号', '', '「黑名单」模式生效，这些群不打卡；多个用逗号、空格或换行分隔'),
+    ctx.HulibotConfig.boolean('groupSignNotify', '打卡结果通知', false, '勾选后把打卡结果私聊发给「抢红包通知」里配置的 QQ 号')
   );
   try {
     if (fs.existsSync(ctx.configPath)) {
-      const savedConfig = JSON.parse(fs.readFileSync(ctx.configPath, "utf-8"));
+      const savedConfig = JSON.parse(fs.readFileSync(ctx.configPath, 'utf-8'));
       // 旧版本只有 grabNormal（普通红包），拆分为拼手气/专属两类后做一次迁移
       if (savedConfig.grabNormal !== undefined && savedConfig.grabLucky === undefined) {
         savedConfig.grabLucky = savedConfig.grabNormal !== false;
@@ -3069,37 +3063,37 @@ const plugin_init = async (ctx) => {
       cfgPathRef = ctx.configPath;
       try {
         cfgMtimeMs = fs.statSync(ctx.configPath).mtimeMs;
-      } catch (e) {}
+      } catch (_e: any) {}
     }
-  } catch (e) {
-    logger?.warn("Failed to load config", e);
+  } catch (e: any) {
+    logger?.warn('Failed to load config', e);
   }
   // 名片赞不依赖红包探针，单独启动定时器，避免探针挂载失败时一起失效
   startLikeBackLoop(ctx);
-  ctx.router.static("/static", "webui");
-  ctx.router.staticOnMem("/dynamic", [
+  ctx.router.static('/static', 'webui');
+  ctx.router.staticOnMem('/dynamic', [
     {
-      path: "/info.json",
-      contentType: "application/json",
+      path: '/info.json',
+      contentType: 'application/json',
       // 使用生成器函数动态生成内容
       content: () => JSON.stringify({
         pluginName: ctx.pluginName,
         generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
         uptime: Date.now() - startTime,
-        config: currentConfig
-      }, null, 2)
+        config: currentConfig,
+      }, null, 2),
     },
     {
-      path: "/readme.txt",
-      contentType: "text/plain",
+      path: '/readme.txt',
+      contentType: 'text/plain',
       content: `hulibot Builtin Plugin
 =====================
 This is a demonstration of the staticOnMem feature.
 Plugin: ${ctx.pluginName}
-Path: ${ctx.pluginPath}`
-    }
+Path: ${ctx.pluginPath}`,
+    },
   ]);
-  ctx.router.get("/status", (_req, res) => {
+  ctx.router.get('/status', (_req, res) => {
     const uptime = Date.now() - startTime;
     res.json({
       code: 0,
@@ -3109,19 +3103,19 @@ Path: ${ctx.pluginPath}`
         uptimeFormatted: formatUptime(uptime),
         config: currentConfig,
         platform: process.platform,
-        arch: process.arch
-      }
+        arch: process.arch,
+      },
     });
   });
-  ctx.router.get("/config", (_req, res) => {
+  ctx.router.get('/config', (_req, res) => {
     // 读取前先对齐磁盘，避免不同实例看到的配置不一致
     refreshConfigIfChanged(ctx);
     res.json({
       code: 0,
-      data: currentConfig
+      data: currentConfig,
     });
   });
-  ctx.router.post("/config", (req, res) => {
+  ctx.router.post('/config', (req, res) => {
     try {
       const newConfig = req.body;
       Object.assign(currentConfig, newConfig);
@@ -3131,13 +3125,13 @@ Path: ${ctx.pluginPath}`
       if (!fs.existsSync(configDir)) {
         fs.mkdirSync(configDir, { recursive: true });
       }
-      fs.writeFileSync(ctx.configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
-      res.json({ code: 0, message: "Config saved successfully" });
-    } catch (e) {
+      fs.writeFileSync(ctx.configPath, JSON.stringify(currentConfig, null, 2), 'utf-8');
+      res.json({ code: 0, message: 'Config saved successfully' });
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: e.message });
     }
   });
-  ctx.router.getNoAuth("/public/info", (_req, res) => {
+  ctx.router.getNoAuth('/public/info', (_req, res) => {
     const uptime = Date.now() - startTime;
     res.json({
       code: 0,
@@ -3145,20 +3139,20 @@ Path: ${ctx.pluginPath}`
         pluginName: ctx.pluginName,
         uptime,
         uptimeFormatted: formatUptime(uptime),
-        platform: process.platform
-      }
+        platform: process.platform,
+      },
     });
   });
-  ctx.router.getNoAuth("/qzone/post/run", async (_req, res) => {
+  ctx.router.getNoAuth('/qzone/post/run', async (_req, res) => {
     try {
       const data = await qzonePublishOnce(ctx);
       res.json({ code: 0, data });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/groupsign/status", (_req, res) => {
+  ctx.router.getNoAuth('/groupsign/status', (_req, res) => {
     const today = qqSignDayKey();
     res.json({
       code: 0,
@@ -3169,12 +3163,12 @@ Path: ${ctx.pluginPath}`
         whitelist: parseIdList(currentConfig.groupSignWhitelist),
         blacklist: parseIdList(currentConfig.groupSignBlacklist),
         today,
-        markedToday: String(readRunMark(ctx, 'group-sign-last.json').date || '') === today
-      }
+        markedToday: String(readRunMark(ctx, 'group-sign-last.json').date || '') === today,
+      },
     });
   });
 
-  ctx.router.getNoAuth("/groupsign/run", async (_req, res) => {
+  ctx.router.getNoAuth('/groupsign/run', async (_req, res) => {
     const flags = runningFlags();
     if (!acquireGroupSign(flags)) {
       return res.status(409).json({ code: -1, message: '群打卡正在执行中，请稍后再试' });
@@ -3184,14 +3178,14 @@ Path: ${ctx.pluginPath}`
       const ok = !!(data && !data.error);
       if (ok) writeRunMark(ctx, 'group-sign-last.json', { date: qqSignDayKey(), ts: Date.now() });
       res.json({ code: ok ? 0 : -1, data, message: formatGroupSignReport(data) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     } finally {
       releaseGroupSign(flags);
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/schedule", (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/schedule', (_req, res) => {
     const today = qqSignDayKey();
     res.json({
       code: 0,
@@ -3200,128 +3194,128 @@ Path: ${ctx.pluginPath}`
         time: String(currentConfig.qqSignAutoTime || '00:00'),
         panelScheduled: currentConfig.qqSignPanelScheduled === true,
         today,
-        markedToday: String(readRunMark(ctx, 'qqsign-last.json').date || '') === today
-      }
+        markedToday: String(readRunMark(ctx, 'qqsign-last.json').date || '') === today,
+      },
     });
   });
 
-  ctx.router.getNoAuth("/bigvip/tasks", async (_req, res) => {
+  ctx.router.getNoAuth('/bigvip/tasks', async (_req, res) => {
     try {
       const data = await bigVipGetTasks(ctx, 'scene_1');
       res.json({ code: 0, data: { tasks: bigVipTaskList(data) } });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/blindbox/draw", async (_req, res) => {
+  ctx.router.getNoAuth('/blindbox/draw', async (_req, res) => {
     try {
       res.json({ code: 0, data: await blindBoxDraw(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/blindbox/publish", async (_req, res) => {
+  ctx.router.getNoAuth('/blindbox/publish', async (_req, res) => {
     try {
       res.json({ code: 0, data: await blindBoxPublish(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/bigvip/run", async (_req, res) => {
+  ctx.router.getNoAuth('/bigvip/run', async (_req, res) => {
     try {
       res.json({ code: 0, data: await bigVipRun(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/cards", async (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/cards', async (_req, res) => {
     try {
       const s = await qqSignSession(ctx);
       const page = await qqSignPost(s, 'SignInMainPage', { uin: s.uin });
       res.json({ code: 0, data: { cards: qqSignCards(page) } });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/run", async (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/run', async (_req, res) => {
     try {
       res.json({ code: 0, data: await runLevelAcceleration(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/vip-score-sign", async (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/vip-score-sign', async (_req, res) => {
     try {
       res.json({ code: 0, data: await vipScoreSign(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 等级信息：解析 ti.qq.com 页面里的 __INITIAL_STATE__
   // 临时：返回任务的原始字段，用于确认「浏览十条」状态含义
-  ctx.router.getNoAuth("/qqsign/claim-benefit", async (req, res) => {
+  ctx.router.getNoAuth('/qqsign/claim-benefit', async (req, res) => {
     try {
       const r = await claimBenefitCoupon(ctx, { count: Number(req.query.count) || 10 });
       res.json({ code: 0, data: r });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/claim", async (req, res) => {
+  ctx.router.getNoAuth('/qqsign/claim', async (req, res) => {
     try {
       const r = await claimLevelRewards(ctx, { force: String(req.query.force || '') === '1' });
       res.json({ code: 0, data: r });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/level-raw", async (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/level-raw', async (_req, res) => {
     try {
       const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
-      let ti = {};
-      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+      let ti: any = {};
+      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (_e: any) {}
       const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
       const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
       const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
         headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(15000),
       }).then((r) => r.text());
       const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
       if (!m) { res.json({ code: -1, message: '未解析到数据' }); return; }
-      const d = JSON.parse(m[1]);
+      const d = JSON.parse(m[1]!);
       const tasks = (d.taskList || []).filter((x) => String(x.title || '').includes('浏览'));
       res.json({ code: 0, data: { tasks, levelInfo: d.levelInfo || {} } });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/qqsign/level", async (_req, res) => {
+  ctx.router.getNoAuth('/qqsign/level', async (_req, res) => {
     try {
       const zone = await ctx.core.apis.UserApi.getCookies('qzone.qq.com');
-      let ti = {};
-      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (e) {}
+      let ti: any = {};
+      try { ti = await ctx.core.apis.UserApi.getCookies('ti.qq.com'); } catch (_e: any) {}
       const cookieStr = Object.entries({ ...zone, ...ti }).map(([k, v]) => k + '=' + v).join('; ');
       const ua = 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/109.0.0.0 Mobile Safari/537.36';
       const html = await fetch('https://ti.qq.com/qqlevel/index?_wv=3&_wwv=1&tab=7&source=1', {
         headers: { Cookie: cookieStr, 'User-Agent': ua, Accept: 'text/html' },
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(15000),
       }).then((r) => r.text());
       const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});/);
       if (!m) {
         res.json({ code: -1, message: '未解析到等级数据' });
         return;
       }
-      const d = JSON.parse(m[1]);
+      const d = JSON.parse(m[1]!);
       const lp = (d.levelInfo || {}).levelProgress || {};
       const oi = (d.levelInfo || {}).oriInfo || {};
       // 任务接口不带完成时间，这里记下每个任务首次变成已完成的时间，用于排序
@@ -3339,7 +3333,7 @@ Path: ${ctx.pluginPath}`
           awardRuleId: String(x.awardRuleId || ''),
           businessTaskId: String(x.businessTaskId || ''),
           uniqueTaskId: String(x.uniqueTaskId || ''),
-          doneAt: doneMap[taskKey] || 0
+          doneAt: doneMap[taskKey] || 0,
         };
       });
       const alive = new Set(tasks.map((t) => t.taskKey));
@@ -3353,70 +3347,70 @@ Path: ${ctx.pluginPath}`
           rank: Number(oi.oriRank) || 0,
           days: Number(lp.curLevelDays) || 0,
           totalDays: Number(lp.curLevelTotalDays) || 0,
-          tasks
-        }
+          tasks,
+        },
       });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 浏览好友说说：拉动态列表，逐个访问说说页（用于等级加速的「浏览十条」任务）
-  ctx.router.getNoAuth("/qqsign/browse", async (req, res) => {
+  ctx.router.getNoAuth('/qqsign/browse', async (req, res) => {
     try {
       const limit = Math.min(20, Math.max(1, Number(req.query.count) || 10));
       const result = await browseFriendFeeds(ctx, limit);
-      let claim = null;
+      let claim: any = null;
       try {
         claim = await claimLevelRewards(ctx);
-      } catch (e) {
+      } catch (e: any) {
         ctx.logger.warn('[等级] 浏览后领取失败: ' + ((e && e.message) || e));
       }
       res.json({ code: 0, data: { ...result, claim } });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/like/probe", async (_req, res) => {
+  ctx.router.getNoAuth('/like/probe', async (_req, res) => {
     try {
       res.json({ code: 0, data: await profileLikeRaw(ctx) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/like/today", async (_req, res) => {
+  ctx.router.getNoAuth('/like/today', async (_req, res) => {
     try {
       const voters = await todayVoters(ctx, { resolve: true });
       voters.sort((a, b) => (b.latestTime || 0) - (a.latestTime || 0));
       res.json({ code: 0, data: { total: voters.length, voters } });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/like/back", async (req, res) => {
+  ctx.router.getNoAuth('/like/back', async (req, res) => {
     try {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit || req.query.count) || 20));
       const perUser = Math.min(20, Math.max(1, Number(req.query.perUser) || Number(currentConfig.likeBackMaxPerUser) || 1));
       const matchReceived = String(req.query.matchReceived ?? (currentConfig.likeBackMatchReceived !== false ? '1' : '0')) !== '0';
       res.json({ code: 0, data: await likeBack(ctx, limit, { perUser, matchReceived }) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/like/daily/run", async (_req, res) => {
+  ctx.router.getNoAuth('/like/daily/run', async (_req, res) => {
     try {
       const data = await likeBackDailyTick(ctx, { force: true });
       res.json({ code: 0, data });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/like/send", async (req, res) => {
+  ctx.router.getNoAuth('/like/send', async (req, res) => {
     try {
       const uin = String(req.query.uin || '').replace(/\D/g, '');
       if (!uin) {
@@ -3425,24 +3419,24 @@ Path: ${ctx.pluginPath}`
       }
       const count = Math.min(20, Math.max(1, Number(req.query.count) || 1));
       res.json({ code: 0, data: await likeByUin(ctx, uin, count) });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
-  ctx.router.getNoAuth("/health", (_req, res) => {
+  ctx.router.getNoAuth('/health', (_req, res) => {
     res.json({
       code: 0,
       data: {
-        status: "ok",
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      }
+        status: 'ok',
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      },
     });
   });
 
   // 临时诊断：验证 QQ 空间取票与好友动态拉取是否可用
-  ctx.router.getNoAuth("/qzone/probe", async (_req, res) => {
-    const out = {};
+  ctx.router.getNoAuth('/qzone/probe', async (_req, res) => {
+    const out: any = {};
     try {
       const core = ctx.core;
       const uin = String((core.selfInfo || {}).uin || '');
@@ -3465,7 +3459,7 @@ Path: ${ctx.pluginPath}`
         return h & 0x7fffffff;
       };
       // 参考实现是带上全部 cookie，只有 skey/pskey 会被判为未授权
-      const cookieParts = [];
+      const cookieParts: any[] = [];
       for (const [k, v] of Object.entries(cookies || {})) {
         if (v === undefined || v === null || v === '') continue;
         cookieParts.push(k + '=' + String(v));
@@ -3486,18 +3480,18 @@ Path: ${ctx.pluginPath}`
           Origin: 'https://h5.qzone.qq.com',
           Referer: 'https://h5.qzone.qq.com/pc-qzone/index.html',
           'x-web-qua': 'V1_HT5_QZ_9.9.32_001_IDC_B',
-          'x-oidb': JSON.stringify({ uint32_command: '0x97e5', uint32_service_type: '0' })
+          'x-oidb': JSON.stringify({ uint32_command: '0x97e5', uint32_service_type: '0' }),
         },
         body: JSON.stringify({ refresh_id: uin + '_' + Date.now() }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(15000),
       });
       const text = await resp.text();
       out.httpStatus = resp.status;
       out.bodyLen = text.length;
-      let parsed = null;
+      let parsed: any = null;
       try {
         parsed = JSON.parse(text);
-      } catch (e) {
+      } catch (_e: any) {
         out.bodyHead = text.slice(0, 200);
       }
       if (parsed) {
@@ -3513,7 +3507,7 @@ Path: ${ctx.pluginPath}`
         }
       }
       res.json({ code: 0, data: out });
-    } catch (e) {
+    } catch (e: any) {
       out.error = String((e && e.message) || e);
       res.json({ code: -1, data: out, message: out.error });
     }
@@ -3521,22 +3515,22 @@ Path: ${ctx.pluginPath}`
 
   // 手动触发一轮秒赞（调试用）
   // 可选参数：maxAgeMin 覆盖时间窗口（分钟），limit 限制最多点赞几条
-  ctx.router.getNoAuth("/qzone/run", async (req, res) => {
+  ctx.router.getNoAuth('/qzone/run', async (req, res) => {
     try {
       const maxAgeMin = Number(req.query['maxAgeMin']);
       const limit = Number(req.query['limit']);
       const result = await qzoneLikeTick(ctx, {
         maxAgeMs: Number.isFinite(maxAgeMin) && maxAgeMin > 0 ? maxAgeMin * 60000 : undefined,
-        limit: Number.isFinite(limit) && limit > 0 ? limit : undefined
+        limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
       });
       res.json({ code: 0, data: result });
-    } catch (e) {
+    } catch (e: any) {
       res.json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 上传评论用图片（base64）
-  ctx.router.postNoAuth("/qzone/upload", async (req, res) => {
+  ctx.router.postNoAuth('/qzone/upload', async (req, res) => {
     try {
       const name = path.basename(String(req.body?.name || '')).replace(/[\\/]/g, '');
       const data = String(req.body?.base64 || '');
@@ -3554,13 +3548,13 @@ Path: ${ctx.pluginPath}`
       const safeName = Date.now() + '-' + (name.slice(-80) || 'image.png');
       fs.writeFileSync(path.join(dir, safeName), buf);
       res.json({ code: 0, data: { name: safeName } });
-    } catch (e) {
+    } catch (e: any) {
       res.json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 从图片链接添加（不依赖浏览器文件选择器）
-  ctx.router.postNoAuth("/qzone/upload-url", async (req, res) => {
+  ctx.router.postNoAuth('/qzone/upload-url', async (req, res) => {
     try {
       const raw = String(req.body?.url || '').trim();
       if (!/^https?:\/\//i.test(raw)) {
@@ -3570,13 +3564,13 @@ Path: ${ctx.pluginPath}`
       let host = '';
       try {
         host = new URL(raw).hostname.toLowerCase();
-      } catch (e) {
+      } catch (_e: any) {
         res.json({ code: -1, message: '链接格式不正确' });
         return;
       }
       try {
         await assertPublicHost(host);
-      } catch (e) {
+      } catch (e: any) {
         res.json({ code: -1, message: String((e && e.message) || '不允许内网地址') });
         return;
       }
@@ -3595,24 +3589,24 @@ Path: ${ctx.pluginPath}`
         res.json({ code: -1, message: '图片大小需在 10MB 内' });
         return;
       }
-      const ext = (type.split('/')[1] || 'jpg').split(';')[0].replace(/[^a-z0-9]/gi, '') || 'jpg';
+      const ext = ((type.split('/')[1] || 'jpg').split(';')[0] || 'jpg').replace(/[^a-z0-9]/gi, '') || 'jpg';
       const dir = qzoneImageDir(ctx);
       fs.mkdirSync(dir, { recursive: true });
       const safeName = Date.now() + '-url.' + ext;
       fs.writeFileSync(path.join(dir, safeName), buf);
       res.json({ code: 0, data: { name: safeName } });
-    } catch (e) {
+    } catch (e: any) {
       res.json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 列出已上传的评论图片
-  ctx.router.getNoAuth("/qzone/images", (_req, res) => {
+  ctx.router.getNoAuth('/qzone/images', (_req, res) => {
     res.json({ code: 0, data: qzoneImageList(ctx) });
   });
 
   // 删除已上传的图片
-  ctx.router.postNoAuth("/qzone/images/delete", async (req, res) => {
+  ctx.router.postNoAuth('/qzone/images/delete', async (req, res) => {
     try {
       const name = path.basename(String(req.body?.name || ''));
       if (!name || name === '.' || name === '..' || /[\\/]/.test(name)) {
@@ -3621,14 +3615,14 @@ Path: ${ctx.pluginPath}`
       }
       fs.rmSync(path.join(qzoneImageDir(ctx), name), { force: true });
       res.json({ code: 0 });
-    } catch (e) {
+    } catch (e: any) {
       res.json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 临时诊断：调用 SDK 红包服务端接口，看能否独立列出/拉取红包（绕开推送缺失）。确认后删除
-  ctx.router.getNoAuth("/probe", async (_req, res) => {
-    const out = {};
+  ctx.router.getNoAuth('/probe', async (_req, res) => {
+    const out: any = {};
     const ms = ctx.core?.context?.session?.getMsgService?.();
     out.hasMsgService = !!ms;
     const logPath = path.join(ctx.dataPath, 'redbag-apis.log');
@@ -3636,11 +3630,11 @@ Path: ${ctx.pluginPath}`
       try {
         const r = await Promise.race([
           fn(),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 6s')), 6000)),
+          new Promise((_resolve, reject) => setTimeout(() => reject(new Error('timeout 6s')), 6000)),
         ]);
         out[name] = { ok: true, result: r };
-        try { fs.appendFileSync(logPath, name + ' => ' + JSON.stringify(r, null, 2) + '\n---\n', 'utf-8'); } catch (e) {}
-      } catch (e) {
+        try { fs.appendFileSync(logPath, name + ' => ' + JSON.stringify(r, null, 2) + '\n---\n', 'utf-8'); } catch (_e: any) {}
+      } catch (e: any) {
         out[name] = { ok: false, error: String((e && e.message) || e) };
       }
     };
@@ -3652,51 +3646,51 @@ Path: ${ctx.pluginPath}`
   });
 
   // 临时诊断：触发会话激活，确认后删除
-  ctx.router.getNoAuth("/emoji/list", (_req, res) => {
+  ctx.router.getNoAuth('/emoji/list', (_req, res) => {
     res.json({ code: 0, data: readQQEmojiList() });
   });
 
-  ctx.router.getNoAuth("/emoji/icon", (req, res) => {
+  ctx.router.getNoAuth('/emoji/icon', (req, res) => {
     try {
-      const id = String(req.query.id || "").replace(/\D/g, "");
+      const id = String(req.query.id || '').replace(/\D/g, '');
       const dir = findQQEmojiDir();
-      const file = id && dir ? path.join(dir, id + ".png") : "";
+      const file = id && dir ? path.join(dir, id + '.png') : '';
       if (!file || !fs.existsSync(file)) {
         res.status(404).end();
         return;
       }
-      res.setHeader("Content-Type", "image/png");
-      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
       fs.createReadStream(file).pipe(res);
-    } catch (e) {
+    } catch (_e: any) {
       res.status(500).end();
     }
   });
 
-  ctx.router.getNoAuth("/activate", async (req, res) => {
+  ctx.router.getNoAuth('/activate', async (req, res) => {
     try {
-      const out = await activateGroupChats(ctx, String(req.query.scan || "") === "1");
+      const out = await activateGroupChats(ctx, String(req.query.scan || '') === '1');
       res.json({ code: 0, data: out });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
 
   // 临时诊断：触发红包重试，确认后删除
-  ctx.router.getNoAuth("/grab-test", async (_req, res) => {
+  ctx.router.getNoAuth('/grab-test', async (_req, res) => {
     try {
       const out = await runGrabVariants(ctx);
       res.json({ code: 0, data: out });
-    } catch (e) {
+    } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
   });
-  ctx.router.get("/call-plugin/:pluginId", (req, res) => {
+  ctx.router.get('/call-plugin/:pluginId', (req, res) => {
     const { pluginId } = req.params;
     if (!pluginId) {
       res.status(400).json({
         code: -1,
-        message: "Plugin ID is required"
+        message: 'Plugin ID is required',
       });
       return;
     }
@@ -3704,7 +3698,7 @@ Path: ${ctx.pluginPath}`
     if (!targetPlugin) {
       res.status(404).json({
         code: -1,
-        message: `Plugin '${pluginId}' not found or not loaded`
+        message: `Plugin '${pluginId}' not found or not loaded`,
       });
       return;
     }
@@ -3712,28 +3706,28 @@ Path: ${ctx.pluginPath}`
       code: 0,
       data: {
         pluginId,
-        hasInit: typeof targetPlugin.plugin_init === "function",
-        hasOnMessage: typeof targetPlugin.plugin_onmessage === "function",
-        hasOnEvent: typeof targetPlugin.plugin_onevent === "function",
-        hasCleanup: typeof targetPlugin.plugin_cleanup === "function",
+        hasInit: typeof targetPlugin.plugin_init === 'function',
+        hasOnMessage: typeof targetPlugin.plugin_onmessage === 'function',
+        hasOnEvent: typeof targetPlugin.plugin_onevent === 'function',
+        hasCleanup: typeof targetPlugin.plugin_cleanup === 'function',
         hasConfigSchema: Array.isArray(targetPlugin.plugin_config_schema),
-        hasConfigUI: Array.isArray(targetPlugin.plugin_config_ui)
-      }
+        hasConfigUI: Array.isArray(targetPlugin.plugin_config_ui),
+      },
     });
   });
   ctx.router.page({
-    path: "dashboard",
-    title: "插件仪表盘",
-    icon: "📊",
-    htmlFile: "webui/dashboard.html",
-    description: "查看内置插件的运行状态和配置"
+    path: 'dashboard',
+    title: '插件仪表盘',
+    icon: '📊',
+    htmlFile: 'webui/dashboard.html',
+    description: '查看内置插件的运行状态和配置',
   });
-  logger.info("WebUI 路由已注册:");
-  logger.info("  - API 路由(需认证): /api/Plugin/ext/" + ctx.pluginName + "/");
-  logger.info("  - API 路由(无认证): /plugin/" + ctx.pluginName + "/api/");
-  logger.info("  - 扩展页面: /plugin/" + ctx.pluginName + "/page/dashboard");
-  logger.info("  - 静态资源: /plugin/" + ctx.pluginName + "/files/static/");
-  logger.info("  - 内存资源: /plugin/" + ctx.pluginName + "/mem/dynamic/");
+  logger.info('WebUI 路由已注册:');
+  logger.info('  - API 路由(需认证): /api/Plugin/ext/' + ctx.pluginName + '/');
+  logger.info('  - API 路由(无认证): /plugin/' + ctx.pluginName + '/api/');
+  logger.info('  - 扩展页面: /plugin/' + ctx.pluginName + '/page/dashboard');
+  logger.info('  - 静态资源: /plugin/' + ctx.pluginName + '/files/static/');
+  logger.info('  - 内存资源: /plugin/' + ctx.pluginName + '/mem/dynamic/');
 };
 const plugin_get_config = async () => {
   return currentConfig;
@@ -3751,59 +3745,59 @@ const plugin_set_config = async (ctx, config) => {
         fs.mkdirSync(configDir, { recursive: true });
       }
       // 所有实例共用同一份设置，全量写入，改一处全部生效
-      fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, 2), "utf-8");
+      fs.writeFileSync(configPath, JSON.stringify(currentConfig, null, 2), 'utf-8');
       // 自己写的配置不算“其他实例修改”，同步 mtime 避免无意义的热加载日志
       cfgPathRef = configPath;
       try {
         cfgMtimeMs = fs.statSync(configPath).mtimeMs;
-      } catch (e) {}
-    } catch (e) {
-      logger?.error("Failed to save config", e);
+      } catch (_e: any) {}
+    } catch (e: any) {
+      logger?.error('Failed to save config', e);
       throw e;
     }
   }
 };
 const plugin_config_controller = async (_ctx, ui, initialConfig) => {
-  logger?.info("配置控制器已初始化", initialConfig);
-  if (initialConfig["apiUrl"]) {
-    await loadEndpointsForUrl(ui, initialConfig["apiUrl"]);
+  logger?.info('配置控制器已初始化', initialConfig);
+  if (initialConfig['apiUrl']) {
+    await loadEndpointsForUrl(ui, initialConfig['apiUrl']);
   }
   return () => {
-    logger?.info("配置控制器已清理");
+    logger?.info('配置控制器已清理');
   };
 };
 const plugin_on_config_change = async (_ctx, ui, key, value, _currentConfig) => {
   logger?.info(`配置字段变化: ${key} = ${value}`);
-  if (key === "apiUrl") {
+  if (key === 'apiUrl') {
     await loadEndpointsForUrl(ui, value);
   }
 };
-async function loadEndpointsForUrl(ui, apiUrl) {
+async function loadEndpointsForUrl (ui, apiUrl) {
   if (!apiUrl) {
-    ui.removeField("apiEndpoints");
+    ui.removeField('apiEndpoints');
     return;
   }
   const mockEndpoints = [
-    { label: `${apiUrl}/users`, value: "/users" },
-    { label: `${apiUrl}/posts`, value: "/posts" },
-    { label: `${apiUrl}/comments`, value: "/comments" },
-    { label: `${apiUrl}/albums`, value: "/albums" }
+    { label: `${apiUrl}/users`, value: '/users' },
+    { label: `${apiUrl}/posts`, value: '/posts' },
+    { label: `${apiUrl}/comments`, value: '/comments' },
+    { label: `${apiUrl}/albums`, value: '/albums' },
   ];
   const currentSchema = ui.getCurrentConfig();
-  if ("apiEndpoints" in currentSchema) {
-    ui.updateField("apiEndpoints", {
+  if ('apiEndpoints' in currentSchema) {
+    ui.updateField('apiEndpoints', {
       options: mockEndpoints,
-      description: `从 ${apiUrl} 加载的端点`
+      description: `从 ${apiUrl} 加载的端点`,
     });
   } else {
     ui.addField({
-      key: "apiEndpoints",
-      type: "multi-select",
-      label: "API Endpoints",
+      key: 'apiEndpoints',
+      type: 'multi-select',
+      label: 'API Endpoints',
       description: `从 ${apiUrl} 加载的端点`,
       options: mockEndpoints,
-      default: []
-    }, "apiUrl");
+      default: [],
+    }, 'apiUrl');
   }
 }
 // 从 JS 传过来的二进制字段可能是 Uint8Array、Buffer，也可能是 {"0":8,"1":2,...} 形式的普通对象，
@@ -3827,9 +3821,9 @@ function toBuf (v) {
 
 // 给可能挂死的 Promise 加超时（grabRedBag 在 msgSeq 类型不对时可能永不 resolve）
 function withTimeout (p, ms, label) {
-  let timer = null;
-  const timeout = new Promise(function (_res, rej) {
-    timer = setTimeout(function () { rej(new Error('timeout ' + ms + 'ms ' + label)); }, ms);
+  let timer: any = null;
+  const timeout = new Promise(function (_resolve, reject) {
+    timer = setTimeout(function () { reject(new Error('timeout ' + ms + 'ms ' + label)); }, ms);
   });
   return Promise.race([p, timeout]).finally(function () {
     // 无论先完成还是超时，都清掉定时器，避免残留计时器占用事件循环
@@ -3860,7 +3854,7 @@ async function activateGroupChats (ctx, scan) {
   let groups;
   try {
     groups = await groupApi.getGroups(true);
-  } catch (e) {
+  } catch (e: any) {
     ctx.logger.error('[会话激活] 获取群列表失败', e);
     return { error: 'getGroups failed' };
   }
@@ -3869,7 +3863,7 @@ async function activateGroupChats (ctx, scan) {
     return { error: 'bad group list' };
   }
 
-  const out = { total: groups.length, activated: 0, grabbed: [] };
+  const out: any = { total: groups.length, activated: 0, grabbed: [] };
   for (const g of groups) {
     const code = String(g.groupCode || g.groupCodeStr || '');
     if (!code) continue;
@@ -3895,7 +3889,7 @@ async function activateGroupChats (ctx, scan) {
           }
         }
       }
-    } catch (e) {
+    } catch (e: any) {
       ctx.logger.warn('[会话激活] 群 ' + code + ' 激活失败: ' + ((e && e.message) || e));
     }
   }
@@ -3904,7 +3898,7 @@ async function activateGroupChats (ctx, scan) {
 }
 
 // 用最近抓到的红包测试不同参数组合，找出能领取成功的那个
-async function runGrabVariants(ctx) {
+async function runGrabVariants (ctx): Promise<any> {
   if (!lastWallet || !lastWalletMsg) return { error: 'no cached wallet' };
 
   const msgService = ctx.core?.context?.session?.getMsgService?.();
@@ -3925,7 +3919,7 @@ async function runGrabVariants(ctx) {
     { name: 'msgSeq-num+buffer', recvUin: recvUinFor(msg, selfUin), recvType: msg.chatType, pcBody: pcBuf, index: idxBuf, msgSeq: Number(msg.msgSeq) },
   ];
 
-  const results = [];
+  const results: any[] = [];
   for (const v of variants) {
     const req = {
       recvUin: v.recvUin,
@@ -3952,7 +3946,7 @@ async function runGrabVariants(ctx) {
       ctx.logger.info('[红包重试] ' + v.name + ' => ' + JSON.stringify(ret));
       const code = ret && ret.grabRedBagRsp ? ret.grabRedBagRsp.result : -999;
       if (code === 0) break;
-    } catch (e) {
+    } catch (e: any) {
       results.push({ name: v.name, error: String((e && e.message) || e) });
       ctx.logger.error('[红包重试] ' + v.name + ' 抛错', e);
     }
@@ -3960,7 +3954,7 @@ async function runGrabVariants(ctx) {
   return { billNo: wallet.billNo, results };
 }
 
-async function handleGrabCommand(_ctx, event) {
+async function handleGrabCommand (_ctx, event) {
   const out = await runGrabVariants(_ctx);
   if (out.error) {
     await sendMessage(_ctx.actions, event, out.error, _ctx.adapterName, _ctx.pluginManager.config);
@@ -3980,7 +3974,7 @@ const plugin_onevent = async (ctx, event) => {
     if (!target) return;
     await ctx.core.apis.FriendApi.handleFriendRequest(target, true);
     ctx.logger.info('[好友] 已通过好友申请 uin=' + (event.user_id || ''));
-  } catch (e) {
+  } catch (e: any) {
     ctx.logger.warn('[好友] 自动通过失败: ' + ((e && e.message) || e));
   }
 };
@@ -4003,7 +3997,7 @@ async function likeByUid (ctx, uid, count = 1) {
   const code = Number(r && r.result);
   if (Number.isFinite(code) && code !== 0) {
     const err = new Error((r && r.errMsg) || ('点赞失败，错误码 ' + code));
-    err.code = code;
+    (err as any).code = code;
     throw err;
   }
   return { uid: String(uid), count: n, result: r };
@@ -4033,7 +4027,7 @@ async function profileLikeRaw (ctx) {
   return get(String(self.uid), 0, 50, 2);
 }
 
-function collectLikeVoters (raw, self = {}) {
+function collectLikeVoters (raw, self: any = {}) {
   const map = new Map();
   const infos = (raw && raw.info && raw.info.userLikeInfos) || [];
   for (const info of infos) {
@@ -4050,7 +4044,7 @@ function collectLikeVoters (raw, self = {}) {
           nick: String(u.nick || ''),
           todayCount: today,
           totalCount: Number(u.count) || 0,
-          latestTime: latest
+          latestTime: latest,
         });
       } else {
         prev.todayCount += today;
@@ -4074,11 +4068,11 @@ async function resolveVoterUin (ctx, voter) {
   try {
     const uin = String(await toUin(voter.uid) || '');
     if (uin && uin !== '0') voter.uin = uin;
-  } catch (e) {}
+  } catch (_e: any) {}
   return voter.uin;
 }
 
-async function todayVoters (ctx, options = {}) {
+async function todayVoters (ctx, options: any = {}) {
   const raw = await profileLikeRaw(ctx);
   const all = collectLikeVoters(raw, ctx.core.selfInfo || {});
   const list = all.filter((v) => v.todayCount > 0 || isTodaySec(v.latestTime));
@@ -4094,11 +4088,11 @@ function likeBackCountFor (voter, perUser, matchReceived) {
   return Math.min(cap, Math.max(1, Number(voter.todayCount) || 1));
 }
 
-async function likeBack (ctx, limit = 20, options = {}) {
+async function likeBack (ctx, limit = 20, options: any = {}) {
   const voters = await todayVoters(ctx, { resolve: true });
   const self = ctx.core.selfInfo || {};
-  const done = [];
-  const failed = [];
+  const done: any[] = [];
+  const failed: any[] = [];
   for (const v of voters) {
     if (done.length + failed.length >= limit) break;
     if (!v.uid || v.uid === self.uid) continue;
@@ -4106,7 +4100,7 @@ async function likeBack (ctx, limit = 20, options = {}) {
     try {
       await likeByUid(ctx, v.uid, count);
       done.push({ uid: v.uid, uin: v.uin || '', count, todayCount: v.todayCount, latestTime: v.latestTime });
-    } catch (e) {
+    } catch (e: any) {
       failed.push({ uid: v.uid, uin: v.uin || '', error: String((e && e.message) || e) });
       ctx.logger.warn('[回赞] 失败 ' + (v.uin || v.uid) + ': ' + ((e && e.message) || e));
     }
@@ -4122,7 +4116,7 @@ async function likeBack (ctx, limit = 20, options = {}) {
       for (const d of done) seen[d.uid] = Number(d.latestTime) || Math.floor(Date.now() / 1000);
       writeRunMark(ctx, seenName, seen);
     }
-  } catch (e) {}
+  } catch (_e: any) {}
   ctx.logger.info('[回赞] 完成 ' + done.length + ' 人，失败 ' + failed.length + ' 人');
   return { total: voters.length, liked: done.map((x) => x.uin || x.uid), detail: done, failed };
 }
@@ -4172,7 +4166,7 @@ async function likeBackAutoTick (ctx) {
         await likeByUid(ctx, v.uid, count);
         seen[v.uid] = Number(v.latestTime) || Math.floor(Date.now() / 1000);
         liked++;
-      } catch (e) {
+      } catch (e: any) {
         // 今日额度已满时不再每分钟重试，等明天自然恢复
         if (Number(e && e.code) === 20003) {
           seen[v.uid] = Number(v.latestTime) || Math.floor(Date.now() / 1000);
@@ -4188,7 +4182,7 @@ async function likeBackAutoTick (ctx) {
     writeRunMark(ctx, seenName, seen);
     if (liked) ctx.logger.info('[名片赞] 自动回赞 ' + liked + ' 人');
     return { liked, pending: pending.length };
-  } catch (e) {
+  } catch (e: any) {
     ctx.logger.warn('[名片赞] 自动回赞检查失败: ' + ((e && e.message) || e));
     return null;
   } finally {
@@ -4196,7 +4190,7 @@ async function likeBackAutoTick (ctx) {
   }
 }
 
-async function likeBackDailyTick (ctx, options = {}) {
+async function likeBackDailyTick (ctx, options: any = {}) {
   const flags = runningFlags();
   if (flags.likeBackDaily) return null;
   if (currentConfig.likeBackDailyEnabled !== true && !options.force) return null;
@@ -4205,12 +4199,12 @@ async function likeBackDailyTick (ctx, options = {}) {
   flags.likeBackDaily = true;
   try {
     const count = Math.min(20, Math.max(1, Number(currentConfig.likeBackDailyCount) || 1));
-    const out = { targets: targets.length, liked: [], failed: [] };
+    const out: any = { targets: targets.length, liked: [], failed: [] };
     for (const target of targets) {
       try {
         await likeByUin(ctx, target, count);
         out.liked.push(target);
-      } catch (e) {
+      } catch (e: any) {
         out.failed.push(target + ':' + ((e && e.message) || e));
         ctx.logger.warn('[名片赞] 定时点赞 ' + target + ' 失败: ' + ((e && e.message) || e));
       }
@@ -4218,7 +4212,7 @@ async function likeBackDailyTick (ctx, options = {}) {
     }
     ctx.logger.info('[名片赞] 定时点赞完成 ' + out.liked.length + '/' + targets.length);
     return out;
-  } catch (e) {
+  } catch (e: any) {
     ctx.logger.warn('[名片赞] 定时点赞失败: ' + ((e && e.message) || e));
     return null;
   } finally {
@@ -4230,7 +4224,7 @@ function startLikeBackLoop (ctx) {
   const autoTimer = trackTimer(setInterval(() => {
     try {
       likeBackAutoTick(ctx).catch(() => {});
-    } catch (e) {
+    } catch (e: any) {
       ctx.logger.warn('[名片赞] 自动回赞循环异常: ' + ((e && e.message) || e));
     }
   }, 60000));
@@ -4244,7 +4238,7 @@ function startLikeBackLoop (ctx) {
       likeBackDailyTick(ctx).then((r) => {
         if (r) writeRunMark(ctx, 'likeback-daily-last.json', { date: today });
       }).catch(() => {});
-    } catch (e) {
+    } catch (e: any) {
       ctx.logger.warn('[名片赞] 定时点赞循环异常: ' + ((e && e.message) || e));
     }
   }, 30000));
@@ -4312,7 +4306,7 @@ async function maybeReactEmojiLike (ctx, event) {
       if (ret && ret.result !== 0) {
         logger?.warn('[表情回应] 回应失败 seq=' + msgSeq + ' id=' + emojiId + ' code=' + ret.result + ' ' + (ret.errMsg || ''));
       }
-    } catch (e) {
+    } catch (e: any) {
       logger?.warn('[表情回应] 回应异常 id=' + emojiId + ': ' + ((e && e.message) || e));
     }
   }
@@ -4322,7 +4316,7 @@ const plugin_onmessage = async (_ctx, event) => {
   // ===== 表情回应 =====
   try {
     await maybeReactEmojiLike(_ctx, event);
-  } catch (e) {
+  } catch (e: any) {
     logger?.warn('[表情回应] 处理异常: ' + ((e && e.message) || e));
   }
 
@@ -4330,7 +4324,7 @@ const plugin_onmessage = async (_ctx, event) => {
   if (event.post_type === EventType.MESSAGE && /^#红包统计$/.test(String(event.raw_message || '').trim())) {
     try {
       await sendMessage(_ctx.actions, event, buildStatsMessage(_ctx), _ctx.adapterName, _ctx.pluginManager.config);
-    } catch (e) {
+    } catch (e: any) {
       logger?.warn('回复红包统计失败', e);
     }
     return;
@@ -4343,7 +4337,7 @@ const plugin_onmessage = async (_ctx, event) => {
     if (!grabOwner || grabSender !== grabOwner) return;
     try {
       await handleGrabCommand(_ctx, event);
-    } catch (e) {
+    } catch (e: any) {
       logger?.warn('[红包设置] 诊断命令失败: ' + ((e && e.message) || e));
     }
     return;
@@ -4374,7 +4368,7 @@ const plugin_onmessage = async (_ctx, event) => {
       const out = await runLevelAcceleration(_ctx);
       await sendMessage(_ctx.actions, event, formatLevelReport(out), _ctx.adapterName, _ctx.pluginManager.config);
       logger?.info('[等级] 指令触发完成');
-    } catch (e) {
+    } catch (e: any) {
       logger?.warn('[等级] 指令触发失败', e);
       await sendMessage(_ctx.actions, event, '#等级加速 执行失败：' + ((e && e.message) || e), _ctx.adapterName, _ctx.pluginManager.config);
     } finally {
@@ -4418,7 +4412,7 @@ const plugin_onmessage = async (_ctx, event) => {
       nick = nick || (event.sender && event.sender.nickname) || uin;
       const msg = nick + ' 的 QQ 等级：LV' + level + (icons ? '\n' + icons : '');
       await sendMessage(_ctx.actions, event, msg, _ctx.adapterName, _ctx.pluginManager.config);
-    } catch (e) {
+    } catch (e: any) {
       logger?.warn('查询等级失败', e);
       try {
         await sendMessage(_ctx.actions, event, '查询等级失败：' + ((e && e.message) || e), _ctx.adapterName, _ctx.pluginManager.config);
@@ -4430,52 +4424,111 @@ const plugin_onmessage = async (_ctx, event) => {
   if (currentConfig.enableReply === false) {
     return;
   }
-  const command = (currentConfig.command || "#hu").trim();
-  if (event.post_type !== EventType.MESSAGE || !command || event.raw_message.trim() !== command) {
+  const command = String(currentConfig.command || '#hu').trim();
+  const rawMessage = typeof event.raw_message === 'string' ? event.raw_message.trim() : '';
+  if (event.post_type !== EventType.MESSAGE || !command || rawMessage !== command) {
     return;
   }
   try {
+    const protocolLatencyPromise = measureProtocolLatency(_ctx);
     const versionInfo = await getVersionInfo(_ctx.actions, _ctx.adapterName, _ctx.pluginManager.config);
-    const coreVersion = versionInfo?.appVersion || process.env.HULIBOT_VERSION || "0.0.1";
-    const webVersion = process.env.HULIBOT_WEBUI_VERSION || "0.0.1";
-    let qqVersion = "未知";
+    const coreVersion = versionInfo?.appVersion || process.env['HULIBOT_VERSION'] || '0.0.1';
+    const webVersion = process.env['HULIBOT_WEBUI_VERSION'] || '0.0.1';
+    let qqVersion = '未知';
     try {
       const fullQQVersion = _ctx.core.context?.basicInfoWrapper?.getFullQQVersion?.();
-      if (typeof fullQQVersion === "string" && fullQQVersion) {
-        qqVersion = fullQQVersion.split("-")[0] || "未知";
+      if (typeof fullQQVersion === 'string' && fullQQVersion) {
+        qqVersion = fullQQVersion.split('-')[0] || '未知';
       }
     } catch {
-      qqVersion = "未知";
+      qqVersion = '未知';
     }
+    const protocolLatency = await protocolLatencyPromise;
     const message = [
-      "hulibot状态",
+      'hulibot状态',
       `版本: ${coreVersion}`,
       `web:${webVersion}`,
       `平台: ${process.platform}-${process.arch}`,
       `QQ:${qqVersion}`,
-      `运行时长: ${formatUptime(process.uptime() * 1e3)}`
-    ].join("\n");
+      `协议延迟: ${protocolLatency == null ? '不可用' : protocolLatency + 'ms'}`,
+      `运行时长: ${formatUptime(process.uptime() * 1e3)}`,
+    ].join('\n');
     await sendMessage(_ctx.actions, event, message, _ctx.adapterName, _ctx.pluginManager.config);
-    logger?.info("已回复运行状态");
-  } catch (error) {
-    logger?.error("处理消息时发生错误:", error);
+    logger?.info('已回复运行状态');
+  } catch (error: any) {
+    logger?.error('处理消息时发生错误:', error);
   }
 };
-async function getVersionInfo(actions, adapter, config) {
+const PROTOCOL_LATENCY_CACHE_MS = 5000;
+const PROTOCOL_LATENCY_FAIL_COOLDOWN_MS = 30000;
+let protocolLatencyCacheValue: number | null = null;
+let protocolLatencyCachedAt = 0;
+let protocolLatencyFailUntil = 0;
+let protocolLatencyPending: Promise<number | null> | null = null;
+
+function monotonicNowMs () {
+  if (typeof process.hrtime === 'function') {
+    const [seconds, nanoseconds] = process.hrtime();
+    return seconds * 1000 + nanoseconds / 1e6;
+  }
+  return Date.now();
+}
+
+async function measureProtocolLatency (ctx) {
+  const now = Date.now();
+  if (protocolLatencyCachedAt && now - protocolLatencyCachedAt < PROTOCOL_LATENCY_CACHE_MS) {
+    return protocolLatencyCacheValue;
+  }
+  if (now < protocolLatencyFailUntil) {
+    return null;
+  }
+  if (protocolLatencyPending) {
+    return protocolLatencyPending;
+  }
+
+  const pending = (async () => {
+    try {
+      const packetApi = ctx?.core?.apis?.PacketApi;
+      if (!packetApi || packetApi.available === false) return null;
+      const operation = packetApi.pkt?.operation;
+      if (!operation || typeof operation.FetchRkey !== 'function') return null;
+      const started = monotonicNowMs();
+      await operation.FetchRkey(3000);
+      const latency = Math.max(0, Math.round(monotonicNowMs() - started));
+      protocolLatencyCacheValue = latency;
+      protocolLatencyCachedAt = Date.now();
+      return latency;
+    } catch (error: any) {
+      protocolLatencyFailUntil = Date.now() + PROTOCOL_LATENCY_FAIL_COOLDOWN_MS;
+      ctx?.logger?.warn('协议延迟探测失败:', error);
+      return null;
+    }
+  })();
+
+  protocolLatencyPending = pending;
+  try {
+    return await pending;
+  } finally {
+    if (protocolLatencyPending === pending) {
+      protocolLatencyPending = null;
+    }
+  }
+}
+async function getVersionInfo (actions, adapter, config) {
   if (!actions) return null;
   try {
-    const data = await actions.call("get_version_info", void 0, adapter, config);
+    const data = await actions.call('get_version_info', undefined, adapter, config);
     return {
       appName: data.app_name,
       appVersion: data.app_version,
-      protocolVersion: data.protocol_version
+      protocolVersion: data.protocol_version,
     };
-  } catch (error) {
-    logger?.error("获取版本信息失败:", error);
+  } catch (error: any) {
+    logger?.error('获取版本信息失败:', error);
     return null;
   }
 }
-function formatUptime(ms) {
+function formatUptime (ms) {
   const seconds = Math.floor(ms / 1e3);
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
@@ -4490,17 +4543,17 @@ function formatUptime(ms) {
     return `${seconds}秒`;
   }
 }
-async function sendMessage(actions, event, message, adapter, config) {
+async function sendMessage (actions, event, message, adapter, config) {
   const params = {
     message,
     message_type: event.message_type,
-    ...event.message_type === "group" && event.group_id ? { group_id: String(event.group_id) } : {},
-    ...event.message_type === "private" && event.user_id ? { user_id: String(event.user_id) } : {}
+    ...event.message_type === 'group' && event.group_id ? { group_id: String(event.group_id) } : {},
+    ...event.message_type === 'private' && event.user_id ? { user_id: String(event.user_id) } : {},
   };
   try {
-    await actions.call("send_msg", params, adapter, config);
-  } catch (error) {
-    logger?.error("发送消息失败:", error);
+    await actions.call('send_msg', params, adapter, config);
+  } catch (error: any) {
+    logger?.error('发送消息失败:', error);
   }
 }
 
@@ -4513,7 +4566,7 @@ const plugin_cleanup = async () => {
       msgServiceRef.removeKernelMsgListener(String(msgListenerId));
       logger?.info('[红包探针] 已移除监听 id=' + msgListenerId);
     }
-  } catch (e) {
+  } catch (e: any) {
     logger?.warn('[红包探针] 移除监听失败: ' + ((e && e.message) || e));
   }
   msgListenerId = null;
@@ -4523,7 +4576,7 @@ const plugin_cleanup = async () => {
       imageTamperObApiRef.sendMsgWithOb11UniqueId = imageTamperObOrig;
       delete imageTamperObApiRef.__hulibotImageTamperObVersion;
     }
-  } catch (e) {}
+  } catch (_e: any) {}
   imageTamperObApiRef = null;
   imageTamperObOrig = null;
   try {
@@ -4531,7 +4584,7 @@ const plugin_cleanup = async () => {
       imageTamperCoreApiRef.sendMsg = imageTamperCoreOrig;
       delete imageTamperCoreApiRef.__hulibotImageTamperCoreVersion;
     }
-  } catch (e) {}
+  } catch (_e: any) {}
   imageTamperCoreApiRef = null;
   imageTamperCoreOrig = null;
 };
