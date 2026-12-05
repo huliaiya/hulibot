@@ -73,6 +73,8 @@ const SystemInfoItem: React.FC<SystemInfoItemProps> = ({
 
 export interface NewVersionTipProps {
   currentVersion?: string;
+  currentCommit?: string;
+  currentBuildTime?: string;
 }
 
 // 更新状态类型
@@ -82,9 +84,11 @@ type UpdateStatus = 'idle' | 'updating' | 'success' | 'error';
 const UpdateDialogContent: React.FC<{
   currentVersion: string;
   latestVersion: string;
+  latestLabel?: string;
   status: UpdateStatus;
   errorMessage?: string;
-}> = ({ currentVersion, latestVersion, status, errorMessage }) => {
+}> = ({ currentVersion, latestVersion, latestLabel, status, errorMessage }) => {
+  const targetLabel = latestLabel || `v${latestVersion}`;
   return (
     <div className='space-y-6'>
       {/* 版本对比 */}
@@ -108,9 +112,9 @@ const UpdateDialogContent: React.FC<{
 
         <div className='flex flex-col items-center gap-2 min-w-0 w-full sm:w-auto'>
           <span className='text-xs text-primary-500 font-medium uppercase tracking-wider'>最新版本</span>
-          <Tooltip content={`v${latestVersion}`}>
+          <Tooltip content={targetLabel}>
             <Chip size='md' color='primary' variant='shadow' classNames={{ content: 'font-mono font-bold text-sm truncate max-w-[120px] sm:max-w-[160px]' }}>
-              v{latestVersion}
+              {targetLabel}
             </Chip>
           </Tooltip>
         </div>
@@ -187,17 +191,38 @@ const UpdateDialogContent: React.FC<{
 };
 
 const NewVersionTip = (props: NewVersionTipProps) => {
-  const { currentVersion } = props;
+  const { currentVersion, currentCommit, currentBuildTime } = props;
   const dialog = useDialog();
-  const { data: latestVersion, error } = useRequest(WebUIManager.getLatestTag, {
+  const { data: latestVersion } = useRequest(WebUIManager.getLatestTag, {
     cacheKey: 'hulibot-latest-tag',
     staleTime: 10 * 60 * 1000,
     cacheTime: 30 * 60 * 1000,
   });
+  const { data: actionData } = useRequest(
+    () => WebUIManager.getAllReleases({ page: 1, pageSize: 1, type: 'action' }),
+    {
+      cacheKey: 'hulibot-latest-action',
+      staleTime: 10 * 60 * 1000,
+      cacheTime: 30 * 60 * 1000,
+    }
+  );
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
 
-  // 使用 SemVer 规范比较版本号
-  if (error || !latestVersion || !currentVersion || !hasNewVersion(currentVersion, latestVersion)) {
+  const latestAction = actionData?.versions?.[0];
+  const actionIsNewer = !!(
+    latestAction?.createdAt &&
+    currentBuildTime &&
+    new Date(latestAction.createdAt).getTime() > new Date(currentBuildTime).getTime() &&
+    (!currentCommit || !latestAction.headSha || latestAction.headSha !== currentCommit)
+  );
+  const releaseIsNewer = !!(latestVersion && currentVersion && hasNewVersion(currentVersion, latestVersion));
+
+  const targetVersion = actionIsNewer ? latestAction!.tag : releaseIsNewer ? latestVersion : undefined;
+  const targetLabel = actionIsNewer
+    ? (latestAction!.headSha ? `最新提交 ${latestAction!.headSha.slice(0, 7)}` : latestAction!.tag)
+    : (latestVersion ? `v${latestVersion}` : '');
+
+  if (!currentVersion || !targetVersion) {
     return null;
   }
 
@@ -205,7 +230,11 @@ const NewVersionTip = (props: NewVersionTipProps) => {
     setUpdateStatus('updating');
 
     try {
-      await WebUIManager.UpdateHulibot();
+      if (actionIsNewer) {
+        await WebUIManager.UpdateHulibotToVersion(targetVersion, false);
+      } else {
+        await WebUIManager.UpdateHulibot();
+      }
       setUpdateStatus('success');
       // 显示更新成功对话框
       dialog.alert({
@@ -213,7 +242,8 @@ const NewVersionTip = (props: NewVersionTipProps) => {
         content: (
           <UpdateDialogContent
             currentVersion={currentVersion}
-            latestVersion={latestVersion}
+            latestVersion={targetVersion}
+            latestLabel={targetLabel}
             status='success'
           />
         ),
@@ -230,7 +260,8 @@ const NewVersionTip = (props: NewVersionTipProps) => {
         content: (
           <UpdateDialogContent
             currentVersion={currentVersion}
-            latestVersion={latestVersion}
+            latestVersion={targetVersion}
+            latestLabel={targetLabel}
             status='error'
             errorMessage={errMessage}
           />
@@ -247,7 +278,8 @@ const NewVersionTip = (props: NewVersionTipProps) => {
       content: (
         <UpdateDialogContent
           currentVersion={currentVersion}
-          latestVersion={latestVersion}
+          latestVersion={targetVersion}
+          latestLabel={targetLabel}
           status='idle'
         />
       ),
@@ -1244,7 +1276,17 @@ const HulibotVersion: React.FC<HulibotVersionProps> = ({ hasBackground = false }
                 </Tooltip>
               )
         }
-        endContent={isDockerDeploy ? undefined : <NewVersionTip currentVersion={currentVersion} />}
+        endContent={
+          isDockerDeploy
+            ? undefined
+            : (
+              <NewVersionTip
+                currentVersion={currentVersion}
+                currentCommit={packageData?.commit}
+                currentBuildTime={packageData?.buildTime}
+              />
+            )
+        }
       />
       {isVersionModalOpen && (
         <Modal

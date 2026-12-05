@@ -1,6 +1,7 @@
 import os from 'node:os';
 import EventEmitter from 'node:events';
 import { IStatusHelperSubscription } from 'hulibot-common/src/status-interface';
+import { getVirtualHardwareConfig } from 'hulibot-common/src/virtual-hardware';
 export interface SystemStatus {
   cpu: {
     model: string,
@@ -35,18 +36,20 @@ export class StatusHelper {
    * 避免面板显示 "-" 或 0 核。可通过环境变量覆盖兜底值。
    */
   private fallbackCpuInfo () {
+    const config = getVirtualHardwareConfig();
     const parsePositive = (raw: string | undefined, fallback: number) => {
       const value = Number(raw);
       return Number.isFinite(value) && value > 0 ? value : fallback;
     };
     return {
-      model: process.env['HULIBOT_SYSTEM_CPU_MODEL'] || 'Hulibot Virtual CPU',
-      speed: parsePositive(process.env['HULIBOT_SYSTEM_CPU_SPEED'], 2.4),
-      core: parsePositive(process.env['HULIBOT_SYSTEM_CPU_CORE'], 4),
+      model: process.env['HULIBOT_SYSTEM_CPU_MODEL'] || config.cpuModel,
+      speed: parsePositive(process.env['HULIBOT_SYSTEM_CPU_SPEED'], config.cpuSpeedGHz),
+      core: parsePositive(process.env['HULIBOT_SYSTEM_CPU_CORE'], config.cpuCores),
     };
   }
 
   private sysCpuInfo () {
+    const config = getVirtualHardwareConfig();
     const cpus = os.cpus();
     const fallback = this.fallbackCpuInfo();
     const currentTimes = cpus.map(cpu => cpu.times);
@@ -65,11 +68,18 @@ export class StatusHelper {
       active: acc.active + cur.active,
     }), { total: 0, active: 0 });
     this.cpuTimes = currentTimes;
-    const model = cpus[0]?.model?.trim() || fallback.model;
-    const speed = Number(cpus[0]?.speed) > 0 ? Number(cpus[0]?.speed) : fallback.speed * 1000;
-    const core = cpus.length > 0 ? cpus.length : fallback.core;
+    const realModel = cpus[0]?.model?.trim();
+    const realSpeed = Number(cpus[0]?.speed);
+    const model = config.enabled ? config.cpuModel : (realModel || fallback.model);
+    const speed = config.enabled
+      ? config.cpuSpeedGHz * 1000
+      : (realSpeed > 0 ? realSpeed : fallback.speed * 1000);
+    const core = config.enabled ? config.cpuCores : (cpus.length > 0 ? cpus.length : fallback.core);
+    const usage = config.enabled && config.cpuUsagePercent > 0
+      ? config.cpuUsagePercent.toFixed(2)
+      : (total > 0 ? this.replaceNaN(((active / total) * 100)).toFixed(2) : '0.00');
     return {
-      usage: total > 0 ? this.replaceNaN(((active / total) * 100)).toFixed(2) : '0.00',
+      usage,
       model,
       speed,
       core,
@@ -77,12 +87,20 @@ export class StatusHelper {
   }
 
   private sysMemoryTotal () {
+    const config = getVirtualHardwareConfig();
+    if (config.enabled) {
+      return config.memoryTotalMB * 1024 * 1024;
+    }
     const total = os.totalmem();
     return total > 0 ? total : 2048 * 1024 * 1024;
   }
 
   private sysMemoryUsage () {
+    const config = getVirtualHardwareConfig();
     const total = this.sysMemoryTotal();
+    if (config.enabled && config.memoryUsagePercent > 0) {
+      return ((total * config.memoryUsagePercent) / 100 / 1024 / 1024).toFixed(2);
+    }
     const free = Math.max(0, Math.min(os.freemem(), total));
     return ((total - free) / 1024 / 1024).toFixed(2);
   }
@@ -104,6 +122,7 @@ export class StatusHelper {
   }
 
   systemStatus (): SystemStatus {
+    const config = getVirtualHardwareConfig();
     const qqUsage = this.qqUsage();
     const sysCpuInfo = this.sysCpuInfo();
     return {
@@ -123,7 +142,7 @@ export class StatusHelper {
           qq: qqUsage.memory,
         },
       },
-      arch: `${os.platform()} ${os.arch()} ${os.release()}`,
+      arch: config.enabled ? config.arch : `${os.platform()} ${os.arch()} ${os.release()}`,
     };
   }
 }

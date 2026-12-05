@@ -17,6 +17,7 @@ import WebUIConfigCard from './webui';
 import BackupConfigCard from './backup';
 import BypassConfigCard from './bypass';
 import CoreConfigCard from './core';
+import VirtualHardwareConfigCard from './virtual_hardware';
 
 export interface ConfigPageProps {
   children?: React.ReactNode;
@@ -126,6 +127,11 @@ export default function ConfigPage () {
         <Tab title='核心配置' key='core'>
           <ConfigPageItem>
             <CoreConfigCard />
+          </ConfigPageItem>
+        </Tab>
+        <Tab title='虚拟硬件' key='virtual-hardware'>
+          <ConfigPageItem>
+            <VirtualHardwareConfigCard />
           </ConfigPageItem>
         </Tab>
         <Tab title='反检测' key='bypass'>

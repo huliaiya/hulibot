@@ -18,6 +18,7 @@ export const GetWebUIConfigHandler: RequestHandler = async (_, res) => {
       ipWhitelist: config.ipWhitelist || [],
       ipBlacklist: config.ipBlacklist || [],
       enableXForwardedFor: config.enableXForwardedFor || false,
+      virtualHardware: config.virtualHardware,
     });
   } catch (error) {
     const msg = (error as Error).message;
@@ -93,7 +94,7 @@ export const GetClientIPHandler: RequestHandler = async (req, res) => {
 // 更新WebUI基础配置
 export const UpdateWebUIConfigHandler: RequestHandler = async (req, res) => {
   try {
-    const { host, port, loginRate, disableWebUI, accessControlMode, ipWhitelist, ipBlacklist, enableXForwardedFor } = req.body;
+    const { host, port, loginRate, disableWebUI, accessControlMode, ipWhitelist, ipBlacklist, enableXForwardedFor, virtualHardware } = req.body;
 
     const updateConfig: any = {};
 
@@ -151,6 +152,41 @@ export const UpdateWebUIConfigHandler: RequestHandler = async (req, res) => {
         return sendError(res, 'enableXForwardedFor必须是布尔值');
       }
       updateConfig.enableXForwardedFor = enableXForwardedFor;
+    }
+
+    if (virtualHardware !== undefined) {
+      if (typeof virtualHardware !== 'object' || virtualHardware === null || Array.isArray(virtualHardware)) {
+        return sendError(res, 'virtualHardware必须是对象');
+      }
+
+      const vh = virtualHardware as Record<string, unknown>;
+
+      if (vh['enabled'] !== undefined && typeof vh['enabled'] !== 'boolean') {
+        return sendError(res, 'virtualHardware.enabled必须是布尔值');
+      }
+      if (vh['cpuModel'] !== undefined && typeof vh['cpuModel'] !== 'string') {
+        return sendError(res, 'virtualHardware.cpuModel必须是字符串');
+      }
+      if (vh['arch'] !== undefined && typeof vh['arch'] !== 'string') {
+        return sendError(res, 'virtualHardware.arch必须是字符串');
+      }
+
+      const numberRules: Array<[string, number, number, string]> = [
+        ['cpuCores', 1, 256, 'virtualHardware.cpuCores必须是1-256之间的数字'],
+        ['cpuSpeedGHz', 0.1, 20, 'virtualHardware.cpuSpeedGHz必须是0.1-20之间的数字'],
+        ['cpuUsagePercent', 0, 100, 'virtualHardware.cpuUsagePercent必须是0-100之间的数字'],
+        ['memoryTotalMB', 128, 1048576, 'virtualHardware.memoryTotalMB必须是128-1048576之间的数字'],
+        ['memoryUsagePercent', 0, 100, 'virtualHardware.memoryUsagePercent必须是0-100之间的数字'],
+      ];
+
+      for (const [key, min, max, message] of numberRules) {
+        const value = vh[key];
+        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+          return sendError(res, message);
+        }
+      }
+
+      updateConfig.virtualHardware = virtualHardware;
     }
 
     await WebUiConfig.UpdateWebUIConfig(updateConfig);

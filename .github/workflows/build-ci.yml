@@ -1,0 +1,85 @@
+name: Build CI
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '9'
+
+jobs:
+  build:
+    name: Build latest commit artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4.3.0
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Resolve metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        env:
+          HULIBOT_VERSION: ${{ steps.meta.outputs.version }}
+          HULIBOT_COMMIT: ${{ github.sha }}
+          HULIBOT_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          pnpm build:webui
+          pnpm build:shell
+          pnpm build:framework
+          pnpm build:plugin-builtin
+
+      - name: Package release assets
+        run: node .github/scripts/package-release.mjs --tag "v${{ steps.meta.outputs.version }}" --out ./release-assets
+
+      - name: Prepare artifact contents
+        run: |
+          mkdir -p action-artifacts/shell action-artifacts/framework
+          unzip -q release-assets/Hulibot.Shell.zip -d action-artifacts/shell
+          unzip -q release-assets/Hulibot.Framework.zip -d action-artifacts/framework
+
+      - name: Upload Shell artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hulibot.Shell
+          path: action-artifacts/shell
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload Framework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hulibot.Framework
+          path: action-artifacts/framework
+          retention-days: 3
+          if-no-files-found: error

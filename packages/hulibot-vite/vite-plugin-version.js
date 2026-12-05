@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
+import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -56,9 +57,23 @@ export default function vitePluginHulibotVersion () {
   const owner = 'huliaiya';
   const repo = 'hulibot';
   const maxAgeMs = 24 * 60 * 60 * 1000; // cache 1 day
-  // CI 构建时可通过环境变量直接指定版本号
+  // CI 构建时可通过环境变量直接指定版本号与构建信息
   const envVersion = process.env.HULIBOT_VERSION;
   const fallbackVersion = '1.0.0-dev';
+
+  function resolveCommit () {
+    if (process.env.HULIBOT_COMMIT) return process.env.HULIBOT_COMMIT;
+    if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
+    try {
+      return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function resolveBuildTime () {
+    return process.env.HULIBOT_BUILD_TIME || new Date().toISOString();
+  }
 
   fs.mkdirSync(pluginDir, { recursive: true });
 
@@ -151,12 +166,16 @@ export default function vitePluginHulibotVersion () {
 
     async config (userConfig) {
       const tag = await getVersion();
-      console.log(`[vite-plugin-hulibot-version] Using version: ${tag}`);
+      const commit = resolveCommit();
+      const buildTime = resolveBuildTime();
+      console.log(`[vite-plugin-hulibot-version] Using version: ${tag}, commit: ${commit || '(unknown)'}, buildTime: ${buildTime}`);
       lastTag = tag;
       return {
         define: {
           ...(userConfig.define || {}),
           'import.meta.env.VITE_HULIBOT_VERSION': JSON.stringify(tag),
+          'import.meta.env.VITE_HULIBOT_COMMIT': JSON.stringify(commit),
+          'import.meta.env.VITE_HULIBOT_BUILD_TIME': JSON.stringify(buildTime),
         },
       };
     },

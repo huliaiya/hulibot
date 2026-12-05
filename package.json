@@ -2,7 +2,7 @@
   "name": "hulibot",
   "private": true,
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.0.8",
   "scripts": {
     "build:shell": "pnpm --filter hulibot-shell run build || exit 1",
     "build:shell:dev": "pnpm --filter hulibot-shell run build:dev || exit 1",

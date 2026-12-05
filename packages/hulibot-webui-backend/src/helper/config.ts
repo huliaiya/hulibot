@@ -6,6 +6,7 @@ import fs, { constants } from 'node:fs/promises';
 
 import { resolve } from 'node:path';
 
+import { DEFAULT_VIRTUAL_HARDWARE, setVirtualHardwareConfig } from '@/hulibot-common/src/virtual-hardware';
 import { deepMerge } from '../utils/object';
 import { themeType, LEGACY_PINK_PRIMARY, LEGACY_BLUE_PRIMARY, blueThemeOverrides } from '../types/theme';
 import { getRandomToken } from '../utils/url';
@@ -33,6 +34,16 @@ const WebUiConfigSchema = Type.Object({
   ipBlacklist: Type.Array(Type.String(), { default: [] }),
   // 是否启用 X-Forwarded-For 获取真实IP
   enableXForwardedFor: Type.Boolean({ default: false }),
+  virtualHardware: Type.Object({
+    enabled: Type.Boolean({ default: DEFAULT_VIRTUAL_HARDWARE.enabled }),
+    cpuModel: Type.String({ default: DEFAULT_VIRTUAL_HARDWARE.cpuModel }),
+    cpuCores: Type.Number({ default: DEFAULT_VIRTUAL_HARDWARE.cpuCores }),
+    cpuSpeedGHz: Type.Number({ default: DEFAULT_VIRTUAL_HARDWARE.cpuSpeedGHz }),
+    cpuUsagePercent: Type.Number({ default: DEFAULT_VIRTUAL_HARDWARE.cpuUsagePercent }),
+    memoryTotalMB: Type.Number({ default: DEFAULT_VIRTUAL_HARDWARE.memoryTotalMB }),
+    memoryUsagePercent: Type.Number({ default: DEFAULT_VIRTUAL_HARDWARE.memoryUsagePercent }),
+    arch: Type.String({ default: DEFAULT_VIRTUAL_HARDWARE.arch }),
+  }, { default: DEFAULT_VIRTUAL_HARDWARE }),
   // 是否启用双因素认证（2FA）
   enable2FA: Type.Boolean({ default: false }),
   // TOTP 密钥
@@ -124,6 +135,7 @@ export class WebUiConfigWrapper {
         // 首次读取内存中是没有token的，需要进行一层兜底
         token: getInitialWebUiToken() || parsedConfig.token,
       };
+      setVirtualHardwareConfig(this.WebUiConfigData.virtualHardware);
       return this.WebUiConfigData;
     } catch (e) {
       console.log('读取配置文件失败', e);
@@ -132,6 +144,7 @@ export class WebUiConfigWrapper {
         ...defaultConfig,
         token: getInitialWebUiToken() || defaultConfig.token,
       };
+      setVirtualHardwareConfig(this.WebUiConfigData.virtualHardware);
       return this.WebUiConfigData;
     }
   }
@@ -144,6 +157,7 @@ export class WebUiConfigWrapper {
     const updatedConfig = this.validateAndApplyDefaults(mergedConfig);
     await this.writeConfig(configPath, updatedConfig);
     this.WebUiConfigData = updatedConfig;
+    setVirtualHardwareConfig(updatedConfig.virtualHardware);
   }
 
   /**

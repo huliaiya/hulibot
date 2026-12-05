@@ -1,6 +1,12 @@
 // @ts-ignore
 export const hulibotVersion = (typeof import.meta?.env !== 'undefined' && import.meta.env.VITE_HULIBOT_VERSION) || '1.0.0-dev';
 
+// @ts-ignore
+export const hulibotCommit = (typeof import.meta?.env !== 'undefined' && import.meta.env.VITE_HULIBOT_COMMIT) || '';
+
+// @ts-ignore
+export const hulibotBuildTime = (typeof import.meta?.env !== 'undefined' && import.meta.env.VITE_HULIBOT_BUILD_TIME) || '';
+
 /**
  * SemVer 2.0 正则表达式
  * 格式: 主版本号.次版本号.修订号[-先行版本号][+版本编译信息]

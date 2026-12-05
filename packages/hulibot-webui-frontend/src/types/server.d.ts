@@ -29,6 +29,8 @@ interface PackageInfo {
   scripts: Record<string, string>;
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
+  commit?: string;
+  buildTime?: string;
 }
 
 interface SystemStatus {
@@ -185,6 +187,17 @@ interface ThemeConfig {
   fontMode?: string;
 }
 
+interface VirtualHardwareConfig {
+  enabled: boolean;
+  cpuModel: string;
+  cpuCores: number;
+  cpuSpeedGHz: number;
+  cpuUsagePercent: number;
+  memoryTotalMB: number;
+  memoryUsagePercent: number;
+  arch: string;
+}
+
 interface WebUIConfig {
   host: string;
   port: number;
@@ -194,4 +207,5 @@ interface WebUIConfig {
   ipWhitelist: string[];
   ipBlacklist: string[];
   enableXForwardedFor: boolean;
+  virtualHardware: VirtualHardwareConfig;
 }

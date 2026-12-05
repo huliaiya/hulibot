@@ -120,6 +120,7 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -137,6 +138,8 @@ jobs:
       - name: Build
         env:
           HULIBOT_VERSION: ${{ steps.ver.outputs.version }}
+          HULIBOT_COMMIT: ${{ github.sha }}
+          HULIBOT_BUILD_TIME: ${{ steps.ver.outputs.build_time }}
         run: |
           pnpm build:webui
           pnpm build:shell

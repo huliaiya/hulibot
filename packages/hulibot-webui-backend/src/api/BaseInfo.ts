@@ -4,6 +4,7 @@ import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 import { sendSuccess } from '@/hulibot-webui-backend/src/utils/response';
 import { WebUiConfig } from '@/hulibot-webui-backend/index';
 import { getLatestTag, getAllTags, compareSemVer } from 'hulibot-common/src/helper';
+import { hulibotBuildTime, hulibotCommit } from 'hulibot-common/src/version';
 import { getLatestActionArtifacts, getMirrorConfig } from '@/hulibot-common/src/mirror';
 import { HulibotCoreWorkingEnv } from '@/hulibot-webui-backend/src/types';
 import { RequestUtil } from 'hulibot-common/src/request';
@@ -34,7 +35,11 @@ async function getPrivateReleases (authHeader: string): Promise<Array<{ tag_name
 
 export const GetHulibotVersion: RequestHandler = (_, res) => {
   const data = WebUiDataRuntime.GetHulibotVersion();
-  sendSuccess(res, { version: data });
+  sendSuccess(res, {
+    version: data,
+    commit: hulibotCommit,
+    buildTime: hulibotBuildTime,
+  });
 };
 export const GetDeployMode: RequestHandler = (_req, res) => {
   const mode = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();
