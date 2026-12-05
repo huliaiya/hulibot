@@ -22,6 +22,8 @@ export const HulibotConfigSchema = Type.Object({
   consoleLog: Type.Boolean({ default: true }),
   fileLogLevel: Type.String({ default: 'debug' }),
   consoleLogLevel: Type.String({ default: 'info' }),
+  errorLog: Type.Boolean({ default: true }),
+  errorLogRetentionDays: Type.Number({ default: 7, minimum: 1, maximum: 365 }),
   packetBackend: Type.String({ default: 'auto' }),
   packetServer: Type.String({ default: '' }),
   o3HookMode: Type.Number({ default: 0 }),

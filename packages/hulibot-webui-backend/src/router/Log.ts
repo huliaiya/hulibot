@@ -3,6 +3,9 @@ import {
   LogHandler,
   LogListHandler,
   LogRealTimeHandler,
+  ErrorLogInfoHandler,
+  ErrorLogExportHandler,
+  ErrorLogClearHandler,
   CreateTerminalHandler,
   GetTerminalListHandler,
   CloseTerminalHandler,
@@ -14,6 +17,9 @@ const router: Router = Router();
 router.get('/GetLog', LogHandler);
 router.get('/GetLogList', LogListHandler);
 router.get('/GetLogRealTime', LogRealTimeHandler);
+router.get('/GetErrorLogInfo', ErrorLogInfoHandler);
+router.get('/ExportErrorLog', ErrorLogExportHandler);
+router.post('/ClearErrorLog', ErrorLogClearHandler);
 
 // 终端相关路由
 router.get('/terminal/list', GetTerminalListHandler);

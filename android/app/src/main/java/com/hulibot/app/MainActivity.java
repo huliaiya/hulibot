@@ -2,9 +2,11 @@ package com.hulibot.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -15,12 +17,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -28,6 +32,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.hulibot.app.ui.BlurUtil;
 import com.hulibot.app.ui.GlassNavBar;
 import com.hulibot.app.ui.Miui;
 import com.hulibot.app.ui.MiuiSwitch;
@@ -38,6 +43,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 应用主界面。底部为液态玻璃导航栏，三个页面：
@@ -56,6 +64,7 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 1;
     private static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
+    private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
     private static final int NAV_HEIGHT_DP = 104;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,14 +94,30 @@ public class MainActivity extends Activity {
     private MiuiSwitch notifSwitch;
     private MiuiSwitch batterySwitch;
     private MiuiSwitch autoScrollSwitch;
+    private MiuiSwitch liquidGlassSwitch;
+    private boolean liquidGlass;
+    private TextView privilegeStatus;
 
     private TextView updateStatus;
+    private MiuiSwitch clashSwitch;
+    private EditText clashSubInput;
+    private TextView clashStatusView;
+    private TextView clashNodeView;
+    private MiuiSwitch clashRotateSwitch;
+    private final ExecutorService clashExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean clashBusy;
+    private boolean killedForExternalProxy;
     private UpdateManager updateManager;
     private File pendingUpdateApk;
     private boolean waitingInstallPermission;
 
-    private FrameLayout vpnOverlay;
-    private boolean vpnBlocked;
+    private final Runnable navBackdropTask = new Runnable() {
+        @Override
+        public void run() {
+            captureNavBackdropNow();
+        }
+    };
+
     private final Runnable vpnWatchdog = new Runnable() {
         @Override
         public void run() {
@@ -117,6 +142,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
+        liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, false);
+        PrivilegeManager.init(this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Miui.BACKGROUND);
@@ -132,6 +159,7 @@ public class MainActivity extends Activity {
         content.addView(settingsPage);
 
         nav = new GlassNavBar(this);
+        nav.setLiquidGlassEnabled(liquidGlass);
         FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         navParams.gravity = Gravity.BOTTOM;
@@ -140,11 +168,6 @@ public class MainActivity extends Activity {
         navParams.bottomMargin = Miui.dp(this, 16);
         root.addView(nav, navParams);
 
-        vpnOverlay = buildVpnOverlay();
-        vpnOverlay.setVisibility(View.GONE);
-        root.addView(vpnOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
         setContentView(root);
 
         startedAt = System.currentTimeMillis();
@@ -152,9 +175,14 @@ public class MainActivity extends Activity {
         nav.setOnTabSelectedListener(this::onTabSelected);
         nav.addOnLayoutChangeListener((view, left, top, right, bottom,
                                        oldLeft, oldTop, oldRight, oldBottom) -> nav.post(this::applyNavInsets));
+        content.getViewTreeObserver().addOnScrollChangedListener(this::refreshNavBackdrop);
         applyTab(0);
         nav.select(0, false);
 
+        if (ProxyGuard.isExternalProxyActive(this)) {
+            shutdownForExternalProxy();
+            return;
+        }
         startRuntimeService();
         tick();
         maybeRequestPermissionsOnFirstLaunch();
@@ -163,108 +191,52 @@ public class MainActivity extends Activity {
         handler.postDelayed(this::checkForUpdates, 5000L);
     }
 
-    private FrameLayout buildVpnOverlay() {
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(Miui.BACKGROUND);
-        overlay.setClickable(true);
-        overlay.setFocusable(true);
-        overlay.setOnClickListener(v -> {
-            // 拦截所有点击，VPN 开启期间不允许操作任何功能
-        });
-
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_HORIZONTAL);
-        column.setPadding(Miui.dp(this, 36), Miui.dp(this, 24),
-                Miui.dp(this, 36), Miui.dp(this, 24));
-        FrameLayout.LayoutParams columnParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        columnParams.gravity = Gravity.CENTER;
-        overlay.addView(column, columnParams);
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(android.R.drawable.ic_lock_lock);
-        icon.setColorFilter(Miui.ACCENT);
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(
-                Miui.dp(this, 64), Miui.dp(this, 64));
-        column.addView(icon, iconParams);
-
-        TextView title = Miui.text(this, "检测到 VPN", 22, Miui.TEXT_PRIMARY, true);
-        title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleParams.topMargin = Miui.dp(this, 22);
-        column.addView(title, titleParams);
-
-        TextView body = Miui.text(this,
-                "本应用禁止在 VPN 环境下使用\n请先关闭系统 VPN 或代理类 VPN 应用",
-                14, Miui.TEXT_SECONDARY, false);
-        body.setGravity(Gravity.CENTER);
-        body.setLineSpacing(Miui.dp(this, 5), 1f);
-        LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bodyParams.topMargin = Miui.dp(this, 14);
-        column.addView(body, bodyParams);
-
-        TextView hint = Miui.text(this, "关闭 VPN 后将自动恢复，无需重启应用",
-                12, Miui.TEXT_SECONDARY, false);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintParams.topMargin = Miui.dp(this, 10);
-        column.addView(hint, hintParams);
-
-        return overlay;
-    }
-
     private void refreshVpnBlock() {
-        if (vpnOverlay == null) {
+        if (killedForExternalProxy || destroyed) {
             return;
         }
-        boolean vpn = isVpnActive();
-        if (vpn == vpnBlocked) {
-            return;
-        }
-        vpnBlocked = vpn;
-        vpnOverlay.setVisibility(vpn ? View.VISIBLE : View.GONE);
-        if (vpn) {
-            vpnOverlay.bringToFront();
-            if (webView != null) {
-                webView.setEnabled(false);
-            }
-        } else if (webView != null) {
-            webView.setEnabled(true);
+        if (ProxyGuard.isExternalProxyActive(this)) {
+            shutdownForExternalProxy();
         }
     }
 
-    private boolean isVpnActive() {
-        ConnectivityManager manager =
-                (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (manager == null) {
-            return false;
+    /**
+     * 外部代理/VPN 一律禁止：停止运行环境、内置 Clash 与所有子进程，然后结束应用进程。
+     */
+    private void shutdownForExternalProxy() {
+        if (killedForExternalProxy) {
+            return;
         }
-        Network active = manager.getActiveNetwork();
-        if (active != null) {
-            NetworkCapabilities caps = manager.getNetworkCapabilities(active);
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                return true;
+        killedForExternalProxy = true;
+        RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止所有进程并退出应用");
+        try {
+            HulibotService.shutdownAll(this);
+            ClashProxyManager.stop(this);
+        } catch (Throwable ignored) {
+        }
+        handler.removeCallbacksAndMessages(null);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                finishAndRemoveTask();
+            } else {
+                finish();
             }
+        } catch (Throwable ignored) {
         }
-        Network[] networks = manager.getAllNetworks();
-        if (networks != null) {
-            for (Network network : networks) {
-                NetworkCapabilities caps = manager.getNetworkCapabilities(network);
-                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    return true;
-                }
+        new Thread(() -> {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             }
-        }
-        return false;
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }, "hulibot-exit").start();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        clashExecutor.shutdownNow();
         handler.removeCallbacks(vpnWatchdog);
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
@@ -395,12 +367,50 @@ public class MainActivity extends Activity {
             refreshSettings();
             tick();
         }
-        refreshNavBackdrop();
+        if (liquidGlass) {
+            handler.removeCallbacks(navBackdropTask);
+            handler.postDelayed(navBackdropTask, 260L);
+        }
     }
 
     private void refreshNavBackdrop() {
-        // 底部导航栏改用确定性柔光玻璃，不再对页面内容做截图模糊（内容多为白色卡片，
-        // 模糊后会在玻璃内形成明显白色色带）。此方法保留以兼容既有调用点。
+        if (!liquidGlass || nav == null) {
+            return;
+        }
+        handler.removeCallbacks(navBackdropTask);
+        handler.postDelayed(navBackdropTask, 90L);
+    }
+
+    /**
+     * 把导航栏正后方的页面内容截成小图，交给 GlassNavBar 做 GPU 模糊 / 放大柔化。
+     * 只截取导航栏大小并降采样，避免每次滚动都全屏截图。
+     */
+    private void captureNavBackdropNow() {
+        if (destroyed || nav == null || content == null) {
+            return;
+        }
+        if (!liquidGlass) {
+            nav.setBackdrop(null);
+            return;
+        }
+        View page = currentTab == 0 ? homePage
+                : currentTab == 1 ? browserPage
+                : currentTab == 2 ? settingsPage : null;
+        if (page != null && page.getAlpha() < 0.98f) {
+            handler.removeCallbacks(navBackdropTask);
+            handler.postDelayed(navBackdropTask, 120L);
+            return;
+        }
+        int width = nav.getWidth();
+        int height = nav.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        Bitmap shot = BlurUtil.captureRegion(content, nav.getLeft(), nav.getTop(),
+                width, height, 4);
+        if (shot != null) {
+            nav.setBackdrop(shot);
+        }
     }
 
     /**
@@ -800,6 +810,23 @@ public class MainActivity extends Activity {
         TextView title = Miui.text(this, "设置", 30, Miui.TEXT_PRIMARY, true);
         column.addView(title);
 
+        // 界面
+        column.addView(Miui.sectionTitle(this, "界面"));
+        LinearLayout glassCard = Miui.card(this);
+        liquidGlassSwitch = addSwitchRow(glassCard, "液态玻璃导航栏",
+                "实时模糊导航栏背后的内容（Android 12+ 为 GPU 模糊）", (view, checked) -> {
+                    liquidGlass = checked;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_LIQUID_GLASS, checked).apply();
+                    nav.setLiquidGlassEnabled(checked);
+                    if (checked) {
+                        refreshNavBackdrop();
+                    } else {
+                        nav.setBackdrop(null);
+                    }
+                });
+        column.addView(glassCard);
+
         // 保活 / 权限
         column.addView(Miui.sectionTitle(this, "保活与权限"));
         LinearLayout keepCard = Miui.card(this);
@@ -821,10 +848,16 @@ public class MainActivity extends Activity {
         keepCard.addView(Miui.divider(this));
         keepCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage, 0xFF7C4DFF,
                 "自启动 / 后台运行", "机型相关的系统设置，需手动开启", true, v -> openAppSettings()));
+        keepCard.addView(Miui.divider(this));
+        privilegeStatus = Miui.text(this, "检测中…", 14, Miui.TEXT_SECONDARY, false);
+        LinearLayout privilegeRow = Miui.valueRow(this, "Root / Shizuku 保活", privilegeStatus);
+        privilegeRow.setClickable(true);
+        privilegeRow.setOnClickListener(v -> requestPrivilege());
+        keepCard.addView(privilegeRow);
         column.addView(keepCard);
 
         TextView hint = Miui.text(this,
-                "首次进入已自动申请通知与电池优化权限。自启动需在系统设置中手动允许，避免运行环境被清理。",
+                "首次进入已自动申请通知与电池优化权限。Root 或 Shizuku 可用时点击上方一行自动加固后台与自启动；两者同时存在时优先选择 Root。",
                 12, Miui.TEXT_SECONDARY, false);
         hint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(hint);
@@ -863,6 +896,84 @@ public class MainActivity extends Activity {
                 Miui.text(this, "hulibot.log", 14, Miui.TEXT_SECONDARY, false)));
         column.addView(runtimeCard);
 
+        // 内置代理（Clash）
+        column.addView(Miui.sectionTitle(this, "内置代理（Clash）"));
+        LinearLayout clashCard = Miui.card(this);
+        clashSwitch = addSwitchRow(clashCard, "启用内置代理",
+                "仅允许内置 Clash 内核，检测到外部代理会立即退出", (view, checked) -> {
+                    boolean wasEnabled = ClashProxyManager.isEnabled(this);
+                    ClashProxyManager.setEnabled(this, checked);
+                    if (checked) {
+                        setClashStatus("正在启动内置代理…");
+                        clashExecutor.execute(() -> {
+                            ClashProxyManager.restart(this);
+                            runOnUiThread(() -> {
+                                refreshClashUi();
+                                if (!wasEnabled) {
+                                    restartRuntime();
+                                }
+                            });
+                        });
+                    } else {
+                        clashExecutor.execute(() -> {
+                            ClashProxyManager.stop(this);
+                            runOnUiThread(() -> {
+                                refreshClashUi();
+                                if (wasEnabled) {
+                                    restartRuntime();
+                                }
+                            });
+                        });
+                    }
+                });
+        clashCard.addView(Miui.divider(this));
+
+        LinearLayout subBox = new LinearLayout(this);
+        subBox.setOrientation(LinearLayout.VERTICAL);
+        subBox.setPadding(Miui.dp(this, 18), Miui.dp(this, 14),
+                Miui.dp(this, 18), Miui.dp(this, 14));
+        subBox.addView(Miui.text(this, "Clash 订阅链接", 15, Miui.TEXT_PRIMARY, false));
+        TextView subHint = Miui.text(this,
+                "仅支持 Clash YAML（proxies:），其他内核格式会被拒绝",
+                12, Miui.TEXT_SECONDARY, false);
+        subHint.setPadding(0, Miui.dp(this, 3), 0, Miui.dp(this, 8));
+        subBox.addView(subHint);
+        clashSubInput = Miui.input(this, "https://example.com/clash.yaml");
+        clashSubInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        clashSubInput.setText(ClashProxyManager.getSubscription(this));
+        subBox.addView(clashSubInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        clashCard.addView(subBox);
+        clashCard.addView(Miui.divider(this));
+
+        clashCard.addView(Miui.actionRow(this, android.R.drawable.stat_sys_download_done,
+                0xFF00A24A, "保存订阅并重启代理", "下载并校验 Clash YAML，然后应用所选节点",
+                true, v -> saveClashSubscription()));
+        clashCard.addView(Miui.divider(this));
+
+        clashNodeView = Miui.text(this, "未选择", 14, Miui.TEXT_SECONDARY, false);
+        clashCard.addView(Miui.valueRow(this, "当前节点", clashNodeView));
+        clashCard.addView(Miui.divider(this));
+        clashCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_sort_by_size,
+                0xFF3482FF, "选择订阅节点", "手动指定出口节点，立即切换 IP",
+                true, v -> showClashNodePicker()));
+        clashCard.addView(Miui.divider(this));
+        clashRotateSwitch = addSwitchRow(clashCard, "节点自动轮换",
+                "每 10 分钟随机切换，降低出口 IP 固定风险",
+                (view, checked) -> ClashProxyManager.setAutoRotate(this, checked));
+        clashStatusView = Miui.text(this, "未启用", 12, Miui.TEXT_SECONDARY, false);
+        clashStatusView.setPadding(Miui.dp(this, 18), Miui.dp(this, 12),
+                Miui.dp(this, 18), Miui.dp(this, 12));
+        clashCard.addView(clashStatusView);
+        column.addView(clashCard);
+
+        TextView clashHint = Miui.text(this,
+                "内置代理只把 QQ 与运行环境流量转发到本地 Clash 内核；不会创建系统 VPN。"
+                        + "检测到外部 VPN 或全局代理时，应用会立即停止全部进程并退出。",
+                12, Miui.TEXT_SECONDARY, false);
+        clashHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
+        column.addView(clashHint);
+
         TextView restart = Miui.pillButton(this, "重启运行环境", false, v -> restartRuntime());
         LinearLayout.LayoutParams restartParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -876,6 +987,118 @@ public class MainActivity extends Activity {
         column.addView(clear, clearParams);
 
         return page;
+    }
+
+    private void setClashStatus(String text) {
+        if (clashStatusView != null) {
+            clashStatusView.setText(text);
+        }
+    }
+
+    private void refreshClashUi() {
+        if (clashSwitch != null) {
+            clashSwitch.setChecked(ClashProxyManager.isEnabled(this), false);
+        }
+        if (clashSubInput != null && !clashSubInput.hasFocus()) {
+            clashSubInput.setText(ClashProxyManager.getSubscription(this));
+        }
+        if (clashRotateSwitch != null) {
+            clashRotateSwitch.setChecked(ClashProxyManager.isAutoRotate(this), false);
+        }
+        if (clashNodeView != null) {
+            String node = ClashProxyManager.getSelectedNode(this);
+            clashNodeView.setText(node == null || node.isEmpty() ? "未选择" : node);
+        }
+        if (clashStatusView != null) {
+            clashStatusView.setText(ClashProxyManager.status());
+        }
+    }
+
+    private void saveClashSubscription() {
+        if (clashBusy) {
+            return;
+        }
+        String url = clashSubInput == null ? "" : clashSubInput.getText().toString().trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            setClashStatus("订阅地址必须以 http:// 或 https:// 开头");
+            return;
+        }
+        clashBusy = true;
+        final boolean wasEnabled = ClashProxyManager.isEnabled(this);
+        setClashStatus("正在下载并校验 Clash 订阅…");
+        clashExecutor.execute(() -> {
+            try {
+                ClashProxyManager.updateSubscription(this, url);
+                ClashProxyManager.setSubscription(this, url);
+                ClashProxyManager.setEnabled(this, true);
+                ClashProxyManager.restart(this);
+                String result = ClashProxyManager.status();
+                List<String> nodes = ClashProxyManager.listNodes(this);
+                runOnUiThread(() -> {
+                    clashBusy = false;
+                    refreshClashUi();
+                    setClashStatus(result + (nodes.isEmpty() ? " · 未读取到节点" : " · 节点 " + nodes.size() + " 个"));
+                    Toast.makeText(this, "Clash 订阅已更新", Toast.LENGTH_SHORT).show();
+                    if (!wasEnabled) {
+                        restartRuntime();
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    clashBusy = false;
+                    setClashStatus("订阅失败：" + e.getMessage());
+                    Toast.makeText(this, "订阅失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void showClashNodePicker() {
+        if (clashBusy) {
+            return;
+        }
+        if (!ClashProxyManager.isActive()) {
+            setClashStatus("内置代理未运行，请先启用并保存订阅");
+            return;
+        }
+        clashBusy = true;
+        setClashStatus("正在读取订阅节点…");
+        clashExecutor.execute(() -> {
+            List<String> nodes = ClashProxyManager.listNodes(this);
+            String current = ClashProxyManager.currentNode(this);
+            runOnUiThread(() -> {
+                clashBusy = false;
+                if (nodes.isEmpty()) {
+                    setClashStatus("未读取到节点，请检查订阅或稍后重试");
+                    return;
+                }
+                setClashStatus(ClashProxyManager.status());
+                String[] items = nodes.toArray(new String[0]);
+                int checked = -1;
+                for (int i = 0; i < items.length; i++) {
+                    if (items[i].equals(current)) {
+                        checked = i;
+                        break;
+                    }
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("选择 Clash 节点")
+                        .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                            String node = items[which];
+                            dialog.dismiss();
+                            setClashStatus("正在切换到 " + node + "…");
+                            clashExecutor.execute(() -> {
+                                boolean ok = ClashProxyManager.selectNode(this, node);
+                                runOnUiThread(() -> {
+                                    refreshClashUi();
+                                    setClashStatus(ok ? "已切换节点：" + node : "切换节点失败，请重试");
+                                });
+                            });
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        });
     }
 
     private MiuiSwitch addSwitchRow(LinearLayout card, String label, String subtitle,
@@ -916,6 +1139,13 @@ public class MainActivity extends Activity {
         if (batterySwitch != null) {
             batterySwitch.setChecked(isIgnoringBatteryOptimizations(), false);
         }
+        if (liquidGlassSwitch != null) {
+            liquidGlassSwitch.setChecked(liquidGlass, false);
+        }
+        if (privilegeStatus != null) {
+            privilegeStatus.setText(PrivilegeManager.statusSummary(this));
+        }
+        refreshClashUi();
         if (settingsStatus != null) {
             String service = HulibotService.getStatus();
             if (webLoaded) {
@@ -959,6 +1189,7 @@ public class MainActivity extends Activity {
         }
         if (currentTab == 2) {
             refreshSettings();
+            refreshNavBackdrop();
             scheduleTick();
             return;
         }
@@ -982,6 +1213,7 @@ public class MainActivity extends Activity {
                 if (currentTab == 1) {
                     openBrowser();
                 }
+                refreshNavBackdrop();
                 if (currentTab == 0 || currentTab == 1) {
                     scheduleTick();
                 }
@@ -1157,6 +1389,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void requestPrivilege() {
+        if (destroyed) {
+            return;
+        }
+        Toast.makeText(this, "正在检测 Root / Shizuku…", Toast.LENGTH_SHORT).show();
+        PrivilegeManager.enableBest(this, (mode, message) -> {
+            if (destroyed) {
+                return;
+            }
+            refreshSettings();
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        });
+    }
+
     private void openAppSettings() {
         try {
             Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -1181,9 +1427,6 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (vpnBlocked) {
-            return;
-        }
         if (currentTab == 1 && webView != null && webView.canGoBack()) {
             webView.goBack();
             return;

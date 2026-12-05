@@ -11,6 +11,8 @@ import { deepMerge } from '../utils/object';
 import { themeType, LEGACY_PINK_PRIMARY, LEGACY_BLUE_PRIMARY, blueThemeOverrides } from '../types/theme';
 import { getRandomToken } from '../utils/url';
 
+const MAX_ERROR_LOG_EXPORT_BYTES = 20 * 1024 * 1024;
+
 // 限制尝试端口的次数，避免死循环
 // 定义配置的类型
 const WebUiConfigSchema = Type.Object({
@@ -222,6 +224,98 @@ export class WebUiConfigWrapper {
       return await fs.readFile(logPath, 'utf-8');
     }
     return '';
+  }
+
+  private isErrorLogFile (filename: string): boolean {
+    return /^error-\d{4}-\d{2}-\d{2}\.log$/.test(filename);
+  }
+
+  private async getErrorLogFiles (): Promise<string[]> {
+    const logsPath = resolve(webUiPathWrapper.logsPath);
+    const logsExist = await fs
+      .access(logsPath, constants.F_OK)
+      .then(() => true)
+      .catch(() => false);
+    if (!logsExist) {
+      return [];
+    }
+    return (await fs.readdir(logsPath))
+      .filter((file) => this.isErrorLogFile(file))
+      .sort();
+  }
+
+  // 获取错误日志文件列表和总大小
+  async GetErrorLogInfo (): Promise<{
+    files: Array<{ name: string; size: number; mtimeMs: number; }>;
+    totalSize: number;
+  }> {
+    const logsPath = resolve(webUiPathWrapper.logsPath);
+    const fileNames = await this.getErrorLogFiles();
+    const files: Array<{ name: string; size: number; mtimeMs: number; }> = [];
+    for (const name of fileNames) {
+      try {
+        const stats = await fs.stat(resolve(logsPath, name));
+        files.push({ name, size: stats.size, mtimeMs: stats.mtimeMs });
+      } catch {
+        // 文件可能在读取列表后被清理，跳过即可
+      }
+    }
+    return {
+      files,
+      totalSize: files.reduce((sum, file) => sum + file.size, 0),
+    };
+  }
+
+  // 导出全部错误日志
+  async ExportErrorLogs (): Promise<string> {
+    const logsPath = resolve(webUiPathWrapper.logsPath);
+    const fileNames = await this.getErrorLogFiles();
+    if (fileNames.length === 0) {
+      return '# 暂无错误日志\n';
+    }
+    const sections: string[] = [
+      `# hulibot 错误日志导出时间：${new Date().toISOString()}`,
+      `# 文件数量：${fileNames.length}`,
+      '',
+    ];
+    let totalBytes = 0;
+    let truncated = false;
+    for (const name of fileNames) {
+      const filePath = resolve(logsPath, name);
+      let size = 0;
+      try {
+        size = (await fs.stat(filePath)).size;
+      } catch {
+        continue;
+      }
+      if (totalBytes + size > MAX_ERROR_LOG_EXPORT_BYTES) {
+        truncated = true;
+        break;
+      }
+      const content = await fs.readFile(filePath, 'utf-8');
+      totalBytes += Buffer.byteLength(content, 'utf-8');
+      sections.push(`# ===== ${name} =====`, content.replace(/\s*$/, ''), '');
+    }
+    if (truncated) {
+      sections.push(`# 导出内容超过 ${MAX_ERROR_LOG_EXPORT_BYTES} 字节，已截断，请清理旧错误日志后重试`);
+    }
+    return sections.join('\n');
+  }
+
+  // 清空错误日志
+  async ClearErrorLogs (): Promise<number> {
+    const logsPath = resolve(webUiPathWrapper.logsPath);
+    const fileNames = await this.getErrorLogFiles();
+    let deleted = 0;
+    for (const name of fileNames) {
+      try {
+        await fs.unlink(resolve(logsPath, name));
+        deleted++;
+      } catch {
+        // 单个文件删除失败时继续处理其它文件
+      }
+    }
+    return deleted;
   }
 
   // 获取字体文件夹内的字体列表

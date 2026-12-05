@@ -2,12 +2,18 @@ package com.hulibot.app.ui;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -21,8 +27,8 @@ import android.widget.TextView;
  * HyperOS 风格底部导航栏：柔光玻璃浮层 + 顶部高光 + 浮起阴影，
  * 选中项在图标后绘制一枚会滑动回弹的圆角方块。
  *
- * 刻意不依赖对页面内容做截图模糊：内容多为白色卡片，模糊后会在玻璃内形成
- * 明显的白色色带。这里改用确定性的半透明渐变玻璃，观感稳定且不随页面变化。
+ * 默认使用确定性的半透明渐变玻璃，观感稳定且不随页面变化；设置中开启
+ * 「液态玻璃导航栏」后，改为实时截取导航栏背后的内容并做 GPU/降采样模糊。
  */
 public class GlassNavBar extends LinearLayout {
 
@@ -42,8 +48,16 @@ public class GlassNavBar extends LinearLayout {
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint indicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
+    private final Rect backdropSrc = new Rect();
+    private final Rect backdropDst = new Rect();
+    private final Path clipPath = new Path();
     private final float radius;
+
+    private Bitmap backdrop;
+    private Object backdropNode;
+    private boolean liquidGlass;
 
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final TextView[] labelViews = new TextView[TAB_COUNT];
@@ -59,6 +73,9 @@ public class GlassNavBar extends LinearLayout {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         radius = Miui.dp(context, 26);
+        ColorMatrix saturation = new ColorMatrix();
+        saturation.setSaturation(1.28f);
+        backdropPaint.setColorFilter(new ColorMatrixColorFilter(saturation));
         setPadding(Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6));
         setElevation(Miui.dp(context, 14));
         setClipToOutline(false);
@@ -109,9 +126,44 @@ public class GlassNavBar extends LinearLayout {
         this.listener = listener;
     }
 
-    /** 兼容旧接口：不再使用内容截图作为背景，忽略传入值。 */
-    public void setBackdrop(android.graphics.Bitmap bitmap) {
-        // no-op：背景改为确定性渐变玻璃
+    /** 设置导航栏背后的内容快照；传入 null 回退到确定性渐变玻璃。 */
+    public void setBackdrop(Bitmap bitmap) {
+        backdrop = bitmap;
+        rebuildBackdropNode();
+        invalidate();
+    }
+
+    /** 开启后使用实时背景模糊（液态玻璃）；关闭时保持原来的柔光渐变玻璃。 */
+    public void setLiquidGlassEnabled(boolean enabled) {
+        liquidGlass = enabled;
+        if (enabled) {
+            rebuildBackdropNode();
+        } else {
+            discardBackdropNode();
+        }
+        invalidate();
+    }
+
+    public boolean isLiquidGlassEnabled() {
+        return liquidGlass;
+    }
+
+    private void discardBackdropNode() {
+        if (backdropNode != null) {
+            BackdropNode.discard(backdropNode);
+            backdropNode = null;
+        }
+    }
+
+    private void rebuildBackdropNode() {
+        discardBackdropNode();
+        int w = getWidth();
+        int h = getHeight();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || backdrop == null || w <= 0 || h <= 0) {
+            return;
+        }
+        backdropNode = BackdropNode.create(backdrop, w, h, backdropPaint,
+                Miui.dp(getContext(), 22));
     }
 
     public int getSelectedIndex() {
@@ -182,6 +234,7 @@ public class GlassNavBar extends LinearLayout {
         if (target >= 0) {
             indicatorCenter = target;
         }
+        rebuildBackdropNode();
     }
 
     @Override
@@ -191,6 +244,7 @@ public class GlassNavBar extends LinearLayout {
             indicatorAnimator.cancel();
             indicatorAnimator = null;
         }
+        discardBackdropNode();
     }
 
     @Override
@@ -199,9 +253,33 @@ public class GlassNavBar extends LinearLayout {
         int h = getHeight();
         rect.set(0, 0, w, h);
 
-        // 柔光玻璃主体：自上而下由略亮的白过渡到略透的白，保证前景可读。
-        glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                new int[]{0xF7FFFFFF, 0xF0F4F6F9}, null, Shader.TileMode.CLAMP));
+        boolean drewBackdrop = false;
+        if (liquidGlass && backdrop != null) {
+            canvas.save();
+            clipPath.reset();
+            clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropNode != null) {
+                BackdropNode.draw(backdropNode, canvas);
+                drewBackdrop = true;
+            } else {
+                backdropSrc.set(0, 0, backdrop.getWidth(), backdrop.getHeight());
+                backdropDst.set(0, 0, w, h);
+                canvas.drawBitmap(backdrop, backdropSrc, backdropDst, backdropPaint);
+                drewBackdrop = true;
+            }
+            canvas.restore();
+        }
+
+        // 液态玻璃：只铺一层很淡的染色，让背后的实时模糊透出来；
+        // 普通模式继续使用接近不透明的柔光渐变，保证前景可读。
+        if (drewBackdrop) {
+            glassPaint.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0x73FFFFFF, 0x45F4F6F9}, null, Shader.TileMode.CLAMP));
+        } else {
+            glassPaint.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[]{0xF7FFFFFF, 0xF0F4F6F9}, null, Shader.TileMode.CLAMP));
+        }
         canvas.drawRoundRect(rect, radius, radius, glassPaint);
         glassPaint.setShader(null);
 
@@ -233,6 +311,33 @@ public class GlassNavBar extends LinearLayout {
             indicatorPaint.setStyle(Paint.Style.FILL);
             indicatorPaint.setColor(0x1F3482FF);
             canvas.drawRoundRect(block, corner, corner, indicatorPaint);
+        }
+    }
+
+    /**
+     * 把 RenderNode / RenderEffect 隔离在独立类里，避免 minSdk 26 的旧设备在类校验阶段
+     * 解析 Android 12+ 才有的类型。
+     */
+    private static final class BackdropNode {
+        static Object create(Bitmap bitmap, int width, int height, Paint paint, float blur) {
+            android.graphics.RenderNode node = new android.graphics.RenderNode("hulibot-nav-backdrop");
+            node.setPosition(0, 0, width, height);
+            android.graphics.RecordingCanvas canvas = node.beginRecording(width, height);
+            Rect src = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
+            Rect dst = new Rect(0, 0, width, height);
+            canvas.drawBitmap(bitmap, src, dst, paint);
+            node.endRecording();
+            node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                    blur, blur, Shader.TileMode.CLAMP));
+            return node;
+        }
+
+        static void draw(Object node, Canvas canvas) {
+            canvas.drawRenderNode((android.graphics.RenderNode) node);
+        }
+
+        static void discard(Object node) {
+            ((android.graphics.RenderNode) node).discardDisplayList();
         }
     }
 }

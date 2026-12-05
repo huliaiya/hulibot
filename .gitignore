@@ -49,4 +49,5 @@ packages/hulibot-develop/config/.env
 /android/app/src/main/assets/rootfs.tar.gz
 /android/app/src/main/assets/rootfs.tar.zst
 /android/app/src/main/assets/rootfs.tgz
+/android/app/src/main/assets/mihomo.gz
 /android/app/src/main/jniLibs/

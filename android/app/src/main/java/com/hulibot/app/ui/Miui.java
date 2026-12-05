@@ -209,6 +209,20 @@ public final class Miui {
         return row;
     }
 
+    /** 单行输入框，沿用卡片内浅灰底与大圆角。 */
+    public static android.widget.EditText input(Context context, String hint) {
+        android.widget.EditText input = new android.widget.EditText(context);
+        input.setTextSize(14);
+        input.setTextColor(TEXT_PRIMARY);
+        input.setHintTextColor(TEXT_TERTIARY);
+        input.setHint(hint);
+        input.setSingleLine(true);
+        input.setTypeface(typeface(context, false));
+        input.setBackground(rounded(SURFACE_ALT, dp(context, TILE_RADIUS)));
+        input.setPadding(dp(context, 14), dp(context, 10), dp(context, 14), dp(context, 10));
+        return input;
+    }
+
     /**
      * 胶囊按钮：primary 为 MIUI 蓝底白字，次级为浅灰底深字。
      */

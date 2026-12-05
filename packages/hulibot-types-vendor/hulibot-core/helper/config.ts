@@ -6,6 +6,8 @@ export declare const HulibotConfigSchema: import("@sinclair/typebox").TObject<{
     consoleLog: import("@sinclair/typebox").TBoolean;
     fileLogLevel: import("@sinclair/typebox").TString;
     consoleLogLevel: import("@sinclair/typebox").TString;
+    errorLog: import("@sinclair/typebox").TBoolean;
+    errorLogRetentionDays: import("@sinclair/typebox").TNumber;
     packetBackend: import("@sinclair/typebox").TString;
     packetServer: import("@sinclair/typebox").TString;
     o3HookMode: import("@sinclair/typebox").TNumber;

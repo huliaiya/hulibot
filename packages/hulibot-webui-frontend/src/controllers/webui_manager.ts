@@ -3,7 +3,7 @@ import { EventSourcePolyfill } from 'event-source-polyfill';
 
 import { LogLevel } from '@/const/enum';
 
-import { serverRequest } from '@/utils/request';
+import { requestServerWithFetch, serverRequest } from '@/utils/request';
 
 export interface Log {
   level: LogLevel;
@@ -327,6 +327,40 @@ export default class WebUIManager {
     return data.data;
   }
 
+  public static async getErrorLogInfo () {
+    const { data } = await serverRequest.get<ServerResponse<{
+      files: Array<{ name: string; size: number; mtimeMs: number; }>;
+      totalSize: number;
+    }>>('/Log/GetErrorLogInfo');
+    return data.data;
+  }
+
+  public static async exportErrorLogs () {
+    const response = await requestServerWithFetch('/Log/ExportErrorLog', {
+      method: 'GET',
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || contentType.includes('application/json')) {
+      const body = await response.text();
+      let message = body;
+      try {
+        const parsed = JSON.parse(body) as { message?: string; };
+        message = parsed.message || body;
+      } catch {
+        // 非 JSON 响应直接使用原文
+      }
+      throw new Error(message || `导出失败 (${response.status})`);
+    }
+    return await response.blob();
+  }
+
+  public static async clearErrorLogs () {
+    const { data } = await serverRequest.post<ServerResponse<{ deleted: number; }>>(
+      '/Log/ClearErrorLog'
+    );
+    return data.data;
+  }
+
   public static getRealTimeLogs (writer: (data: Log[]) => void) {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -494,5 +528,4 @@ export default class WebUIManager {
     );
     return data.data;
   }
-
 }

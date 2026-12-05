@@ -48,7 +48,7 @@ import { connectToNamedPipe } from './pipe';
 // hulibot Shell App ES 入口文件
 async function handleUncaughtExceptions (logger: LogWrapper) {
   process.on('uncaughtException', (err) => {
-    logger.logError('[hulibot] [Error] Unhandled Exception:', err.message);
+    logger.logError('[hulibot] [Error] Unhandled Exception:', err);
   });
   process.on('unhandledRejection', (reason) => {
     logger.logError('[hulibot] [Error] unhandledRejection:', reason);
@@ -626,6 +626,8 @@ export async function NCoreInitShell () {
   console.log('hulibot Shell App Loading...');
   const pathWrapper = new HulibotPathWrapper();
   const logger = new LogWrapper(pathWrapper.logsPath);
+  const earlyHulibotConfig = loadHulibotConfig(pathWrapper.configPath);
+  logger.setErrorLogOptions(earlyHulibotConfig.errorLog, earlyHulibotConfig.errorLogRetentionDays);
   if (process.env['HULIBOT_WORKER_PROCESS'] !== '1' && process.env['HULIBOT_DISABLE_MULTI_PROCESS'] !== '1' && process.env['HULIBOT_DISABLE_MULTIPROCESSING'] !== '1') {
     logger.setFileLogEnabled(false);
   }
@@ -745,7 +747,7 @@ export async function NCoreInitShell () {
       let roster: Record<string, unknown> = {};
       try {
         roster = JSON.parse(fs.readFileSync(rosterPath, 'utf-8')) || {};
-      } catch (e) {
+      } catch (_e) {
         roster = {};
       }
       let changed = false;
@@ -762,7 +764,7 @@ export async function NCoreInitShell () {
           uin: key,
           nick: nextNick,
           faceUrl: nextFace,
-          lastLoginAt: prev?.lastLoginAt || Date.now()
+          lastLoginAt: prev?.lastLoginAt || Date.now(),
         };
       }
       if (changed) {
@@ -783,13 +785,13 @@ export async function NCoreInitShell () {
       await writeLoginRoster(list.map((item) => ({
         uin: String(item.uin),
         nick: String(item.nickName || ''),
-        faceUrl: String(item.faceUrl || '')
+        faceUrl: String(item.faceUrl || ''),
       })));
     } catch (e) {
       logger.logWarn('刷新快速登录列表失败', e);
     }
   };
-  setInterval(() => { void refreshQuickLoginList(); }, 30000);
+  setInterval(() => { refreshQuickLoginList(); }, 30000);
 
   const dataTimestape = new Date().getTime().toString();
   o3Service.reportAmgomWeather('login', 'a1', [dataTimestape, '0', '0']);
@@ -805,7 +807,7 @@ export async function NCoreInitShell () {
   await writeLoginRoster([{
     uin: String(selfInfo.uin || ''),
     nick: String(selfInfo.nick || ''),
-    faceUrl: String((selfInfo as unknown as { faceUrl?: string }).faceUrl || '')
+    faceUrl: String((selfInfo as unknown as { faceUrl?: string }).faceUrl || ''),
   }]);
 
   // 登录成功后通知 Master 进程（用于切换崩溃重试策略）

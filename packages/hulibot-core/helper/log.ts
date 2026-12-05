@@ -2,9 +2,29 @@ import winston, { format, transports } from 'winston';
 import { truncateString } from 'hulibot-common/src/helper';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { NTMsgAtType, ChatType, ElementType, MessageElement, RawMessage, SelfInfo } from '@/hulibot-core/index';
 import { ILogWrapper } from 'hulibot-common/src/log-interface';
 import EventEmitter from 'node:events';
+
+const ERROR_LOG_FILE_RE = /^error-\d{4}-\d{2}-\d{2}\.log$/;
+const ERROR_MESSAGE_RE = /\b(?:error|exception|traceback|fatal|panic|crash|uncaught|unhandled|stack trace)\b/i;
+const ERROR_MESSAGE_CJK_RE = /(?:错误|异常|失败|崩溃|报错)/;
+
+function getDateKey (date: Date) {
+  const year = date.getFullYear();
+  const month = (date.getMonth() + 1).toString().padStart(2, '0');
+  const day = date.getDate().toString().padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getErrorLineTimestamp (date: Date) {
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const seconds = date.getSeconds().toString().padStart(2, '0');
+  const milliseconds = date.getMilliseconds().toString().padStart(3, '0');
+  return `${getDateKey(date)} ${hours}:${minutes}:${seconds}.${milliseconds}`;
+}
 
 export enum LogLevel {
   DEBUG = 'debug',
@@ -66,9 +86,14 @@ export class LogWrapper implements ILogWrapper {
   private logPath: string;
   private fileTransportAdded = false;
   private fileLogLevel: string = LogLevel.DEBUG;
+  private logDir: string;
+  private errorLogEnabled = false;
+  private errorLogRetentionDays = 7;
+  private errorLogDateKey = '';
 
   constructor (logDir: string) {
     const filename = `${getFormattedTimestamp()}.log`;
+    this.logDir = logDir;
     this.logPath = path.join(logDir, filename);
 
     this.logger = winston.createLogger({
@@ -101,6 +126,9 @@ export class LogWrapper implements ILogWrapper {
     const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     fs.readdir(logDir).then((files) => {
       files.forEach((file) => {
+        if (ERROR_LOG_FILE_RE.test(file)) {
+          return;
+        }
         const filePath = path.join(logDir, file);
         this.deleteOldLogFile(filePath, oneWeekAgo);
       });
@@ -172,6 +200,61 @@ export class LogWrapper implements ILogWrapper {
     });
   }
 
+  setErrorLogOptions (isEnabled: boolean, retentionDays: number) {
+    this.errorLogEnabled = isEnabled;
+    this.errorLogRetentionDays = Number.isFinite(retentionDays)
+      ? Math.min(365, Math.max(1, Math.floor(retentionDays)))
+      : 7;
+    this.errorLogDateKey = '';
+    if (this.errorLogEnabled) {
+      this.cleanOldErrorLogs();
+    }
+  }
+
+  private looksLikeError (message: string) {
+    return ERROR_MESSAGE_RE.test(message) || ERROR_MESSAGE_CJK_RE.test(message);
+  }
+
+  private writeErrorLog (level: string, message: string) {
+    if (!this.errorLogEnabled) {
+      return;
+    }
+    try {
+      const now = new Date();
+      const dateKey = getDateKey(now);
+      fsSync.mkdirSync(this.logDir, { recursive: true });
+      if (dateKey !== this.errorLogDateKey) {
+        this.errorLogDateKey = dateKey;
+        this.cleanOldErrorLogs();
+      }
+      const filePath = path.join(this.logDir, `error-${dateKey}.log`);
+      fsSync.appendFileSync(filePath, `${getErrorLineTimestamp(now)} [${level}] ${message}\n`, 'utf8');
+    } catch {
+      // 错误日志自身失败时不能再次写入日志，避免递归
+    }
+  }
+
+  private cleanOldErrorLogs () {
+    const cutoff = Date.now() - this.errorLogRetentionDays * 24 * 60 * 60 * 1000;
+    try {
+      for (const file of fsSync.readdirSync(this.logDir)) {
+        if (!ERROR_LOG_FILE_RE.test(file)) {
+          continue;
+        }
+        const filePath = path.join(this.logDir, file);
+        try {
+          if (fsSync.statSync(filePath).mtimeMs < cutoff) {
+            fsSync.unlinkSync(filePath);
+          }
+        } catch {
+          // 单个文件删除失败不影响其它文件
+        }
+      }
+    } catch {
+      // 日志目录不存在等情况下忽略
+    }
+  }
+
   formatMsg (msg: any[]) {
     return msg
       .map((msgItem) => {
@@ -186,16 +269,22 @@ export class LogWrapper implements ILogWrapper {
   }
 
   _log (level: LogLevel, ...args: any[]) {
-    if (this.consoleLogEnabled || this.fileLogEnabled) {
-      // eslint-disable-next-line no-control-regex
-      const message = this.formatMsg(args).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]|\x1B\[[0-?]*[ -/]*[@-~]|\x1B/g, '');
-      if (this.consoleLogEnabled && this.fileLogEnabled) {
-        this.logger.log(level, message);
-      } else if (this.consoleLogEnabled) {
-        this.logger.log(level, message);
-      } else if (this.fileLogEnabled) {
-        this.logger.log(level, message);
-      }
+    const normalLogEnabled = this.consoleLogEnabled || this.fileLogEnabled;
+    if (!normalLogEnabled && !this.errorLogEnabled) {
+      return;
+    }
+    // eslint-disable-next-line no-control-regex
+    const message = this.formatMsg(args).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]|\x1B\[[0-?]*[ -/]*[@-~]|\x1B/g, '');
+    const isErrorLevel = level === LogLevel.ERROR || level === LogLevel.FATAL;
+    const shouldRecordError = this.errorLogEnabled &&
+      (isErrorLevel || this.looksLikeError(message));
+    if (normalLogEnabled) {
+      this.logger.log(level, message);
+    }
+    if (shouldRecordError) {
+      this.writeErrorLog(level, message);
+    }
+    if (normalLogEnabled || shouldRecordError) {
       logSubscription.notify(JSON.stringify({ level, message }));
     }
   }

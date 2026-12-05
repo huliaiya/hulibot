@@ -29,6 +29,7 @@ export declare class LogWrapper implements ILogWrapper {
         uid: string;
     }): void;
     setFileLogEnabled(isEnabled: boolean): void;
+    setErrorLogOptions(isEnabled: boolean, retentionDays: number): void;
     setConsoleLogEnabled(isEnabled: boolean): void;
     formatMsg(msg: any[]): string;
     _log(level: LogLevel, ...args: any[]): void;

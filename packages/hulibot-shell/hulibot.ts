@@ -1,6 +1,7 @@
 import { NCoreInitShell } from './base';
 import { HulibotPathWrapper } from '@/hulibot-common/src/path';
 import { LogWrapper } from '@/hulibot-core/helper/log';
+import { loadHulibotConfig } from '@/hulibot-core/helper/config';
 import { connectToNamedPipe } from './pipe';
 import { WebUiDataRuntime } from '@/hulibot-webui-backend/src/helper/Data';
 import { AuthHelper } from '@/hulibot-webui-backend/src/helper/SignToken';
@@ -89,6 +90,8 @@ function exitForFullRestart (): void {
 }
 
 const logger = new LogWrapper(pathWrapper.logsPath);
+const earlyHulibotConfig = loadHulibotConfig(pathWrapper.configPath);
+logger.setErrorLogOptions(earlyHulibotConfig.errorLog, earlyHulibotConfig.errorLogRetentionDays);
 if (!ENV.isWorkerProcess && !ENV.isMultiProcessDisabled) {
   logger.setFileLogEnabled(false);
 }

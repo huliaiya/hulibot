@@ -39,6 +39,7 @@ public class HulibotService extends Service {
     private static final int MAX_AUTO_RESTARTS = 6;
 
     private static volatile String status = "正在准备运行环境…";
+    private static volatile HulibotService instance;
 
     private Thread worker;
     private volatile Process runtimeProcess;
@@ -46,9 +47,11 @@ public class HulibotService extends Service {
     private volatile boolean runtimeExpected = false;
     private volatile boolean runtimePaused = false;
     private volatile boolean webUiReady = false;
+    private volatile boolean privilegeApplied = false;
     private volatile long runtimeStartedAt = 0L;
     private volatile int healthFailures = 0;
     private ScheduledExecutorService healthExecutor;
+    private ScheduledExecutorService guardExecutor;
     private PowerManager.WakeLock wakeLock;
 
     static String getStatus() {
@@ -64,18 +67,79 @@ public class HulibotService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
+        PrivilegeManager.init(this);
         createChannel();
         acquireWakeLock();
+    }
+
+    /** 外部代理触发时，停止运行环境、内置代理并结束服务。 */
+    static void shutdownAll(android.content.Context context) {
+        HulibotService service = instance;
+        if (service != null) {
+            service.shutdownNow();
+        }
+        if (context != null) {
+            try {
+                context.stopService(new Intent(context, HulibotService.class));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void shutdownNow() {
+        stopping = true;
+        runtimeExpected = false;
+        runtimeStartedAt = 0L;
+        webUiReady = false;
+        ClashProxyManager.stop(this);
+        Process p = runtimeProcess;
+        runtimeProcess = null;
+        if (p != null) {
+            p.destroyForcibly();
+        }
+        Thread t = worker;
+        worker = null;
+        if (t != null) {
+            t.interrupt();
+        }
+        if (healthExecutor != null) {
+            healthExecutor.shutdownNow();
+            healthExecutor = null;
+        }
+        if (guardExecutor != null) {
+            guardExecutor.shutdownNow();
+            guardExecutor = null;
+        }
+        status = "运行环境已停止";
+        stopForeground(true);
+        stopSelf();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(NOTIFICATION_ID, buildNotification("正在准备运行环境…"));
+        if (ProxyGuard.isExternalProxyActive(this)) {
+            RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，拒绝启动运行环境");
+            shutdownNow();
+            return START_NOT_STICKY;
+        }
         acquireWakeLock();
         startHealthMonitor();
+        startGuardMonitor();
+        startPrivilegeHardening();
         runtimePaused = false;
         startWorker();
         return START_STICKY;
+    }
+
+    private void startPrivilegeHardening() {
+        if (privilegeApplied) {
+            return;
+        }
+        privilegeApplied = true;
+        new Thread(() -> PrivilegeManager.applyBestOnStart(this),
+                "hulibot-privilege").start();
     }
 
     private void startWorker() {
@@ -134,6 +198,11 @@ public class HulibotService extends Service {
                 webUiReady = false;
                 healthFailures = 0;
                 runtimeStartedAt = startedAt;
+                if (ClashProxyManager.isEnabled(this) && !ClashProxyManager.isActive()) {
+                    setStatus(this, "正在启动内置 Clash 代理…");
+                    ClashProxyManager.start(this);
+                    RuntimeLog.append(this, "[clash] " + ClashProxyManager.status());
+                }
                 runtimeProcess = ProotLauncher.start(this, rootfs);
                 setStatus(this, "环境进程已启动，等待面板端口 " + WEBUI_PORT + "…");
                 int code = runtimeProcess.waitFor();
@@ -206,6 +275,30 @@ public class HulibotService extends Service {
         }
     }
 
+    private void startGuardMonitor() {
+        if (guardExecutor != null && !guardExecutor.isShutdown()) {
+            return;
+        }
+        guardExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hulibot-proxy-guard");
+            thread.setDaemon(true);
+            return thread;
+        });
+        guardExecutor.scheduleWithFixedDelay(() -> {
+            if (stopping) {
+                return;
+            }
+            try {
+                if (ProxyGuard.isExternalProxyActive(this)) {
+                    RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止全部进程");
+                    shutdownAll(this);
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 3_000L, 3_000L, TimeUnit.SECONDS);
+    }
+
     private void startHealthMonitor() {
         if (healthExecutor != null && !healthExecutor.isShutdown()) {
             return;
@@ -234,6 +327,12 @@ public class HulibotService extends Service {
     }
 
     private void doHealthCheck() {
+        if (ProxyGuard.isExternalProxyActive(this)) {
+            RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止全部进程");
+            shutdownAll(this);
+            android.os.Process.killProcess(android.os.Process.myPid());
+            return;
+        }
         Process process = runtimeProcess;
         boolean processAlive = process != null && process.isAlive();
         boolean portReady = canConnectWebUi();
@@ -414,11 +513,19 @@ public class HulibotService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
+        if (instance == this) {
+            instance = null;
+        }
+        ClashProxyManager.stop(this);
         runtimeExpected = false;
         runtimeStartedAt = 0L;
         if (healthExecutor != null) {
             healthExecutor.shutdownNow();
             healthExecutor = null;
+        }
+        if (guardExecutor != null) {
+            guardExecutor.shutdownNow();
+            guardExecutor = null;
         }
         releaseWakeLock();
         final Process p = runtimeProcess;

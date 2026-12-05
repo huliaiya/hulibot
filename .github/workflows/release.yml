@@ -448,6 +448,11 @@ jobs:
           chmod +x android/scripts/*.sh
           bash android/scripts/fetch-proot.sh
 
+      - name: Fetch mihomo kernel
+        run: |
+          chmod +x android/scripts/*.sh
+          bash android/scripts/fetch-mihomo.sh
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:

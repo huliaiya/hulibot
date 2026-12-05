@@ -13,8 +13,8 @@ android {
         // Android 10+ 对 targetSdk>=29 的应用禁止在该目录 execve，会导致 proot 无法
         // 运行 Debian 内的任何二进制。Termux / proot-distro 同样固定 targetSdk=28 规避此限制。
         targetSdk 28
-        versionCode 9
-        versionName '1.0.9'
+        versionCode 10
+        versionName '1.0.10'
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -76,4 +76,6 @@ android {
 dependencies {
     implementation 'org.apache.commons:commons-compress:1.26.2'
     implementation 'androidx.core:core:1.13.1'
+    implementation 'dev.rikka.shizuku:api:12.2.0'
+    implementation 'dev.rikka.shizuku:provider:12.2.0'
 }

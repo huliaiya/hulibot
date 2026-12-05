@@ -70,6 +70,17 @@ final class ProotLauncher {
         cmd.add("HULIBOT_DEPLOY_MODE=android");
         cmd.add("HULIBOT_SUPERVISED=1");
         cmd.add("HULIBOT_MAIN_PATH=/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs");
+        if (ClashProxyManager.isActive()) {
+            String proxy = "127.0.0.1:" + ClashProxyManager.proxyPort();
+            cmd.add("HULIBOT_PROXY_ADDRESS=127.0.0.1");
+            cmd.add("HULIBOT_PROXY_PORT=" + ClashProxyManager.proxyPort());
+            cmd.add("HTTP_PROXY=http://" + proxy);
+            cmd.add("HTTPS_PROXY=http://" + proxy);
+            cmd.add("ALL_PROXY=socks5h://" + proxy);
+            cmd.add("http_proxy=http://" + proxy);
+            cmd.add("https_proxy=http://" + proxy);
+            cmd.add("all_proxy=socks5h://" + proxy);
+        }
         cmd.add("/bin/sh");
         cmd.add("/start.sh");
 

@@ -86,3 +86,11 @@ Entries discovered by the Agent during task execution should follow this format:
   - 部分定制 ROM 会把 ScrollView/LinearLayout 里 WRAP_CONTENT 的子 View 拉伸到剩余高度，导致固定高度的后续子 View 被挤出并被裁剪；日志区曾因此整块空白
   - 对策：卡片、标题栏、终端三层全部写死像素高度（不依赖 weight 或 WRAP_CONTENT），标题栏用 FrameLayout 两端定位代替 weight 占位 View，终端用 ScrollView + 深色圆角背景
   - 终端文本要用内置 MiSans（Miui.typeface），设备中文回退字体会给中文加拼音注音
+[Project Knowledge Summary]
+- Date: 2026-12-05
+- Context: Discovered by Agent while bundling the Clash/mihomo kernel into the Android APK
+- Category: Build Methods
+- Instructions:
+  - AGP/aapt2 会把 `assets/*.gz` 自动解压并在 APK 中去掉 `.gz` 后缀（`assets/mihomo.gz` 最终以 `assets/mihomo` 出现），读取资产时要同时兼容 `mihomo` 与 `mihomo.gz`
+  - 校验内置 mihomo 配置：用同版本 linux amd64 内核执行 `./mihomo -d . -f config.yaml -t`；REST 控制面可用 `curl -H 'Authorization: Bearer <secret>' http://127.0.0.1:19090/proxies/PROXY` 验证节点列表，PUT 同名接口切换节点
+  - 本机 Android 离线构建复用 `/tmp/opencode/android-sdk`、`/tmp/opencode/gradle-8.7/bin/gradle`、`GRADLE_USER_HOME=/tmp/opencode/gradle-home`，`--offline` 可完成 `:app:assembleRelease`

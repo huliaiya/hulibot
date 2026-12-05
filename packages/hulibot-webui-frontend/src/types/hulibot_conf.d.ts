@@ -12,6 +12,8 @@ interface HulibotConfig {
   consoleLog: boolean;
   fileLogLevel: string;
   consoleLogLevel: string;
+  errorLog: boolean;
+  errorLogRetentionDays: number;
   packetBackend: string;
   packetServer: string;
   o3HookMode: number;

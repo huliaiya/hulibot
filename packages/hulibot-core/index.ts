@@ -245,6 +245,10 @@ export class HulibotCore {
       this.configLoader.configData.fileLogLevel as LogLevel,
       this.configLoader.configData.consoleLogLevel as LogLevel
     );
+    this.context.logger.setErrorLogOptions(
+      this.configLoader.configData.errorLog,
+      this.configLoader.configData.errorLogRetentionDays
+    );
   }
 
   get dataPath (): string {

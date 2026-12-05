@@ -31,6 +31,41 @@ export const LogListHandler: RequestHandler = async (_, res) => {
   return sendSuccess(res, logList);
 };
 
+// 错误日志信息
+export const ErrorLogInfoHandler: RequestHandler = async (_, res) => {
+  try {
+    const info = await WebUiConfig.GetErrorLogInfo();
+    return sendSuccess(res, info);
+  } catch (e) {
+    return sendError(res, 'Error Log Info Error: ' + (e as Error).message);
+  }
+};
+
+// 导出错误日志
+export const ErrorLogExportHandler: RequestHandler = async (_, res) => {
+  try {
+    const content = await WebUiConfig.ExportErrorLogs();
+    const now = new Date();
+    const pad = (value: number) => value.toString().padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="hulibot-error-logs-${stamp}.log"`);
+    return res.send(sanitizeLog(content));
+  } catch (e) {
+    return sendError(res, 'Error Log Export Error: ' + (e as Error).message);
+  }
+};
+
+// 清空错误日志
+export const ErrorLogClearHandler: RequestHandler = async (_, res) => {
+  try {
+    const deleted = await WebUiConfig.ClearErrorLogs();
+    return sendSuccess(res, { deleted });
+  } catch (e) {
+    return sendError(res, 'Error Log Clear Error: ' + (e as Error).message);
+  }
+};
+
 // 实时日志（SSE）
 export const LogRealTimeHandler: RequestHandler = async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
