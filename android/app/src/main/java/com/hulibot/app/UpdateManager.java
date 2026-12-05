@@ -3,6 +3,8 @@ package com.hulibot.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -21,6 +23,9 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * 应用自更新：请求 GitHub 最新 Release，比较版本号，自动下载 arm64 APK，
@@ -135,6 +140,13 @@ public final class UpdateManager {
                     }
                 }
 
+                if (!isSafeUpdate(target)) {
+                    fail(callback, "安装包校验失败，已阻止安装以保护现有配置和登录状态");
+                    return;
+                }
+
+                cleanupOldApks(dir, target);
+
                 final File apk = target;
                 mainHandler.post(() -> {
                     running = false;
@@ -176,6 +188,81 @@ public final class UpdateManager {
             }
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /**
+     * 覆盖安装会保留应用私有数据（rootfs、QQ 登录态、WebUI 配置）。
+     * 这里先校验包名、版本号和签名，避免安装失败后被迫卸载重装导致数据丢失。
+     */
+    private boolean isSafeUpdate(File apk) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+            PackageInfo current = pm.getPackageInfo(context.getPackageName(), flags);
+            PackageInfo next = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+            if (next == null || !context.getPackageName().equals(next.packageName)) {
+                return false;
+            }
+            long currentCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? current.getLongVersionCode()
+                    : current.versionCode;
+            long nextCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? next.getLongVersionCode()
+                    : next.versionCode;
+            if (nextCode <= currentCode) {
+                return false;
+            }
+            Set<String> currentSignatures = signatureDigests(current);
+            Set<String> nextSignatures = signatureDigests(next);
+            return !currentSignatures.isEmpty() && currentSignatures.equals(nextSignatures);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] signaturesOf(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (info.signingInfo != null) {
+                return info.signingInfo.getApkContentsSigners();
+            }
+            if (info.signatures != null) {
+                return info.signatures;
+            }
+            return new Signature[0];
+        }
+        return info.signatures == null ? new Signature[0] : info.signatures;
+    }
+
+    private static Set<String> signatureDigests(PackageInfo info) throws Exception {
+        Set<String> result = new HashSet<>();
+        for (Signature signature : signaturesOf(info)) {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray());
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format("%02x", b & 0xff));
+            }
+            result.add(hex.toString());
+        }
+        return result;
+    }
+
+    private static void cleanupOldApks(File dir, File keep) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (file.equals(keep)) {
+                continue;
+            }
+            String name = file.getName();
+            if (name.endsWith(".apk") || name.endsWith(".apk.part")) {
+                file.delete();
+            }
         }
     }
 

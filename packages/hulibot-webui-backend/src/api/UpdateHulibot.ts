@@ -50,6 +50,13 @@ const SKIP_UPDATE_FILES = [
 // 新增的配置项将在运行时通过 TypeBox schema 默认值自动填充，用户不会错过新配置选项。
 const PRESERVE_USER_CONFIG_RELATIVE_PATHS = new Set([
   path.normalize('config/hulibot.json'),
+  // WebUI 密码、访问令牌、通行密钥、授权码与插件启停状态，更新时必须保留。
+  path.normalize('config/webui.json'),
+  path.normalize('config/webui-runtime.json'),
+  path.normalize('config/passkey.json'),
+  path.normalize('config/update-auth.json'),
+  path.normalize('config/plugins.json'),
+  path.normalize('config/login-roster.json'),
 ]);
 
 const HULIBOT_DEPLOY_MODE = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();

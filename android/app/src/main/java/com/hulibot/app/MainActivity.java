@@ -288,7 +288,7 @@ public class MainActivity extends Activity {
             @Override
             public void onUpdateReady(File apk) {
                 pendingUpdateApk = apk;
-                setUpdateStatus("下载完成，准备安装…");
+                setUpdateStatus("下载完成，覆盖安装会保留配置与 QQ 登录状态…");
                 attemptInstallUpdate();
             }
 
@@ -841,7 +841,7 @@ public class MainActivity extends Activity {
         updateCard.addView(updateStatus);
         updateCard.addView(Miui.divider(this));
         updateCard.addView(Miui.actionRow(this, android.R.drawable.stat_sys_download, 0xFF3482FF,
-                "检查更新", "发现新版本后自动下载并打开安装器", true, v -> checkForUpdates()));
+                "检查更新", "发现新版本后自动下载并打开安装器，覆盖安装不会清除配置与 QQ 登录状态", true, v -> checkForUpdates()));
         column.addView(updateCard);
 
         // 运行环境
