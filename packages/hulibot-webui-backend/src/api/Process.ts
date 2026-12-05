@@ -19,3 +19,23 @@ export async function RestartProcessHandler (_req: Request, res: Response) {
     return sendError(res, '重启进程时发生错误: ' + (e as Error).message);
   }
 }
+
+/**
+ * 完整重启处理器
+ * POST /api/Process/RestartApp
+ * 用于应用整包更新后重载全部代码：有守护进程时退出进程由守护进程拉起，
+ * 否则退回 Worker 重启。
+ */
+export async function RestartAppHandler (_req: Request, res: Response) {
+  try {
+    const result = await WebUiDataRuntime.requestRestartProcess(true);
+
+    if (result.result) {
+      return sendSuccess(res, { message: result.message || '应用重启请求已发送' });
+    } else {
+      return sendError(res, result.message || '应用重启失败');
+    }
+  } catch (e) {
+    return sendError(res, '重启应用时发生错误: ' + (e as Error).message);
+  }
+}

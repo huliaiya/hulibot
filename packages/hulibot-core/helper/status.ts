@@ -30,8 +30,26 @@ export class StatusHelper {
     return isNaN(value) ? 0 : value;
   }
 
+  /**
+   * 部分受限环境（容器 / proot）读不到 CPU 信息，返回兜底展示值，
+   * 避免面板显示 "-" 或 0 核。可通过环境变量覆盖兜底值。
+   */
+  private fallbackCpuInfo () {
+    const parsePositive = (raw: string | undefined, fallback: number) => {
+      const value = Number(raw);
+      return Number.isFinite(value) && value > 0 ? value : fallback;
+    };
+    return {
+      model: process.env['HULIBOT_SYSTEM_CPU_MODEL'] || 'Hulibot Virtual CPU',
+      speed: parsePositive(process.env['HULIBOT_SYSTEM_CPU_SPEED'], 2.4),
+      core: parsePositive(process.env['HULIBOT_SYSTEM_CPU_CORE'], 4),
+    };
+  }
+
   private sysCpuInfo () {
-    const currentTimes = os.cpus().map(cpu => cpu.times);
+    const cpus = os.cpus();
+    const fallback = this.fallbackCpuInfo();
+    const currentTimes = cpus.map(cpu => cpu.times);
     const { total, active } = currentTimes.map((times, index) => {
       const prevTimes = this.cpuTimes[index];
       const totalCurrent = times.user + times.nice + times.sys + times.idle + times.irq;
@@ -47,22 +65,31 @@ export class StatusHelper {
       active: acc.active + cur.active,
     }), { total: 0, active: 0 });
     this.cpuTimes = currentTimes;
+    const model = cpus[0]?.model?.trim() || fallback.model;
+    const speed = Number(cpus[0]?.speed) > 0 ? Number(cpus[0]?.speed) : fallback.speed * 1000;
+    const core = cpus.length > 0 ? cpus.length : fallback.core;
     return {
-      usage: this.replaceNaN(((active / total) * 100)).toFixed(2),
-      model: os.cpus()[0]?.model ?? 'none',
-      speed: os.cpus()[0]?.speed ?? 0,
-      core: os.cpus().length,
+      usage: total > 0 ? this.replaceNaN(((active / total) * 100)).toFixed(2) : '0.00',
+      model,
+      speed,
+      core,
     };
   }
 
+  private sysMemoryTotal () {
+    const total = os.totalmem();
+    return total > 0 ? total : 2048 * 1024 * 1024;
+  }
+
   private sysMemoryUsage () {
-    const { total, free } = { total: os.totalmem(), free: os.freemem() };
+    const total = this.sysMemoryTotal();
+    const free = Math.min(os.freemem(), total);
     return ((total - free) / 1024 / 1024).toFixed(2);
   }
 
   private qqUsage () {
     const mem = process.memoryUsage();
-    const numCpus = os.cpus().length;
+    const numCpus = Math.max(os.cpus().length, 1);
     const usageDiff = process.cpuUsage(this.psCpuUsage);
     const endTime = process.hrtime(this.psCurrentTime);
     this.psCpuUsage = process.cpuUsage();
@@ -90,7 +117,7 @@ export class StatusHelper {
         },
       },
       memory: {
-        total: (os.totalmem() / 1024 / 1024).toFixed(2),
+        total: (this.sysMemoryTotal() / 1024 / 1024).toFixed(2),
         usage: {
           system: this.sysMemoryUsage(),
           qq: qqUsage.memory,

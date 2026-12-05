@@ -24,6 +24,7 @@ public class HulibotService extends Service {
 
     private Thread worker;
     private volatile Process runtimeProcess;
+    private volatile boolean stopping = false;
 
     static String getStatus() {
         return status;
@@ -52,8 +53,8 @@ public class HulibotService extends Service {
     }
 
     private void bootRuntime() {
+        File rootfs = new File(getFilesDir(), "rootfs");
         try {
-            File rootfs = new File(getFilesDir(), "rootfs");
             File marker = new File(rootfs, ".installed");
             if (!marker.exists()) {
                 setStatus(this, "首次启动：正在解压内置环境（约 1-2 分钟）…");
@@ -62,12 +63,6 @@ public class HulibotService extends Service {
             } else {
                 RuntimeLog.append(this, "[service] 检测到已安装的内置环境");
             }
-            setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
-            runtimeProcess = ProotLauncher.start(this, rootfs);
-            setStatus(this, "运行中，面板端口 " + 1314);
-            int code = runtimeProcess.waitFor();
-            RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code);
-            status = "运行环境已退出（code=" + code + "）";
         } catch (Throwable t) {
             status = "启动失败：" + t.getMessage();
             RuntimeLog.append(this, "[service] fatal: " + t);
@@ -75,6 +70,41 @@ public class HulibotService extends Service {
                 RuntimeLog.append(this, "    at " + el);
             }
             updateNotification("启动失败：" + t.getMessage());
+        }
+
+        // 更新后完整重启依赖本循环重新拉起 proot 环境。
+        while (!stopping) {
+            try {
+                setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
+                runtimeProcess = ProotLauncher.start(this, rootfs);
+                setStatus(this, "运行中，面板端口 " + 1314);
+                int code = runtimeProcess.waitFor();
+                RuntimeLog.append(this, "[service] 运行环境进程退出，code=" + code);
+                if (stopping) {
+                    break;
+                }
+                status = "运行环境已退出（code=" + code + "），3 秒后自动重启…";
+                updateNotification(status);
+            } catch (Throwable t) {
+                if (stopping) {
+                    break;
+                }
+                status = "启动失败：" + t.getMessage() + "，5 秒后重试…";
+                RuntimeLog.append(this, "[service] fatal: " + t);
+                updateNotification(status);
+                sleepBeforeRestart(5000);
+            }
+            if (!stopping) {
+                sleepBeforeRestart(3000);
+            }
+        }
+    }
+
+    private void sleepBeforeRestart(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -121,9 +151,14 @@ public class HulibotService extends Service {
 
     @Override
     public void onDestroy() {
+        stopping = true;
         Process p = runtimeProcess;
         if (p != null) {
             p.destroy();
+        }
+        Thread t = worker;
+        if (t != null) {
+            t.interrupt();
         }
         status = "运行环境已停止";
         super.onDestroy();

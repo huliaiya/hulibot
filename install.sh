@@ -788,11 +788,24 @@ refresh_docker_src () {
   rm -rf "$staging"
 }
 
+# 安装 WebUI 宿主机更新助手，使面板可以直接触发 Docker 更新
+install_docker_host_updater () {
+  if [ ! -f "$DOCKER_SRC/update.sh" ]; then
+    warn "未找到 $DOCKER_SRC/update.sh，跳过安装 WebUI 更新助手"
+    return 0
+  fi
+  ( cd "$DOCKER_SRC" && HULIBOT_IMAGE="$DOCKER_IMAGE" HULIBOT_VERSION="$VERSION" \
+      HULIBOT_REPO="$HULIBOT_REPO" HULIBOT_TAG="$HULIBOT_TAG" GITHUB_PROXY="${GITHUB_PROXY:-}" \
+      bash ./update.sh --install-updater ) \
+    || warn "安装 WebUI 更新助手失败（非 root 或无 systemd 时属正常）"
+}
+
 docker_deploy () {
   prepare_docker_src
   log "构建并启动容器（首次构建约 10~20 分钟）..."
   ( cd "$DOCKER_SRC" && HULIBOT_VERSION="$VERSION" HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd up -d --build ) \
     || die "docker compose 启动失败"
+  install_docker_host_updater
   log "容器已启动"
   ( cd "$DOCKER_SRC" && compose_cmd ps ) || true
   log "查看日志: cd $DOCKER_SRC && $DOCKER_COMPOSE logs -f hulibot"
@@ -813,6 +826,7 @@ docker_update () {
   log "重新构建并重启容器 ..."
   ( cd "$DOCKER_SRC" && HULIBOT_VERSION="$VERSION" HULIBOT_IMAGE="$DOCKER_IMAGE" compose_cmd up -d --build ) \
     || die "docker compose 更新失败"
+  install_docker_host_updater
   log "Docker 更新完成"
 }
 

@@ -222,12 +222,12 @@ export const WebUiDataRuntime = {
     return LoginRuntime.OneBotContext;
   },
 
-  setRestartProcessCall (func: () => Promise<{ result: boolean; message: string; }>): void {
+  setRestartProcessCall (func: (fullRestart?: boolean) => Promise<{ result: boolean; message: string; }>): void {
     LoginRuntime.HulibotHelper.onRestartProcessRequested = func;
   },
 
-  requestRestartProcess: async function () {
-    return await LoginRuntime.HulibotHelper.onRestartProcessRequested();
+  requestRestartProcess: async function (fullRestart: boolean = false) {
+    return await LoginRuntime.HulibotHelper.onRestartProcessRequested(fullRestart);
   },
 
   setQQLoginError (error: string): void {

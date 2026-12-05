@@ -42,9 +42,31 @@ const ENV = {
 
 // Worker 消息类型
 interface WorkerMessage {
-  type: 'restart' | 'restart-prepare' | 'shutdown' | 'login-success';
+  type: 'restart' | 'restart-app' | 'restart-prepare' | 'shutdown' | 'login-success';
   secretKey?: string;
   port?: number;
+}
+
+/**
+ * 完整重启依赖外部守护进程（systemd / Docker / Android 服务）。
+ * 未设置守护标记时退回 Worker 重启，避免直接退出后无法自动拉起。
+ */
+function canSuperviseFullRestart (): boolean {
+  const deployMode = (process.env['HULIBOT_DEPLOY_MODE'] || '').toLowerCase();
+  return process.env['HULIBOT_SUPERVISED'] === '1' ||
+    deployMode === 'android' ||
+    deployMode === 'docker';
+}
+
+function exitForFullRestart (): void {
+  isShuttingDown = true;
+  logger.log('[hulibot] [Process] 收到完整重启请求，正在退出以加载更新后的代码...');
+  if (currentWorker) {
+    currentWorker.postMessage({ type: 'shutdown' });
+  }
+  setTimeout(() => {
+    process.exit(0);
+  }, 800);
 }
 
 const logger = new LogWrapper(pathWrapper.logsPath);
@@ -274,6 +296,15 @@ async function startWorker (passQuickLogin: boolean = true, secretKey?: string, 
         restartWorker(message.secretKey, message.port).catch(e => {
           logger.logError(`[hulibot] [${processType}] 重启Worker进程失败:`, e);
         });
+      } else if (message.type === 'restart-app') {
+        if (canSuperviseFullRestart()) {
+          exitForFullRestart();
+        } else {
+          logger.logWarn(`[hulibot] [${processType}] 当前环境没有守护进程，改为重启 Worker 应用更新`);
+          restartWorker(message.secretKey, message.port).catch(e => {
+            logger.logError(`[hulibot] [${processType}] 重启Worker进程失败:`, e);
+          });
+        }
       } else if (message.type === 'login-success') {
         logger.log(`[hulibot] [${processType}] Worker进程已登录成功，切换到正常重试策略`);
       }
@@ -392,10 +423,10 @@ async function startWorkerProcess (): Promise<void> {
   });
 
   // 注册重启进程函数到 WebUI
-  WebUiDataRuntime.setRestartProcessCall(async () => {
+  WebUiDataRuntime.setRestartProcessCall(async (fullRestart: boolean = false) => {
     try {
       const success = processManager!.sendToParent({
-        type: 'restart',
+        type: fullRestart ? 'restart-app' : 'restart',
         secretKey: AuthHelper.getSecretKey(),
         port: webUiRuntimePort,
       });

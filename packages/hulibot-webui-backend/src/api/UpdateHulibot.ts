@@ -52,6 +52,11 @@ const PRESERVE_USER_CONFIG_RELATIVE_PATHS = new Set([
   path.normalize('config/hulibot.json'),
 ]);
 
+const HULIBOT_DEPLOY_MODE = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();
+const HULIBOT_DATA_DIR = process.env['HULIBOT_WORKDIR'] || '/data';
+const UPDATE_REQUEST_PATH = path.join(HULIBOT_DATA_DIR, 'update-request');
+const UPDATE_STATUS_PATH = path.join(HULIBOT_DATA_DIR, 'update-status.json');
+
 /**
  * 递归扫描目录中的所有文件
  */
@@ -146,6 +151,12 @@ async function downloadFile (url: string, dest: string, authHeader?: string): Pr
 
 export const UpdateHulibotHandler: RequestHandler = async (req, res) => {
   try {
+    // Docker 部署的应用目录是只读的，必须在宿主机重建镜像；直接覆盖文件会失败。
+    if (HULIBOT_DEPLOY_MODE === 'docker') {
+      sendError(res, 'Docker 部署请使用「Docker 更新」在宿主机重建容器，不能直接覆盖容器内文件');
+      return;
+    }
+
     // 从请求体获取目标版本（可选）
     const { targetVersion, force, mirror } = req.body as UpdateRequestBody;
 
@@ -464,11 +475,6 @@ export async function applyPendingUpdates (webUiPathWrapper: HulibotPathWrapper,
 
 // ==================== Docker 宿主机更新 ====================
 
-const HULIBOT_DEPLOY_MODE = (process.env['HULIBOT_DEPLOY_MODE'] || 'native').toLowerCase();
-const HULIBOT_DATA_DIR = process.env['HULIBOT_WORKDIR'] || '/data';
-const UPDATE_REQUEST_PATH = path.join(HULIBOT_DATA_DIR, 'update-request');
-const UPDATE_STATUS_PATH = path.join(HULIBOT_DATA_DIR, 'update-status.json');
-
 interface DockerUpdateStatus {
   state: 'idle' | 'running' | 'success' | 'failed';
   message?: string;
@@ -486,7 +492,9 @@ export const RequestDockerUpdateHandler: RequestHandler = (req, res) => {
     if (fs.existsSync(UPDATE_STATUS_PATH)) {
       try {
         const current = JSON.parse(fs.readFileSync(UPDATE_STATUS_PATH, 'utf8')) as DockerUpdateStatus;
-        if (current.state === 'running') {
+        const updatedAt = current.updatedAt ? Date.parse(current.updatedAt) : NaN;
+        const stale = !Number.isFinite(updatedAt) || Date.now() - updatedAt > 30 * 60 * 1000;
+        if (current.state === 'running' && !stale) {
           sendError(res, '已有更新任务正在进行');
           return;
         }
@@ -497,6 +505,13 @@ export const RequestDockerUpdateHandler: RequestHandler = (req, res) => {
 
     const requestedMode = req.body?.mode === 'no-pull' ? 'no-pull' : 'pull';
     fs.mkdirSync(HULIBOT_DATA_DIR, { recursive: true });
+    // 先写入 running 状态，避免页面在宿主机接手前读到上一次的成功状态。
+    fs.writeFileSync(UPDATE_STATUS_PATH, JSON.stringify({
+      state: 'running',
+      message: '更新任务已提交，等待宿主机处理',
+      mode: requestedMode,
+      updatedAt: new Date().toISOString(),
+    }), 'utf8');
     fs.writeFileSync(UPDATE_REQUEST_PATH, requestedMode + '\n', 'utf8');
     webUiLogger?.log('[Hulibot Update] Docker update requested: ' + requestedMode);
     sendSuccess(res, {

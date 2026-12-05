@@ -309,6 +309,11 @@ export default class WebUIManager {
     return data.data;
   }
 
+  public static async restartApp () {
+    const { data } = await serverRequest.post<ServerResponse<any>>('/Process/RestartApp');
+    return data.data;
+  }
+
   public static async getLogList () {
     const { data } =
       await serverRequest.get<ServerResponse<string[]>>('/Log/GetLogList');

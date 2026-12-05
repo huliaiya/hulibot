@@ -64,6 +64,7 @@ final class ProotLauncher {
         cmd.add("DISPLAY=:99");
         cmd.add("HULIBOT_WORKDIR=/data");
         cmd.add("HULIBOT_DEPLOY_MODE=android");
+        cmd.add("HULIBOT_SUPERVISED=1");
         cmd.add("HULIBOT_MAIN_PATH=/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs");
         cmd.add("/bin/sh");
         cmd.add("/start.sh");

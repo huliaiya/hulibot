@@ -72,6 +72,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:99 \
     HULIBOT_WORKDIR=/data \
     HULIBOT_DEPLOY_MODE=docker \
+    HULIBOT_SUPERVISED=1 \
     HULIBOT_MAIN_PATH=/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs
 
 # QQ 运行依赖 + 无头 X + 排障工具

@@ -157,7 +157,7 @@ const UpdateDialogContent: React.FC<{
           <div className='flex gap-3 justify-center mt-2 w-full'>
             <button
               className='px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors shadow-primary-500/20 w-full'
-              onClick={() => WebUIManager.restart()}
+              onClick={() => WebUIManager.restartApp()}
             >
               立即重启
             </button>
@@ -505,7 +505,7 @@ const VersionSelectDialogContent: React.FC<VersionSelectDialogProps> = ({
             <button
               className='px-4 py-2 text-sm rounded-lg bg-primary-500 hover:bg-primary-600 text-white shadow-sm transition-colors shadow-primary-500/20'
               onClick={async () => {
-                await WebUIManager.restart();
+                await WebUIManager.restartApp();
                 onClose();
               }}
             >
