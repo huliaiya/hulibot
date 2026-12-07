@@ -516,7 +516,7 @@ async function handleLoginInner (context: { isLogined: boolean; loginFlowInitial
       if (!success && !attempted && !context.isLogined) loginService.getQRCodePicture();
     }
   } else {
-    logger.log('没有 -q 指令指定快速登录，将使用二维码登录方式');
+    logger.log('没有 -q 指令指定快速登录，将优先尝试快速登录，再回退二维码');
     if (historyLoginList.length > 0) {
       logger.log(`可用于快速登录 of QQ：\n${historyLoginList
         .map((u, index) => `${index + 1}. ${u.uin} ${u.nickName}`)
@@ -533,6 +533,23 @@ async function handleLoginInner (context: { isLogined: boolean; loginFlowInitial
         hasAttemptedFallback = true;
       }
       await WebUiDataRuntime.runWebUiConfigQuickFunction();
+
+      // 未配置自动登录账号时，QQ 本地登录列表里若只有一个可快速登录的
+      // 账号，就直接用它快速登录。否则应用/运行环境重启后会白白退化成
+      // 扫码登录，用户会感觉「快速登录掉了」。
+      const quickCandidates = (historyLoginList || []).filter(
+        (item) => item && item.isQuickLogin && /^\d{5,12}$/.test(String(item.uin))
+      );
+      const onlyQuickCandidate = quickCandidates.length === 1 ? quickCandidates[0] : undefined;
+      if (!context.isLogined && !hasAttemptedFallback && onlyQuickCandidate) {
+        const onlyUin = String(onlyQuickCandidate.uin);
+        logger.log('检测到唯一可快速登录账号，正在快速登录 ', onlyUin);
+        hasAttemptedFallback = true;
+        const quick = await WebUiDataRuntime.requestQuickLogin(onlyUin);
+        if (!quick.result) {
+          logger.logWarn('快速登录未成功，将回退二维码：', quick.message || '未知错误');
+        }
+      }
     } catch (error) {
       logger.logError('WebUi 快速登录失败 执行失败', error);
     }
