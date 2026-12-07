@@ -21,6 +21,7 @@ import { PluginRouter } from './Plugin';
 import { MirrorRouter } from './Mirror';
 import { HulibotConfigRouter } from './HulibotConfig';
 import { InstancesRouter } from './Instances';
+import { ToolsRouter } from './Tools';
 
 const router: Router = Router();
 
@@ -59,5 +60,7 @@ router.use('/Mirror', MirrorRouter);
 router.use('/HulibotConfig', HulibotConfigRouter);
 // router:多实例相关路由
 router.use('/Instances', InstancesRouter);
+// router:内置工具安装与管理
+router.use('/Tools', ToolsRouter);
 
 export { router as ALLRouter };

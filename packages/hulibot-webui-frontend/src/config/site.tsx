@@ -13,6 +13,7 @@ import {
   LuPuzzle,
   LuUsers,
   LuSparkles,
+  LuBox,
 } from 'react-icons/lu';
 
 const RedPacketIcon = ({ className }: { className?: string; }) => (
@@ -109,6 +110,11 @@ export const siteConfig = {
       label: '系统终端',
       icon: <LuTerminal className='w-5 h-5' />,
       href: '/terminal',
+    },
+    {
+      label: '内置工具',
+      icon: <LuBox className='w-5 h-5' />,
+      href: '/tools',
     },
     {
       label: '系统配置',

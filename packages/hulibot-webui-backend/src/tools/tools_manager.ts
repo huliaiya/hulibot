@@ -1,0 +1,444 @@
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import * as net from 'node:net';
+import { join } from 'node:path';
+
+export type ToolId = 'astrbot' | 'trss-yunzai';
+
+export interface ToolStatus {
+  id: ToolId;
+  name: string;
+  installed: boolean;
+  running: boolean;
+  port: number;
+  version: string;
+  description: string;
+}
+
+export interface ToolJob {
+  id: string;
+  tool: ToolId;
+  action: string;
+  status: 'running' | 'success' | 'failed';
+  log: string;
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+}
+
+interface StoredState {
+  astrbot?: {
+    pid?: number;
+    username: string;
+    password: string;
+    installedAt: number;
+  };
+  'trss-yunzai'?: {
+    pid?: number;
+    installedAt: number;
+  };
+}
+
+const ROOT = join(process.env['HULIBOT_WORKDIR'] || '/data', 'tools');
+const ASTRBOT_DIR = join(ROOT, 'astrbot');
+const TRSS_DIR = join(ROOT, 'trss-yunzai');
+const NODE_DIR = join(ROOT, 'node');
+const STATE_FILE = join(ROOT, 'state.json');
+const ASTRBOT_PORT = 6185;
+const MAX_LOG = 16000;
+
+const jobs = new Map<string, ToolJob>();
+let activeJob: ToolJob | null = null;
+
+function ensureRoot () {
+  if (!existsSync(ROOT)) {
+    mkdirSync(ROOT, { recursive: true });
+  }
+}
+
+function loadState (): StoredState {
+  ensureRoot();
+  try {
+    return JSON.parse(readFileSync(STATE_FILE, 'utf8')) as StoredState;
+  } catch {
+    return {};
+  }
+}
+
+function saveState (state: StoredState) {
+  ensureRoot();
+  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), { mode: 0o600 });
+}
+
+function appendLog (job: ToolJob, chunk: string) {
+  job.log += chunk;
+  if (job.log.length > MAX_LOG) {
+    job.log = job.log.slice(job.log.length - MAX_LOG);
+  }
+}
+
+function astrbotBin () {
+  const home = process.env['HOME'] || '/root';
+  return join(home, '.local', 'bin', 'astrbot');
+}
+
+function portOpen (port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    let settled = false;
+    const done = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(800);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+function generatePassword () {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+  const pick = (chars: string) => chars.charAt(randomBytes(1).readUInt8(0) % chars.length);
+  let value = pick(upper) + pick(lower) + pick(digits);
+  while (value.length < 28) {
+    value += pick(all);
+  }
+  return value;
+}
+
+async function runJob (
+  tool: ToolId,
+  action: string,
+  script: string,
+  options: { env?: Record<string, string>; after?: () => Promise<void> } = {}
+) {
+  if (activeJob && activeJob.status === 'running') {
+    throw new Error('已有安装任务正在运行，请等待完成');
+  }
+  ensureRoot();
+  const job: ToolJob = {
+    id: `${tool}-${action}-${Date.now()}`,
+    tool,
+    action,
+    status: 'running',
+    log: '',
+    startedAt: Date.now(),
+  };
+  jobs.set(job.id, job);
+  activeJob = job;
+
+  const home = process.env['HOME'] || '/root';
+  const env = {
+    ...process.env,
+    ...options.env,
+    HOME: home,
+    PATH: `${join(home, '.local', 'bin')}:${join(NODE_DIR, 'bin')}:${process.env['PATH'] || ''}`,
+    DEBIAN_FRONTEND: 'noninteractive',
+    PUPPETEER_SKIP_DOWNLOAD: '1',
+  };
+
+  const child = spawn('bash', ['-lc', script], {
+    cwd: ROOT,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const onData = (data: Buffer) => appendLog(job, data.toString());
+  child.stdout?.on('data', onData);
+  child.stderr?.on('data', onData);
+
+  // 安装可能持续数分钟，立即把 job 返回给调用方，由前端轮询日志与状态。
+  (async () => {
+    try {
+      const code: number = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (value) => resolve(value ?? 1));
+      });
+      if (code !== 0) {
+        throw new Error(`命令退出码 ${code}`);
+      }
+      if (options.after) {
+        await options.after();
+      }
+      job.status = 'success';
+      job.finishedAt = Date.now();
+      appendLog(job, `\n[tools] ${job.action} 完成\n`);
+    } catch (e) {
+      job.status = 'failed';
+      job.error = (e as Error).message;
+      job.finishedAt = Date.now();
+      appendLog(job, `\n[tools] 失败：${job.error}\n`);
+    } finally {
+      if (activeJob === job) activeJob = null;
+    }
+  })().catch((e: unknown) => {
+    job.status = 'failed';
+    job.error = (e as Error).message;
+    job.finishedAt = Date.now();
+    appendLog(job, `\n[tools] 失败：${job.error}\n`);
+    if (activeJob === job) activeJob = null;
+  });
+
+  return job;
+}
+
+function patchAstrbotConfig (username: string) {
+  const configPath = join(ASTRBOT_DIR, 'data', 'cmd_config.json');
+  if (!existsSync(configPath)) {
+    throw new Error('AstrBot 初始化后未生成 data/cmd_config.json');
+  }
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.dashboard = config.dashboard || {};
+  config.dashboard.username = username;
+  config.dashboard.host = '127.0.0.1';
+  config.dashboard.port = ASTRBOT_PORT;
+  config.dashboard.enable = true;
+  // 初始化时用固定密码生成哈希后，关闭“必须改密”拦截，确保自动登录可用。
+  config.dashboard.password_change_required = false;
+  config.dashboard.onboarding_pending = false;
+  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+}
+
+export function getAstrBotCredentials () {
+  const state = loadState();
+  return state.astrbot
+    ? { username: state.astrbot.username, password: state.astrbot.password }
+    : null;
+}
+
+export async function loginAstrBot (): Promise<{ token: string; username: string; password: string }> {
+  const credentials = getAstrBotCredentials();
+  if (!credentials) {
+    throw new Error('尚未安装或初始化 AstrBot');
+  }
+  const response = await fetch(`http://127.0.0.1:${ASTRBOT_PORT}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: credentials.username,
+      password: credentials.password,
+      trust_device_flag: true,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const payload = await response.json() as {
+    status?: string;
+    message?: string;
+    data?: { token?: string; username?: string };
+  };
+  const token = payload.data?.token;
+  if (!response.ok || payload.status !== 'ok' || !token) {
+    throw new Error(payload.message || `AstrBot 登录失败 (${response.status})`);
+  }
+  return {
+    token,
+    username: payload.data?.username || credentials.username,
+    password: credentials.password,
+  };
+}
+
+export async function getToolsStatus (): Promise<ToolStatus[]> {
+  const state = loadState();
+  const astrbotInstalled = existsSync(join(ASTRBOT_DIR, 'data', 'cmd_config.json')) && existsSync(astrbotBin());
+  const trssInstalled = existsSync(join(TRSS_DIR, 'package.json')) && existsSync(join(NODE_DIR, 'bin', 'node'));
+  return [
+    {
+      id: 'astrbot',
+      name: 'AstrBot',
+      installed: astrbotInstalled,
+      running: await portOpen(ASTRBOT_PORT),
+      port: ASTRBOT_PORT,
+      version: state.astrbot ? '已初始化' : '',
+      description: '大模型聊天机器人控制台，可直接在 WebUI 内打开并自动登录',
+    },
+    {
+      id: 'trss-yunzai',
+      name: 'TRSS-Yunzai',
+      installed: trssInstalled,
+      running: await portOpen(2536),
+      port: 2536,
+      version: state['trss-yunzai'] ? '已安装' : '',
+      description: 'Yunzai 机器人框架，内置便携 Node.js，安装依赖后即可启动',
+    },
+  ];
+}
+
+export async function installTool (id: ToolId) {
+  if (id === 'astrbot') {
+    const password = generatePassword();
+    const username = 'astrbot';
+    // 避免密码出现在命令行参数里，通过环境变量传给 astrbot init。
+    return runJob(id, 'install', [
+      'set -e',
+      `mkdir -p "${ASTRBOT_DIR}"`,
+      'export PATH="$HOME/.local/bin:$PATH"',
+      'if [ ! -x "$HOME/.local/bin/astrbot" ]; then',
+      '  echo "[tools] 下载并运行 AstrBot 官方安装脚本..."',
+      '  curl -fsSL --retry 3 --retry-delay 2 https://docs.astrbot.app/install.sh -o /tmp/astrbot-install.sh',
+      '  bash /tmp/astrbot-install.sh --non-interactive --language zh-CN --download-source china',
+      'fi',
+      'test -x "$HOME/.local/bin/astrbot"',
+      `cd "${ASTRBOT_DIR}"`,
+      'echo "[tools] 初始化 AstrBot 数据目录..."',
+      '"$HOME/.local/bin/astrbot" init -y',
+    ].join('\n'), {
+      env: {
+        ASTRBOT_DASHBOARD_INITIAL_PASSWORD: password,
+        // 重装或上次中途失败时，强制把面板密码重置为本次生成的密码，避免状态与配置不一致。
+        ASTRBOT_RESET_DASHBOARD_PASSWORD: '1',
+      },
+      after: async () => {
+        patchAstrbotConfig(username);
+        const state = loadState();
+        state.astrbot = { username, password, installedAt: Date.now() };
+        saveState(state);
+      },
+    });
+  }
+
+  if (id === 'trss-yunzai') {
+    return runJob(id, 'install', [
+      'set -e',
+      `mkdir -p "${NODE_DIR}" "${TRSS_DIR}"`,
+      'if [ ! -x "$NODE_DIR/bin/node" ]; then',
+      '  echo "[tools] 下载便携 Node.js (linux-arm64)..."',
+      '  curl -fL --retry 3 --retry-delay 2 https://nodejs.org/dist/v23.11.1/node-v23.11.1-linux-arm64.tar.xz -o /tmp/node.tar.xz',
+      `  tar -xJf /tmp/node.tar.xz -C "${NODE_DIR}" --strip-components=1`,
+      'fi',
+      'export PATH="$NODE_DIR/bin:$PATH"',
+      'node --version',
+      'if [ ! -f "$TRSS_DIR/package.json" ]; then',
+      '  echo "[tools] 下载 TRSS-Yunzai 源码..."',
+      '  curl -fL --retry 3 --retry-delay 2 https://codeload.github.com/TimeRainStarSky/Yunzai/tar.gz/refs/heads/main -o /tmp/yunzai.tar.gz',
+      `  tar -xzf /tmp/yunzai.tar.gz -C "${TRSS_DIR}" --strip-components=1`,
+      'fi',
+      `cd "${TRSS_DIR}"`,
+      'echo "[tools] 安装 pnpm..."',
+      'npm i -g pnpm --registry=https://registry.npmmirror.com',
+      'echo "dangerously-allow-all-builds=true" > .npmrc',
+      'echo "[tools] 安装 Yunzai 依赖（跳过 Chromium 下载）..."',
+      'PUPPETEER_SKIP_DOWNLOAD=1 pnpm i --registry=https://registry.npmmirror.com',
+    ].join('\n'), {
+      after: async () => {
+        const state = loadState();
+        state['trss-yunzai'] = { installedAt: Date.now() };
+        saveState(state);
+      },
+    });
+  }
+
+  throw new Error('未知工具');
+}
+
+async function spawnDetached (script: string, pidFile: string) {
+  ensureRoot();
+  const home = process.env['HOME'] || '/root';
+  // 让子 shell 把真实守护进程的 PID 写入文件；直接返回 bash 的 PID 在
+  // shell 退出后会变成无效值，导致停止工具时杀不到真正运行的服务。
+  const child = spawn('bash', ['-lc', `${script}\necho $! > "${pidFile}"`], {
+    cwd: ROOT,
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      HOME: home,
+      PATH: `${join(home, '.local', 'bin')}:${join(NODE_DIR, 'bin')}:${process.env['PATH'] || ''}`,
+    },
+  });
+  child.unref();
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    try {
+      const value = Number(readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(value) && value > 0) return value;
+    } catch {
+      // 文件尚未写入，短暂等待后重试。
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return child.pid ?? 0;
+}
+
+export async function startTool (id: ToolId) {
+  const state = loadState();
+  if (id === 'astrbot') {
+    if (!existsSync(astrbotBin())) {
+      throw new Error('AstrBot 尚未安装');
+    }
+    if (await portOpen(ASTRBOT_PORT)) {
+      return { pid: state.astrbot?.pid, message: 'AstrBot 已在运行' };
+    }
+    ensureRoot();
+    const logsDir = join(ASTRBOT_DIR, 'logs');
+    if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
+    const pid = await spawnDetached([
+      `cd "${ASTRBOT_DIR}"`,
+      `ASTRBOT_ROOT="${ASTRBOT_DIR}" nohup "$HOME/.local/bin/astrbot" run -p ${ASTRBOT_PORT} > logs/astrbot.log 2>&1 &`,
+    ].join('\n'), join(ROOT, 'astrbot.pid'));
+    state.astrbot = state.astrbot || { username: 'astrbot', password: '', installedAt: Date.now() };
+    state.astrbot.pid = pid;
+    saveState(state);
+    return { pid, message: 'AstrBot 启动中' };
+  }
+
+  if (id === 'trss-yunzai') {
+    if (!existsSync(join(TRSS_DIR, 'package.json'))) {
+      throw new Error('TRSS-Yunzai 尚未安装');
+    }
+    const pid = await spawnDetached([
+      `cd "${TRSS_DIR}"`,
+      'mkdir -p logs',
+      'nohup node . > logs/trss.log 2>&1 &',
+    ].join('\n'), join(ROOT, 'trss.pid'));
+    state['trss-yunzai'] = state['trss-yunzai'] || { installedAt: Date.now() };
+    state['trss-yunzai'].pid = pid;
+    saveState(state);
+    return { pid, message: 'TRSS-Yunzai 启动中' };
+  }
+
+  throw new Error('未知工具');
+}
+
+export async function stopTool (id: ToolId) {
+  const state = loadState();
+  const entry = state[id];
+  if (entry?.pid) {
+    try {
+      process.kill(-entry.pid, 'SIGTERM');
+    } catch {
+      try {
+        process.kill(entry.pid, 'SIGTERM');
+      } catch {
+        // 进程已经退出时忽略。
+      }
+    }
+    entry.pid = undefined;
+    saveState(state);
+  }
+  if (id === 'trss-yunzai' && existsSync(join(TRSS_DIR, 'package.json'))) {
+    const child = spawn('bash', ['-lc', `cd "${TRSS_DIR}" && timeout 15 node . stop || true`], {
+      env: {
+        ...process.env,
+        PATH: `${join(NODE_DIR, 'bin')}:${process.env['PATH'] || ''}`,
+      },
+      stdio: 'ignore',
+      detached: true,
+    });
+    child.unref();
+  }
+  return { message: '已发送停止信号' };
+}
+
+export function getJob (jobId: string) {
+  return jobs.get(jobId) || null;
+}
+
+export function hashProxySession (value: string) {
+  return createHash('sha256').update(value).digest('hex');
+}

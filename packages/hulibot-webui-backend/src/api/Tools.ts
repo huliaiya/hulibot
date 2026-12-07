@@ -1,0 +1,81 @@
+import type { RequestHandler } from 'express';
+
+import { sendError, sendSuccess } from '../utils/response';
+import { createAstrbotSession } from '../tools/astrbot_proxy';
+import {
+  getAstrBotCredentials,
+  getJob,
+  getToolsStatus,
+  installTool,
+  loginAstrBot,
+  startTool,
+  stopTool,
+  type ToolId,
+} from '../tools/tools_manager';
+
+const TOOL_IDS: ToolId[] = ['astrbot', 'trss-yunzai'];
+
+function parseToolId (value: string): ToolId | null {
+  return TOOL_IDS.includes(value as ToolId) ? value as ToolId : null;
+}
+
+export const GetToolsHandler: RequestHandler = async (_, res) => {
+  try {
+    return sendSuccess(res, { tools: await getToolsStatus() });
+  } catch (e) {
+    return sendError(res, `获取工具状态失败: ${(e as Error).message}`);
+  }
+};
+
+export const InstallToolHandler: RequestHandler = async (req, res) => {
+  const id = parseToolId(req.params['id'] || '');
+  if (!id) return sendError(res, '未知工具');
+  try {
+    const job = await installTool(id);
+    return sendSuccess(res, { jobId: job.id, status: job.status });
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
+};
+
+export const StartToolHandler: RequestHandler = async (req, res) => {
+  const id = parseToolId(req.params['id'] || '');
+  if (!id) return sendError(res, '未知工具');
+  try {
+    return sendSuccess(res, await startTool(id));
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
+};
+
+export const StopToolHandler: RequestHandler = async (req, res) => {
+  const id = parseToolId(req.params['id'] || '');
+  if (!id) return sendError(res, '未知工具');
+  try {
+    return sendSuccess(res, await stopTool(id));
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
+};
+
+export const GetToolJobHandler: RequestHandler = async (req, res) => {
+  const job = getJob(req.params['jobId'] || '');
+  if (!job) return sendError(res, '任务不存在或已结束');
+  return sendSuccess(res, job);
+};
+
+export const GetAstrBotCredentialsHandler: RequestHandler = async (_, res) => {
+  const credentials = getAstrBotCredentials();
+  if (!credentials) return sendError(res, '尚未安装或初始化 AstrBot');
+  return sendSuccess(res, credentials);
+};
+
+export const OpenAstrBotHandler: RequestHandler = async (_, res) => {
+  try {
+    const result = await loginAstrBot();
+    createAstrbotSession(res);
+    return sendSuccess(res, result);
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
+};

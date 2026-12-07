@@ -36,11 +36,12 @@ public class GlassNavBar extends LinearLayout {
         void onTabSelected(int index);
     }
 
-    private static final int TAB_COUNT = 3;
-    private static final String[] LABELS = {"主页", "WebUI", "设置"};
+    private static final int TAB_COUNT = 4;
+    private static final String[] LABELS = {"主页", "WebUI", "终端", "设置"};
     private static final int[] ICONS = {
             com.hulibot.app.R.drawable.ic_tab_home,
             com.hulibot.app.R.drawable.ic_tab_chat,
+            com.hulibot.app.R.drawable.ic_tab_terminal,
             com.hulibot.app.R.drawable.ic_tab_settings
     };
 

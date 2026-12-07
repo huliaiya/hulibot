@@ -37,9 +37,15 @@ export default function TerminalPage () {
   const hasBackground = !!backgroundImage;
 
   useEffect(() => {
-    // 获取已存在的终端列表
-    terminalManager.getTerminalList().then((terminals) => {
-      if (terminals.length === 0) return;
+    // 获取已存在的终端列表；Android 独立终端页没有「新建」入口，
+    // 空列表时直接创建一个，打开即可输入命令。
+    terminalManager.getTerminalList().then(async (terminals) => {
+      if (terminals.length === 0) {
+        const { id } = await terminalManager.createTerminal(80, 24);
+        setTabs([{ id, title: id }]);
+        setSelectedTab(id);
+        return;
+      }
 
       const newTabs = terminals.map((terminal) => ({
         id: terminal.id,
@@ -48,6 +54,9 @@ export default function TerminalPage () {
 
       setTabs(newTabs);
       setSelectedTab(newTabs[0].id);
+    }).catch((error: unknown) => {
+      console.error('Failed to initialize terminal:', error);
+      toast.error((error as Error).message);
     });
   }, []);
 

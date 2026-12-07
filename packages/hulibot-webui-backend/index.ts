@@ -29,6 +29,7 @@ import { hulibotVersion } from 'hulibot-common/src/version';
 import { fileURLToPath } from 'node:url';
 import { HulibotOneBot11Adapter } from '@/hulibot-onebot/index';
 import { OB11PluginMangerAdapter } from '@/hulibot-onebot/network/plugin-manger';
+import { handleAstrbotProxy, handleAstrbotUpgrade } from '@/hulibot-webui-backend/src/tools/astrbot_proxy';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -223,6 +224,11 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
       }
     });
   // ------------注册中间件------------
+  // AstrBot 反向代理必须在 body 解析与压缩中间件之前挂载：
+  // 否则 JSON 请求体被 express.json 提前消费，代理侧拿不到正文；
+  // compression 也会改写分块响应并导致 content-length 不一致。
+  app.use('/astrbot', handleAstrbotProxy);
+
   // 使用express的json中间件，限制请求体大小防止内存耗尽
   app.use(express.json({ limit: '10mb' }));
   // 启用gzip压缩（对所有响应启用，阈值1KB）
@@ -503,8 +509,11 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
         return;
       }
 
-      // 检查是否是调试 WebSocket 连接
-      if (url.pathname.startsWith('/api/Debug/ws')) {
+      // AstrBot 面板的 WebSocket（实时日志、聊天流）走反向代理
+      if (url.pathname.startsWith('/astrbot/')) {
+        handleAstrbotUpgrade(request, socket, head);
+      } else if (url.pathname.startsWith('/api/Debug/ws')) {
+        // 检查是否是调试 WebSocket 连接
         handleDebugWebSocket(request, socket, head);
       } else {
         // 默认为终端 WebSocket

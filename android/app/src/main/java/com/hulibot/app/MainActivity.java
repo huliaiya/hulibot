@@ -48,8 +48,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 应用主界面。底部为液态玻璃导航栏，三个页面：
- * 主页（运行状态 + 日志终端）、浏览器（内置 WebUI 面板）、设置（保活与运行环境）。
+ * 应用主界面。底部为液态玻璃导航栏，四个页面：
+ * 主页（运行状态 + 日志终端）、浏览器（内置 WebUI 面板）、终端（可执行命令的 PTY）、设置（保活与运行环境）。
  *
  * 首次启动阶段用户可以切到主页看进度与日志，避免面对空白等待页。
  * 权限申请从启动时的强制弹窗改为在「设置」页按需触发，减少打扰。
@@ -70,14 +70,17 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private WebView webView;
+    private WebView terminalWebView;
     private GlassNavBar nav;
     private FrameLayout content;
     private FrameLayout homePage;
     private FrameLayout browserPage;
+    private FrameLayout terminalPage;
     private ScrollView settingsPage;
     private LinearLayout homeColumn;
     private LinearLayout settingsColumn;
     private LinearLayout browserPlaceholder;
+    private LinearLayout terminalPlaceholder;
 
     private ScrollView logScroll;
     private TextView statusPill;
@@ -88,6 +91,7 @@ public class MainActivity extends Activity {
 
     private TextView browserHint;
     private View browserReload;
+    private TextView terminalHint;
 
     private TextView settingsStatus;
     private TextView settingsElapsed;
@@ -136,6 +140,7 @@ public class MainActivity extends Activity {
     private String lastLog = "";
     private String webuiToken = "";
     private boolean panelLoaded = false;
+    private boolean terminalLoaded = false;
     private boolean firstLaunchPermissionFlow = false;
 
     @Override
@@ -153,9 +158,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         homePage = buildHomePage();
         browserPage = buildBrowserPage();
+        terminalPage = buildTerminalPage();
         settingsPage = buildSettingsPage();
         content.addView(homePage);
         content.addView(browserPage);
+        content.addView(terminalPage);
         content.addView(settingsPage);
 
         nav = new GlassNavBar(this);
@@ -351,9 +358,12 @@ public class MainActivity extends Activity {
         currentTab = index;
         homePage.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
         browserPage.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
-        settingsPage.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
+        terminalPage.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
+        settingsPage.setVisibility(index == 3 ? View.VISIBLE : View.GONE);
 
-        View shown = index == 0 ? homePage : index == 1 ? browserPage : settingsPage;
+        View shown = index == 0 ? homePage
+                : index == 1 ? browserPage
+                : index == 2 ? terminalPage : settingsPage;
         shown.setAlpha(0f);
         shown.animate().alpha(1f).setDuration(220).start();
 
@@ -362,6 +372,9 @@ public class MainActivity extends Activity {
             tick();
         } else if (index == 1) {
             openBrowser();
+            tick();
+        } else if (index == 2) {
+            openTerminal();
             tick();
         } else {
             refreshSettings();
@@ -395,7 +408,8 @@ public class MainActivity extends Activity {
         }
         View page = currentTab == 0 ? homePage
                 : currentTab == 1 ? browserPage
-                : currentTab == 2 ? settingsPage : null;
+                : currentTab == 2 ? terminalPage
+                : currentTab == 3 ? settingsPage : null;
         if (page != null && page.getAlpha() < 0.98f) {
             handler.removeCallbacks(navBackdropTask);
             handler.postDelayed(navBackdropTask, 120L);
@@ -431,6 +445,13 @@ public class MainActivity extends Activity {
             if (params.bottomMargin != inset) {
                 params.bottomMargin = inset;
                 webView.setLayoutParams(params);
+            }
+        }
+        if (terminalWebView != null) {
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) terminalWebView.getLayoutParams();
+            if (params.bottomMargin != inset) {
+                params.bottomMargin = inset;
+                terminalWebView.setLayoutParams(params);
             }
         }
         int bottom = inset + Miui.dp(this, 8);
@@ -668,6 +689,91 @@ public class MainActivity extends Activity {
         frame.addView(placeholder, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return frame;
+    }
+
+    // ------------------------------------------------------------------
+    // 终端
+    // ------------------------------------------------------------------
+    private FrameLayout buildTerminalPage() {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Miui.BACKGROUND);
+
+        terminalWebView = new WebView(this);
+        WebSettings settings = terminalWebView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        terminalWebView.setBackgroundColor(Miui.TERMINAL_BG);
+        terminalWebView.setVisibility(View.GONE);
+        terminalWebView.setWebViewClient(new WebViewClient());
+        terminalWebView.setWebChromeClient(new android.webkit.WebChromeClient());
+        FrameLayout.LayoutParams webParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        webParams.bottomMargin = Miui.dp(this, NAV_HEIGHT_DP);
+        frame.addView(terminalWebView, webParams);
+
+        LinearLayout placeholder = new LinearLayout(this);
+        placeholder.setOrientation(LinearLayout.VERTICAL);
+        placeholder.setGravity(Gravity.CENTER);
+        placeholder.setPadding(Miui.dp(this, 32), 0, Miui.dp(this, 32), Miui.dp(this, 120));
+        terminalPlaceholder = placeholder;
+
+        terminalHint = Miui.text(this, "终端等待运行环境就绪", 15, Miui.TEXT_SECONDARY, false);
+        terminalHint.setGravity(Gravity.CENTER);
+        placeholder.addView(terminalHint);
+
+        TextView reload = Miui.text(this, "重新检测", 14, Miui.ACCENT, false);
+        reload.setPadding(Miui.dp(this, 18), Miui.dp(this, 10), Miui.dp(this, 18), Miui.dp(this, 10));
+        reload.setBackground(Miui.rounded(Miui.ACCENT_LIGHT, Miui.dp(this, 999)));
+        LinearLayout.LayoutParams reloadParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        reloadParams.topMargin = Miui.dp(this, 14);
+        reload.setOnClickListener(v -> {
+            tick();
+            openTerminal();
+        });
+        placeholder.addView(reload, reloadParams);
+
+        frame.addView(placeholder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return frame;
+    }
+
+    private void openTerminal() {
+        if (terminalHint == null) {
+            return;
+        }
+        if (!webLoaded) {
+            terminalWebView.setVisibility(View.GONE);
+            if (terminalPlaceholder != null) {
+                terminalPlaceholder.setVisibility(View.VISIBLE);
+            }
+            terminalHint.setText("运行环境尚未就绪，正在后台启动…");
+            return;
+        }
+        if (terminalPlaceholder != null) {
+            terminalPlaceholder.setVisibility(View.GONE);
+        }
+        if (!terminalLoaded) {
+            loadTerminalWithToken();
+        }
+        terminalWebView.setVisibility(View.VISIBLE);
+    }
+
+    /** 终端页同样带 token 自动登录，登录后由前端跳回 /terminal。 */
+    private void loadTerminalWithToken() {
+        String token = resolveWebuiToken();
+        String url = PANEL_URL + "terminal";
+        if (token != null && !token.isEmpty()) {
+            url = url + "?token=" + Uri.encode(token);
+        }
+        terminalLoaded = true;
+        terminalWebView.loadUrl(url);
     }
 
     private void openBrowser() {
@@ -1187,7 +1293,7 @@ public class MainActivity extends Activity {
         if (currentTab < 0) {
             return;
         }
-        if (currentTab == 2) {
+        if (currentTab == 3) {
             refreshSettings();
             refreshNavBackdrop();
             scheduleTick();
@@ -1212,9 +1318,11 @@ public class MainActivity extends Activity {
                 updateStatus();
                 if (currentTab == 1) {
                     openBrowser();
+                } else if (currentTab == 2) {
+                    openTerminal();
                 }
                 refreshNavBackdrop();
-                if (currentTab == 0 || currentTab == 1) {
+                if (currentTab == 0 || currentTab == 1 || currentTab == 2) {
                     scheduleTick();
                 }
             });
@@ -1322,10 +1430,15 @@ public class MainActivity extends Activity {
         stopService(new Intent(this, HulibotService.class));
         webLoaded = false;
         panelLoaded = false;
+        terminalLoaded = false;
         webuiToken = "";
         startedAt = System.currentTimeMillis();
         webView.loadUrl("about:blank");
         webView.setVisibility(View.GONE);
+        if (terminalWebView != null) {
+            terminalWebView.loadUrl("about:blank");
+            terminalWebView.setVisibility(View.GONE);
+        }
         lastLog = "";
         startRuntimeService();
         tick();
@@ -1420,7 +1533,7 @@ public class MainActivity extends Activity {
         if (pendingUpdateApk != null && UpdateManager.canInstall(this)) {
             attemptInstallUpdate();
         }
-        if (currentTab == 0 || currentTab == 1) {
+        if (currentTab == 0 || currentTab == 1 || currentTab == 2) {
             tick();
         }
     }
@@ -1429,6 +1542,10 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (currentTab == 1 && webView != null && webView.canGoBack()) {
             webView.goBack();
+            return;
+        }
+        if (currentTab == 2 && terminalWebView != null && terminalWebView.canGoBack()) {
+            terminalWebView.goBack();
             return;
         }
         if (currentTab != 0) {

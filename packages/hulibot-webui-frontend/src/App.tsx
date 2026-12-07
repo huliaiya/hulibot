@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect } from 'react';
 import { Provider } from 'react-redux';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
 import PageBackground from '@/components/page_background';
 import PageLoading from '@/components/page_loading';
@@ -31,6 +31,7 @@ const ExtensionPage = lazy(() => import('@/pages/dashboard/extension'));
 const RedPacketPage = lazy(() => import('@/pages/dashboard/red_packet'));
 const MorePage = lazy(() => import('@/pages/dashboard/more'));
 const InstancesPage = lazy(() => import('@/pages/dashboard/instances'));
+const ToolsPage = lazy(() => import('@/pages/dashboard/tools'));
 
 function App () {
   return (
@@ -51,19 +52,24 @@ function App () {
 function AuthChecker ({ children }: { children: React.ReactNode; }) {
   const { isAuth } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     if (!isAuth) {
       const search = new URLSearchParams(window.location.search);
       const token = search.get('token');
-      let url = '/web_login';
+      const params = new URLSearchParams();
 
-      if (token) {
-        url += `?token=${token}`;
-      }
-      navigate(url, { replace: true });
+      if (token) params.set('token', token);
+      // 登录后回到最初访问的页面（如 Android 终端的 /terminal），
+      // 否则深链会被登录页统一重定向回首页。
+      const redirect = location.pathname + location.search;
+      if (redirect && !location.pathname.startsWith('/web_login')) params.set('redirect', redirect);
+
+      const query = params.toString();
+      navigate('/web_login' + (query ? `?${query}` : ''), { replace: true });
     }
-  }, [isAuth, navigate]);
+  }, [isAuth, navigate, location.pathname, location.search]);
 
   return <>{children}</>;
 }
@@ -88,6 +94,7 @@ function AppRoutes () {
         <Route path='red_packet' element={<RedPacketPage />} />
         <Route path='more' element={<MorePage />} />
         <Route path='instances' element={<InstancesPage />} />
+        <Route path='tools' element={<ToolsPage />} />
         <Route path='about' element={<AboutPage />} />
       </Route>
       <Route path='/qq_login' element={<QQLoginPage />} />

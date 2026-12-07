@@ -27,6 +27,10 @@ const PASSKEY_TIMEOUT_MS = 30_000;
 export default function WebLoginPage () {
   const urlSearchParams = new URLSearchParams(window.location.search);
   const token = urlSearchParams.get('token');
+  const redirectParam = urlSearchParams.get('redirect');
+  const redirectTo = redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')
+    ? redirectParam
+    : '/';
   const navigate = useNavigate();
   const [tokenValue, setTokenValue] = useState<string>(token || '');
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -111,7 +115,7 @@ export default function WebLoginPage () {
       }
       if (data && data.Credential) {
         setLocalToken(data.Credential);
-        navigate('/', { replace: true });
+        navigate(redirectTo, { replace: true });
         return true; // 登录成功
       }
     } catch (error) {
@@ -151,7 +155,7 @@ export default function WebLoginPage () {
         if (data.Credential) {
           setLocalToken(data.Credential);
         }
-        navigate('/', { replace: true });
+        navigate(redirectTo, { replace: true });
       }
     } catch (error) {
       toast.error((error as Error).message);
@@ -172,7 +176,7 @@ export default function WebLoginPage () {
 
       if (data && data.Credential) {
         setLocalToken(data.Credential);
-        navigate('/', { replace: true });
+        navigate(redirectTo, { replace: true });
       }
     } catch (error) {
       toast.error((error as Error).message);
