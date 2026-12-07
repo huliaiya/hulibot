@@ -8,10 +8,12 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.shizuku.Shizuku;
 
@@ -34,6 +36,7 @@ final class PrivilegeManager {
     private static Context appContext;
     private static boolean listenerRegistered;
     private static String workingSu;
+    private static final AtomicBoolean ENABLING = new AtomicBoolean(false);
 
     enum Mode { NONE, SHIZUKU, ROOT }
 
@@ -70,7 +73,17 @@ final class PrivilegeManager {
                         new Thread(() -> applyCommands(context, false),
                                 "hulibot-shizuku-apply").start();
                     } else {
-                        setResult(context, Mode.NONE, "Shizuku 权限被拒绝");
+                        // 某些设备回调返回值与实际授权状态不一致，这里复核一次再决定。
+                        boolean granted = hasShizukuPermission();
+                        RuntimeLog.append(context, "[privilege] Shizuku 授权回调 grantResult="
+                                + grantResult + "，复核 checkSelfPermission=" + granted);
+                        if (granted) {
+                            new Thread(() -> applyCommands(context, false),
+                                    "hulibot-shizuku-apply").start();
+                        } else {
+                            setResult(context, Mode.NONE,
+                                    "Shizuku 权限被拒绝，请在 Shizuku 中允许本应用后重试");
+                        }
                     }
                 });
                 listenerRegistered = true;
@@ -122,29 +135,38 @@ final class PrivilegeManager {
         }
         init(activity);
         callbackRef = new WeakReference<>(callback);
+        // 连续点击会重复调用 requestPermission，后一次往往直接返回拒绝；
+        // 用原子标记保证同一时刻只进行一次探测/授权。
+        if (!ENABLING.compareAndSet(false, true)) {
+            return;
+        }
         Context context = activity.getApplicationContext();
         new Thread(() -> {
-            if (isRootUsable(15000)) {
-                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                        .putBoolean(KEY_ROOT_GRANTED, true).apply();
-                applyCommands(context, true);
-                return;
-            }
-            if (hasShizukuBinder()) {
-                if (hasShizukuPermission()) {
-                    applyCommands(context, false);
-                } else {
-                    MAIN.post(() -> {
-                        try {
-                            Shizuku.requestPermission(REQUEST_SHIZUKU);
-                        } catch (Throwable t) {
-                            setResult(context, Mode.NONE, "请求 Shizuku 权限失败");
-                        }
-                    });
+            try {
+                if (isRootUsable(15000)) {
+                    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                            .putBoolean(KEY_ROOT_GRANTED, true).apply();
+                    applyCommands(context, true);
+                    return;
                 }
-                return;
+                if (hasShizukuBinder()) {
+                    if (hasShizukuPermission()) {
+                        applyCommands(context, false);
+                    } else {
+                        MAIN.post(() -> {
+                            try {
+                                Shizuku.requestPermission(REQUEST_SHIZUKU);
+                            } catch (Throwable t) {
+                                setResult(context, Mode.NONE, "请求 Shizuku 权限失败");
+                            }
+                        });
+                    }
+                    return;
+                }
+                setResult(context, Mode.NONE, "未检测到可用的 Root 或 Shizuku");
+            } finally {
+                ENABLING.set(false);
             }
-            setResult(context, Mode.NONE, "未检测到可用的 Root 或 Shizuku");
         }, "hulibot-privilege-detect").start();
     }
 
@@ -208,7 +230,9 @@ final class PrivilegeManager {
 
     private static boolean isRootUsable(long timeoutMs) {
         synchronized (ROOT_LOCK) {
-            CommandResult result = runRoot("id", timeoutMs);
+            // 逐路径探测会叠加耗时，单次探测限制在 4 秒内，避免无 Root 设备长时间卡住。
+            long perAttempt = Math.min(timeoutMs, 4000L);
+            CommandResult result = runRoot("id", perAttempt);
             return result.exitCode == 0 && result.output.contains("uid=0");
         }
     }
@@ -255,6 +279,9 @@ final class PrivilegeManager {
         }
         CommandResult last = new CommandResult(-1, "未找到可用的 su");
         for (String su : SU_CANDIDATES) {
+            if (su.startsWith("/") && !new File(su).exists()) {
+                continue;
+            }
             CommandResult result = execSu(su, command, timeoutMs);
             if (result.exitCode == 0 && !result.output.contains("Permission denied")) {
                 workingSu = su;

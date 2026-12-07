@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 /**
  * 调用本机 WebUI 后端的内置工具接口。
@@ -66,7 +67,8 @@ final class ToolsClient {
     private static String login(String plainToken) throws IOException {
         JSONObject body = new JSONObject();
         try {
-            body.put("hash", plainToken);
+            // 后端 /auth/login 期望的是 sha256(token + ".hulibot")，而非明文 token。
+            body.put("hash", passwordHash(plainToken));
         } catch (Exception e) {
             throw new IOException("登录参数无效");
         }
@@ -86,6 +88,21 @@ final class ToolsClient {
             throw new IOException("登录响应缺少凭证");
         }
         return value;
+    }
+
+    private static String passwordHash(String token) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest((token + ".hulibot").getBytes(StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                builder.append(Character.forDigit((b >> 4) & 0xF, 16));
+                builder.append(Character.forDigit(b & 0xF, 16));
+            }
+            return builder.toString();
+        } catch (Exception e) {
+            throw new IOException("令牌摘要计算失败");
+        }
     }
 
     private static JSONObject execute(String method, String path, String body) throws IOException {

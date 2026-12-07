@@ -58,6 +58,26 @@ provision_qq () {
   return 1
 }
 
+# 每次启动都刷新注入到 QQ 的 hulibot Shell。
+# rootfs 升级采用覆盖解压，/opt/QQ 由运行时下载、不随 rootfs 一起更新，
+# 因此这里必须主动覆盖，否则升级后仍会运行旧版本 Shell。
+inject_shell () {
+  [ -d /opt/hulibot/shell ] || return 0
+  [ -d /opt/QQ/resources/app ] || return 0
+  mkdir -p /opt/QQ/resources/app/app_launcher/hulibot
+  cp -a /opt/hulibot/shell/. /opt/QQ/resources/app/app_launcher/hulibot/
+  cp /opt/hulibot/loader.cjs /opt/QQ/resources/app/app_launcher/hulibot/loader.cjs
+  if [ -f /opt/QQ/resources/app/package.json ] && command -v jq >/dev/null 2>&1; then
+    main="$(jq -r '.main // empty' /opt/QQ/resources/app/package.json 2>/dev/null || true)"
+    if [ "$main" != "./app_launcher/hulibot/loader.cjs" ]; then
+      jq '.main = "./app_launcher/hulibot/loader.cjs"' \
+        /opt/QQ/resources/app/package.json > /tmp/qq-package.json
+      mv /tmp/qq-package.json /opt/QQ/resources/app/package.json
+    fi
+  fi
+  echo "[hulibot] 已刷新 QQ 内的 hulibot Shell"
+}
+
 if [ "$QQ_NEED_PROVISION" = 1 ]; then
   if ! provision_qq; then
     if [ ! -x /opt/QQ/qq ]; then
@@ -66,6 +86,8 @@ if [ "$QQ_NEED_PROVISION" = 1 ]; then
     echo "[hulibot] QQ 版本切换失败，继续使用现有版本运行" >&2
   fi
 fi
+
+inject_shell
 
 echo "[hulibot] 启动 QQ + WebUI（默认端口 1314）..."
 exec xvfb-run -a --server-args="-screen 0 1280x800x24" \

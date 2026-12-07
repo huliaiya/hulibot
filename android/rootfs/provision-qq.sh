@@ -12,7 +12,8 @@ URL="${QQ_DEB_URL:-$BASE/$DEB}"
 
 echo "[hulibot] 开始下载 LinuxQQ（约 100MB，首次启动最慢的一步，请保持联网）"
 echo "[hulibot] 下载地址: $URL"
-curl -fL --retry 3 --retry-delay 3 --connect-timeout 30 -o /tmp/qq.deb "$URL"
+# 设置总超时，避免网络卡死时进程无限期挂在“等待面板端口”阶段。
+curl -fL --retry 3 --retry-delay 3 --connect-timeout 30 --max-time 900 -o /tmp/qq.deb "$URL"
 # 输出下载结果，方便在应用内终端里看到进度
 if [ -f /tmp/qq.deb ]; then
   echo "[hulibot] 下载完成: $(du -h /tmp/qq.deb 2>/dev/null | awk '{print $1}')"
