@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { join } from 'node:path';
 
@@ -46,7 +46,7 @@ const TRSS_DIR = join(ROOT, 'trss-yunzai');
 const NODE_DIR = join(ROOT, 'node');
 const STATE_FILE = join(ROOT, 'state.json');
 const ASTRBOT_PORT = 6185;
-const MAX_LOG = 16000;
+const MAX_LOG = 60000;
 
 const jobs = new Map<string, ToolJob>();
 let activeJob: ToolJob | null = null;
@@ -210,6 +210,41 @@ export function getAstrBotCredentials () {
   return state.astrbot
     ? { username: state.astrbot.username, password: state.astrbot.password }
     : null;
+}
+
+export interface AstrbotLogChunk {
+  text: string;
+  next: number;
+  size: number;
+  path: string;
+}
+
+// 读取 AstrBot 运行日志增量，供 App 终端窗口轮询展示。
+// offset 为上次读取到的字节位置；文件被截断或轮转时自动回到开头。
+export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
+  const logPath = join(ASTRBOT_DIR, 'logs', 'astrbot.log');
+  try {
+    const size = statSync(logPath).size;
+    let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    if (start > size) start = 0;
+    const length = Math.min(maxBytes, size - start);
+    if (length <= 0) return { text: '', next: size, size, path: logPath };
+    const fd = openSync(logPath, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      const read = readSync(fd, buffer, 0, length, start);
+      return {
+        text: buffer.subarray(0, read).toString('utf8'),
+        next: start + read,
+        size,
+        path: logPath,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { text: '', next: 0, size: 0, path: logPath };
+  }
 }
 
 export async function loginAstrBot (): Promise<{ token: string; username: string; password: string }> {

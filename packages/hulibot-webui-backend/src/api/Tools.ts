@@ -8,6 +8,7 @@ import {
   getToolsStatus,
   installTool,
   loginAstrBot,
+  readAstrbotLog,
   startTool,
   stopTool,
   type ToolId,
@@ -68,6 +69,12 @@ export const GetAstrBotCredentialsHandler: RequestHandler = async (_, res) => {
   const credentials = getAstrBotCredentials();
   if (!credentials) return sendError(res, '尚未安装或初始化 AstrBot');
   return sendSuccess(res, credentials);
+};
+
+export const GetAstrBotLogHandler: RequestHandler = async (req, res) => {
+  const raw = Number(req.query['offset']);
+  const offset = Number.isFinite(raw) ? raw : 0;
+  return sendSuccess(res, readAstrbotLog(offset));
 };
 
 export const OpenAstrBotHandler: RequestHandler = async (_, res) => {

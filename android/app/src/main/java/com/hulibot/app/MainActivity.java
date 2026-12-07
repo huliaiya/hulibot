@@ -110,6 +110,17 @@ public class MainActivity extends Activity {
     private boolean terminalFlushScheduled;
     private volatile boolean terminalStarting;
 
+    private TextView terminalShellTab;
+    private TextView terminalAstrbotTab;
+    private View terminalInputRow;
+    private View terminalQuickRow;
+    private boolean terminalLogMode;
+    private final StringBuilder astrbotLogBuffer = new StringBuilder();
+    private int astrbotLogOffset;
+    private String astrbotInstallJobId = "";
+    private boolean astrbotLogPolling;
+    private boolean astrbotJobFinished = true;
+
     private TextView astrbotStatusView;
     private TextView astrbotLogView;
     private TextView astrbotStartButton;
@@ -752,8 +763,22 @@ public class MainActivity extends Activity {
 
         TextView subtitle = Miui.text(this,
                 "命令在应用内置 Debian 根文件系统中执行", 12, 0xFF7F8A99, false);
-        subtitle.setPadding(Miui.dp(this, 16), 0, Miui.dp(this, 16), Miui.dp(this, 10));
+        subtitle.setPadding(Miui.dp(this, 16), 0, Miui.dp(this, 16), Miui.dp(this, 8));
         column.addView(subtitle);
+
+        LinearLayout switchRow = new LinearLayout(this);
+        switchRow.setOrientation(LinearLayout.HORIZONTAL);
+        switchRow.setGravity(Gravity.CENTER_VERTICAL);
+        switchRow.setPadding(Miui.dp(this, 16), 0, Miui.dp(this, 16), Miui.dp(this, 10));
+        terminalShellTab = terminalSessionTab("Shell", true, view -> switchTerminalMode(false));
+        terminalAstrbotTab = terminalSessionTab("AstrBot", false, view -> switchTerminalMode(true));
+        LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabParams.rightMargin = Miui.dp(this, 8);
+        switchRow.addView(terminalShellTab, tabParams);
+        switchRow.addView(terminalAstrbotTab, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(switchRow);
 
         terminalScroll = new ScrollView(this);
         terminalScroll.setFillViewport(true);
@@ -773,6 +798,7 @@ public class MainActivity extends Activity {
         LinearLayout inputRow = new LinearLayout(this);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        terminalInputRow = inputRow;
         inputRow.setPadding(Miui.dp(this, 10), Miui.dp(this, 8),
                 Miui.dp(this, 10), Miui.dp(this, 8));
         inputRow.setBackgroundColor(0xFF20232A);
@@ -817,6 +843,7 @@ public class MainActivity extends Activity {
 
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        terminalQuickRow = quickRow;
         quickRow.setPadding(Miui.dp(this, 10), Miui.dp(this, 6),
                 Miui.dp(this, 10), Miui.dp(this, 6));
         quickRow.setBackgroundColor(0xFF20232A);
@@ -875,8 +902,192 @@ public class MainActivity extends Activity {
         return button;
     }
 
+    private TextView terminalSessionTab(String label, boolean active, View.OnClickListener listener) {
+        TextView tab = Miui.text(this, label, 12.5f,
+                active ? Color.WHITE : Miui.TERMINAL_TEXT, active);
+        tab.setGravity(Gravity.CENTER);
+        tab.setPadding(Miui.dp(this, 14), Miui.dp(this, 7),
+                Miui.dp(this, 14), Miui.dp(this, 7));
+        tab.setBackground(Miui.rounded(active ? Miui.ACCENT : 0xFF2A2E37, Miui.dp(this, 999)));
+        tab.setOnClickListener(listener);
+        return tab;
+    }
+
+    private void styleTerminalTab(TextView tab, boolean active) {
+        if (tab == null) {
+            return;
+        }
+        tab.setTextColor(active ? Color.WHITE : Miui.TERMINAL_TEXT);
+        tab.setTypeface(Miui.typeface(this, active));
+        tab.setBackground(Miui.rounded(active ? Miui.ACCENT : 0xFF2A2E37, Miui.dp(this, 999)));
+    }
+
+    private void refreshTerminalTabs() {
+        styleTerminalTab(terminalShellTab, !terminalLogMode);
+        styleTerminalTab(terminalAstrbotTab, terminalLogMode);
+    }
+
+    private void switchTerminalMode(boolean logMode) {
+        if (terminalLogMode == logMode) {
+            if (logMode) {
+                ensureAstrbotLogPolling();
+            }
+            return;
+        }
+        terminalLogMode = logMode;
+        refreshTerminalTabs();
+        if (terminalInputRow != null) {
+            terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
+        }
+        if (terminalQuickRow != null) {
+            terminalQuickRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
+        }
+        if (logMode) {
+            if (terminalPlaceholder != null) {
+                terminalPlaceholder.setVisibility(View.GONE);
+            }
+            if (terminalStatusView != null) {
+                terminalStatusView.setText("AstrBot 日志");
+            }
+            renderAstrbotLog();
+            ensureAstrbotLogPolling();
+        } else {
+            stopAstrbotLogPolling();
+            if (terminalStatusView != null) {
+                terminalStatusView.setText("Debian · proot");
+            }
+            if (terminalOutputView != null) {
+                terminalOutputView.setText(terminalSanitizer.snapshot());
+            }
+            ensureTerminalStarted();
+        }
+    }
+
+    private void beginAstrbotInstallLog(String jobId) {
+        astrbotLogBuffer.setLength(0);
+        astrbotLogBuffer.append("[tools] 正在准备 AstrBot 安装…\n");
+        astrbotLogOffset = 0;
+        astrbotInstallJobId = jobId;
+        astrbotJobFinished = false;
+        switchTerminalMode(true);
+        renderAstrbotLog();
+        nav.select(2, true);
+    }
+
+    private void appendAstrbotLog(String chunk) {
+        if (chunk == null || chunk.isEmpty()) {
+            return;
+        }
+        astrbotLogBuffer.append(chunk);
+        int overflow = astrbotLogBuffer.length() - 120000;
+        if (overflow > 0) {
+            astrbotLogBuffer.delete(0, overflow + 30000);
+        }
+    }
+
+    private void renderAstrbotLog() {
+        if (!terminalLogMode || terminalOutputView == null) {
+            return;
+        }
+        String text = astrbotLogBuffer.length() == 0
+                ? "AstrBot 日志\n安装或启动 AstrBot 后，运行日志会显示在这里。\n"
+                : astrbotLogBuffer.toString();
+        boolean stickToBottom = true;
+        if (terminalScroll != null) {
+            int max = Math.max(0,
+                    terminalOutputView.getHeight() - terminalScroll.getHeight());
+            stickToBottom = terminalScroll.getScrollY() >= max - Miui.dp(this, 24);
+        }
+        terminalOutputView.setText(text);
+        if (stickToBottom && terminalScroll != null) {
+            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private void ensureAstrbotLogPolling() {
+        if (astrbotLogPolling) {
+            return;
+        }
+        astrbotLogPolling = true;
+        handler.post(astrbotLogTick);
+    }
+
+    private void stopAstrbotLogPolling() {
+        astrbotLogPolling = false;
+        handler.removeCallbacks(astrbotLogTick);
+    }
+
+    private final Runnable astrbotLogTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!astrbotLogPolling || !terminalLogMode) {
+                astrbotLogPolling = false;
+                return;
+            }
+            toolsExecutor.execute(() -> {
+                try {
+                    if (!astrbotJobFinished && !astrbotInstallJobId.isEmpty()) {
+                        JSONObject job = ToolsClient.get(
+                                "/Tools/job/" + astrbotInstallJobId, resolveWebuiToken());
+                        final String log = job.optString("log", "");
+                        final String status = job.optString("status", "");
+                        final String error = job.optString("error", "");
+                        final boolean done = !"running".equals(status);
+                        runOnUiThread(() -> {
+                            astrbotLogBuffer.setLength(0);
+                            appendAstrbotLog(log);
+                            if (status.isEmpty()) {
+                                appendAstrbotLog("安装任务已结束或失效，可重新安装。\n");
+                            } else if ("success".equals(status)) {
+                                appendAstrbotLog("\n[tools] 安装完成\n");
+                            } else if (!"running".equals(status)) {
+                                appendAstrbotLog("\n[tools] 安装失败："
+                                        + (error.isEmpty() ? "未知错误" : error) + "\n");
+                            }
+                            if (done) {
+                                astrbotJobFinished = true;
+                            }
+                            renderAstrbotLog();
+                        });
+                    } else {
+                        JSONObject data = ToolsClient.get(
+                                "/Tools/AstrBot/log?offset=" + astrbotLogOffset,
+                                resolveWebuiToken());
+                        final String text = data.optString("text", "");
+                        final int next = data.optInt("next", astrbotLogOffset);
+                        final boolean exists = data.optInt("size", 0) > 0;
+                        astrbotLogOffset = next;
+                        runOnUiThread(() -> {
+                            if (!text.isEmpty()) {
+                                appendAstrbotLog(text);
+                                renderAstrbotLog();
+                            } else if (!exists && astrbotLogBuffer.length() == 0) {
+                                astrbotLogBuffer.append(
+                                        "AstrBot 日志\n尚未开始运行，安装或启动后日志会显示在这里。\n");
+                                renderAstrbotLog();
+                            }
+                        });
+                    }
+                } catch (Exception ignored) {
+                    // 网络抖动时静默重试，避免刷屏
+                }
+                if (astrbotLogPolling) {
+                    handler.postDelayed(this, 1200L);
+                }
+            });
+        }
+    };
+
     private void openTerminal() {
         if (terminalHint == null) {
+            return;
+        }
+        if (terminalLogMode) {
+            if (terminalPlaceholder != null) {
+                terminalPlaceholder.setVisibility(View.GONE);
+            }
+            renderAstrbotLog();
+            ensureAstrbotLogPolling();
             return;
         }
         File rootfs = new File(getFilesDir(), "rootfs");
@@ -990,7 +1201,7 @@ public class MainActivity extends Activity {
         terminalFlushScheduled = true;
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
-            if (destroyed || terminalOutputView == null) {
+            if (destroyed || terminalOutputView == null || terminalLogMode) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1042,6 +1253,14 @@ public class MainActivity extends Activity {
     }
 
     private void clearTerminal() {
+        if (terminalLogMode) {
+            astrbotLogBuffer.setLength(0);
+            astrbotLogOffset = 0;
+            if (terminalOutputView != null) {
+                terminalOutputView.setText("");
+            }
+            return;
+        }
         terminalSanitizer.clear();
         if (terminalOutputView != null) {
             terminalOutputView.setText("");
@@ -1739,7 +1958,10 @@ public class MainActivity extends Activity {
                 if (jobId.isEmpty()) {
                     throw new IllegalStateException("安装接口未返回任务 ID");
                 }
-                runOnUiThread(() -> pollAstrbotJob(jobId));
+                runOnUiThread(() -> {
+                    beginAstrbotInstallLog(jobId);
+                    pollAstrbotJob(jobId);
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     toolsBusy = false;
