@@ -26,6 +26,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -67,6 +68,7 @@ public class MainActivity extends Activity {
 
     private static final int WEBUI_PORT = 1314;
     private static final String PANEL_URL = "http://127.0.0.1:" + WEBUI_PORT + "/webui/";
+    private static final String ASTRBOT_URL = "http://127.0.0.1:" + WEBUI_PORT + "/astrbot/";
     private static final long TICK_MS = 1500L;
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
@@ -111,6 +113,15 @@ public class MainActivity extends Activity {
 
     private TextView browserHint;
     private View browserReload;
+    private ScrollView browserChooser;
+    private LinearLayout browserChooserList;
+    private TextView browserSwitchButton;
+    private boolean browserInChooser;
+    private boolean browserUserPicked;
+    private String currentWebUi = "";
+    private String pendingAstrbotToken = "";
+    private String pendingAstrbotUser = "";
+    private boolean astrbotTokenInjected;
     private TextView terminalHint;
 
     private Process terminalProcess;
@@ -439,7 +450,7 @@ public class MainActivity extends Activity {
             lastLog = "";
             tick();
         } else if (index == 1) {
-            openBrowser();
+            enterBrowserTab();
             tick();
         } else if (index == 2) {
             openTerminal();
@@ -720,13 +731,33 @@ public class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         webView.setBackgroundColor(Miui.BACKGROUND);
         webView.setVisibility(View.GONE);
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                onBrowserPageFinished(view, url);
+            }
+        });
         webView.setWebChromeClient(new android.webkit.WebChromeClient());
         // 底部预留导航栏高度：面板页面底部的按钮不能被浮层导航栏遮住。
         FrameLayout.LayoutParams webParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         webParams.bottomMargin = Miui.dp(this, NAV_HEIGHT_DP);
         frame.addView(webView, webParams);
+
+        browserSwitchButton = Miui.text(this, "切换 WebUI", 12, Color.WHITE, true);
+        browserSwitchButton.setGravity(Gravity.CENTER);
+        browserSwitchButton.setPadding(Miui.dp(this, 14), Miui.dp(this, 8),
+                Miui.dp(this, 14), Miui.dp(this, 8));
+        browserSwitchButton.setBackground(Miui.rounded(0xE63382FF, Miui.dp(this, 999)));
+        browserSwitchButton.setVisibility(View.GONE);
+        browserSwitchButton.setOnClickListener(v -> showBrowserChooser());
+        FrameLayout.LayoutParams switchParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        switchParams.bottomMargin = Miui.dp(this, NAV_HEIGHT_DP + 16);
+        switchParams.rightMargin = Miui.dp(this, 16);
+        frame.addView(browserSwitchButton, switchParams);
 
         LinearLayout placeholder = new LinearLayout(this);
         placeholder.setOrientation(LinearLayout.VERTICAL);
@@ -746,12 +777,36 @@ public class MainActivity extends Activity {
         reloadParams.topMargin = Miui.dp(this, 14);
         reload.setOnClickListener(v -> {
             tick();
-            openBrowser();
+            enterBrowserTab();
         });
         placeholder.addView(reload, reloadParams);
         browserReload = reload;
 
         frame.addView(placeholder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        browserChooser = new ScrollView(this);
+        browserChooser.setFillViewport(true);
+        browserChooser.setBackgroundColor(Miui.BACKGROUND);
+        browserChooser.setVisibility(View.GONE);
+
+        LinearLayout chooserColumn = new LinearLayout(this);
+        chooserColumn.setOrientation(LinearLayout.VERTICAL);
+        chooserColumn.setPadding(Miui.dp(this, 18), Miui.dp(this, 28),
+                Miui.dp(this, 18), Miui.dp(this, NAV_HEIGHT_DP));
+        chooserColumn.addView(Miui.text(this, "选择 WebUI", 28, Miui.TEXT_PRIMARY, true));
+        TextView chooserHint = Miui.text(this,
+                "检测到多个内置面板，请在下方选择要打开的一个", 13, Miui.TEXT_SECONDARY, false);
+        chooserHint.setPadding(0, Miui.dp(this, 6), 0, Miui.dp(this, 16));
+        chooserColumn.addView(chooserHint);
+
+        browserChooserList = new LinearLayout(this);
+        browserChooserList.setOrientation(LinearLayout.VERTICAL);
+        chooserColumn.addView(browserChooserList);
+
+        browserChooser.addView(chooserColumn, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(browserChooser, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return frame;
     }
@@ -1407,12 +1462,18 @@ public class MainActivity extends Activity {
         terminalStarting = false;
     }
 
-    private void openBrowser() {
+    private void enterBrowserTab() {
         if (browserHint == null) {
             return;
         }
         if (!webLoaded) {
             webView.setVisibility(View.GONE);
+            if (browserChooser != null) {
+                browserChooser.setVisibility(View.GONE);
+            }
+            if (browserSwitchButton != null) {
+                browserSwitchButton.setVisibility(View.GONE);
+            }
             if (browserPlaceholder != null) {
                 browserPlaceholder.setVisibility(View.VISIBLE);
             }
@@ -1427,10 +1488,281 @@ public class MainActivity extends Activity {
         }
         browserHint.setVisibility(View.GONE);
         browserReload.setVisibility(View.GONE);
-        if (!panelLoaded) {
+        browserUserPicked = false;
+        if (astrbotInstalled) {
+            showBrowserChooser();
+        } else {
+            hideBrowserChooser();
+            currentWebUi = "panel";
+            ensurePanelLoaded();
+            webView.setVisibility(View.VISIBLE);
+            if (browserSwitchButton != null) {
+                browserSwitchButton.setVisibility(View.GONE);
+            }
+        }
+        // 每次进入都重新探测一次，避免刚安装完 AstrBot 时仍直接打开旧面板。
+        refreshBrowserToolsStatus(() -> {
+            if (browserUserPicked) {
+                return;
+            }
+            if (astrbotInstalled) {
+                showBrowserChooser();
+            } else if (browserInChooser) {
+                hideBrowserChooser();
+                currentWebUi = "panel";
+                ensurePanelLoaded();
+                webView.setVisibility(View.VISIBLE);
+                if (browserSwitchButton != null) {
+                    browserSwitchButton.setVisibility(View.GONE);
+                }
+            }
+        });
+    }
+
+    /**
+     * 周期性调用：只保证当前选择的 WebUI 仍然可见，不重置为选择页。
+     */
+    private void openBrowser() {
+        if (browserHint == null || !webLoaded || browserInChooser) {
+            return;
+        }
+        if (currentWebUi.isEmpty()) {
+            enterBrowserTab();
+            return;
+        }
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
+        }
+        if (browserHint != null) {
+            browserHint.setVisibility(View.GONE);
+        }
+        if (browserReload != null) {
+            browserReload.setVisibility(View.GONE);
+        }
+        if ("astrbot".equals(currentWebUi)) {
+            webView.setVisibility(View.VISIBLE);
+        } else {
+            currentWebUi = "panel";
+            ensurePanelLoaded();
+            webView.setVisibility(View.VISIBLE);
+        }
+        if (browserSwitchButton != null) {
+            browserSwitchButton.setVisibility(astrbotInstalled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void ensurePanelLoaded() {
+        String current = webView == null ? null : webView.getUrl();
+        boolean onPanel = current != null && current.startsWith(PANEL_URL)
+                && !current.contains("/astrbot");
+        if (panelLoaded && onPanel) {
+            return;
+        }
+        loadPanelWithToken();
+    }
+
+    private void showBrowserChooser() {
+        hideBrowserChooser();
+        if (browserChooserList != null) {
+            browserChooserList.removeAllViews();
+            browserChooserList.addView(buildWebUiCard("hulibot 面板",
+                    "QQ 机器人状态、运行日志与内置工具管理", 0xFF3482FF,
+                    view -> selectWebUi("panel")), webUiCardParams());
+            if (astrbotInstalled) {
+                browserChooserList.addView(buildWebUiCard("AstrBot 面板",
+                        "大语言模型聊天机器人控制台，打开后自动登录", 0xFF7C4DFF,
+                        view -> selectWebUi("astrbot")), webUiCardParams());
+            }
+        }
+        if (webView != null) {
+            webView.setVisibility(View.GONE);
+        }
+        if (browserSwitchButton != null) {
+            browserSwitchButton.setVisibility(View.GONE);
+        }
+        if (browserChooser != null) {
+            browserChooser.setVisibility(View.VISIBLE);
+        }
+        browserInChooser = true;
+    }
+
+    private void hideBrowserChooser() {
+        if (browserChooser != null) {
+            browserChooser.setVisibility(View.GONE);
+        }
+        browserInChooser = false;
+    }
+
+    private LinearLayout.LayoutParams webUiCardParams() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = Miui.dp(this, 14);
+        return params;
+    }
+
+    private LinearLayout buildWebUiCard(String title, String subtitle, int accent,
+                                        View.OnClickListener listener) {
+        LinearLayout card = Miui.card(this);
+        card.setPadding(Miui.dp(this, 18), Miui.dp(this, 18),
+                Miui.dp(this, 18), Miui.dp(this, 18));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new View(this);
+        dot.setBackground(Miui.rounded(accent, Miui.dp(this, 999)));
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(
+                Miui.dp(this, 10), Miui.dp(this, 10));
+        dotParams.rightMargin = Miui.dp(this, 12);
+        row.addView(dot, dotParams);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(Miui.text(this, title, 17, Miui.TEXT_PRIMARY, true));
+        TextView sub = Miui.text(this, subtitle, 12, Miui.TEXT_SECONDARY, false);
+        sub.setPadding(0, Miui.dp(this, 4), 0, 0);
+        texts.addView(sub);
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView chevron = Miui.text(this, "›", 22, Miui.TEXT_TERTIARY, false);
+        chevron.setPadding(Miui.dp(this, 8), 0, 0, 0);
+        row.addView(chevron);
+
+        card.addView(row);
+        card.setOnClickListener(listener);
+        return card;
+    }
+
+    private void selectWebUi(String id) {
+        browserUserPicked = true;
+        hideBrowserChooser();
+        if (browserSwitchButton != null) {
+            browserSwitchButton.setVisibility(astrbotInstalled ? View.VISIBLE : View.GONE);
+        }
+        if ("astrbot".equals(id)) {
+            currentWebUi = "astrbot";
+            openAstrbotWebUi();
+        } else {
+            currentWebUi = "panel";
+            webView.setVisibility(View.VISIBLE);
             loadPanelWithToken();
         }
+    }
+
+    private void openAstrbotWebUi() {
+        pendingAstrbotToken = "";
+        pendingAstrbotUser = "";
+        astrbotTokenInjected = false;
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
+        }
+        if (browserHint != null) {
+            browserHint.setVisibility(View.GONE);
+        }
+        if (browserReload != null) {
+            browserReload.setVisibility(View.GONE);
+        }
         webView.setVisibility(View.VISIBLE);
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/AstrBot/open", resolveWebuiToken());
+                final String session = data.optString("session", "");
+                final String token = data.optString("token", "");
+                final String username = data.optString("username", "");
+                runOnUiThread(() -> {
+                    pendingAstrbotToken = token;
+                    pendingAstrbotUser = username;
+                    astrbotTokenInjected = false;
+                    if (!session.isEmpty()) {
+                        CookieManager manager = CookieManager.getInstance();
+                        manager.setAcceptCookie(true);
+                        manager.setCookie(ASTRBOT_URL,
+                                "hb_astrbot=" + session + "; path=/astrbot");
+                        manager.flush();
+                    }
+                    webView.loadUrl(ASTRBOT_URL);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    webView.setVisibility(View.GONE);
+                    if (browserPlaceholder != null) {
+                        browserPlaceholder.setVisibility(View.VISIBLE);
+                    }
+                    if (browserHint != null) {
+                        browserHint.setVisibility(View.VISIBLE);
+                        browserHint.setText("AstrBot WebUI 打开失败：" + shortMessage(e)
+                                + "\n请先在设置页启动 AstrBot");
+                    }
+                    if (browserReload != null) {
+                        browserReload.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+        });
+    }
+
+    private void refreshBrowserToolsStatus(Runnable after) {
+        toolsExecutor.execute(() -> {
+            boolean ok = false;
+            boolean installed = false;
+            try {
+                JSONObject data = ToolsClient.get("/Tools", resolveWebuiToken());
+                JSONArray tools = data.optJSONArray("tools");
+                if (tools != null) {
+                    for (int i = 0; i < tools.length(); i++) {
+                        JSONObject item = tools.optJSONObject(i);
+                        if (item != null && "astrbot".equals(item.optString("id"))
+                                && item.optBoolean("installed", false)) {
+                            installed = true;
+                            break;
+                        }
+                    }
+                }
+                ok = true;
+            } catch (Exception ignored) {
+            }
+            final boolean finalOk = ok;
+            final boolean finalInstalled = installed;
+            runOnUiThread(() -> {
+                if (finalOk) {
+                    astrbotInstalled = finalInstalled;
+                }
+                if (after != null) {
+                    after.run();
+                }
+            });
+        });
+    }
+
+    private void onBrowserPageFinished(WebView view, String url) {
+        if (url == null || !url.contains("/astrbot/")) {
+            return;
+        }
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
+        }
+        if (browserHint != null) {
+            browserHint.setVisibility(View.GONE);
+        }
+        if (browserReload != null) {
+            browserReload.setVisibility(View.GONE);
+        }
+        view.setVisibility(View.VISIBLE);
+        if (astrbotTokenInjected || pendingAstrbotToken.isEmpty()) {
+            return;
+        }
+        astrbotTokenInjected = true;
+        String script = "(function(){try{"
+                + "localStorage.setItem('astrbot_token'," + JSONObject.quote(pendingAstrbotToken) + ");"
+                + "localStorage.setItem('user'," + JSONObject.quote(pendingAstrbotUser) + ");"
+                + "localStorage.removeItem('change_pwd_hint');"
+                + "localStorage.removeItem('md5_pwd_hint');"
+                + "localStorage.removeItem('password_upgrade_required');"
+                + "location.reload();"
+                + "}catch(e){}})();";
+        view.evaluateJavascript(script, null);
     }
 
     /** 打开面板并带上 token 自动登录。 */

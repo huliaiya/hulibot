@@ -80,8 +80,8 @@ export const GetAstrBotLogHandler: RequestHandler = async (req, res) => {
 export const OpenAstrBotHandler: RequestHandler = async (_, res) => {
   try {
     const result = await loginAstrBot();
-    createAstrbotSession(res);
-    return sendSuccess(res, result);
+    const session = createAstrbotSession(res);
+    return sendSuccess(res, { ...result, session });
   } catch (e) {
     return sendError(res, (e as Error).message);
   }
