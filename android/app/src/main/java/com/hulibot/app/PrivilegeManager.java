@@ -26,10 +26,14 @@ final class PrivilegeManager {
     private static final Object LISTENER_LOCK = new Object();
     private static final Object ROOT_LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final String[] SU_CANDIDATES = {
+            "su", "/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su"
+    };
 
     private static WeakReference<Callback> callbackRef = new WeakReference<>(null);
     private static Context appContext;
     private static boolean listenerRegistered;
+    private static String workingSu;
 
     enum Mode { NONE, SHIZUKU, ROOT }
 
@@ -166,22 +170,39 @@ final class PrivilegeManager {
 
     private static void applyCommands(Context context, boolean root) {
         String pkg = context.getPackageName();
-        String commands = "cmd deviceidle whitelist +" + pkg
-                + "; cmd appops set " + pkg + " RUN_IN_BACKGROUND allow"
-                + "; cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow"
-                + "; cmd appops set " + pkg + " START_FOREGROUND allow"
-                + "; am set-standby-bucket " + pkg + " active"
-                + "; cmd package set-stopped-state " + pkg + " false"
-                + "; am start-foreground-service -n " + pkg + "/.HulibotService"
-                + "; true";
-        CommandResult result = run(root, commands, root ? 20000 : 12000);
-        if (result.exitCode == 0) {
+        String[] commands = {
+                "cmd deviceidle whitelist +" + pkg,
+                "cmd appops set " + pkg + " RUN_IN_BACKGROUND allow",
+                "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow",
+                "cmd appops set " + pkg + " START_FOREGROUND allow",
+                "am set-standby-bucket " + pkg + " active",
+                "am set-inactive " + pkg + " false",
+                "am start-foreground-service -n " + pkg + "/.HulibotService"
+        };
+        int successCount = 0;
+        boolean coreOk = false;
+        String lastError = "";
+        for (int i = 0; i < commands.length; i++) {
+            CommandResult result = run(root, "exec 2>&1; " + commands[i], root ? 8000 : 6000);
+            if (result.exitCode == 0) {
+                successCount++;
+                if (i == 0 || i == 4) {
+                    coreOk = true;
+                }
+            } else {
+                lastError = summarize(result.output);
+                RuntimeLog.append(context, "[privilege] 命令失败(" + (root ? "root" : "shizuku")
+                        + "): " + commands[i] + " -> " + lastError);
+            }
+        }
+        RuntimeLog.append(context, "[privilege] 加固命令完成 " + successCount + "/" + commands.length);
+        if (coreOk || successCount >= 3) {
             setResult(context, root ? Mode.ROOT : Mode.SHIZUKU,
                     root ? "Root 已启用，后台与自启已加固"
                             : "Shizuku 已启用，后台与自启已加固");
         } else {
             String prefix = root ? "Root 执行失败：" : "Shizuku 执行失败：";
-            setResult(context, Mode.NONE, prefix + summarize(result.output));
+            setResult(context, Mode.NONE, prefix + (lastError.isEmpty() ? "核心命令未生效" : lastError));
         }
     }
 
@@ -226,8 +247,27 @@ final class PrivilegeManager {
     }
 
     private static CommandResult runRoot(String command, long timeoutMs) {
+        if (workingSu != null) {
+            CommandResult cached = execSu(workingSu, command, timeoutMs);
+            if (cached.exitCode == 0) {
+                return cached;
+            }
+        }
+        CommandResult last = new CommandResult(-1, "未找到可用的 su");
+        for (String su : SU_CANDIDATES) {
+            CommandResult result = execSu(su, command, timeoutMs);
+            if (result.exitCode == 0 && !result.output.contains("Permission denied")) {
+                workingSu = su;
+                return result;
+            }
+            last = result;
+        }
+        return last;
+    }
+
+    private static CommandResult execSu(String su, String command, long timeoutMs) {
         try {
-            Process process = new ProcessBuilder("su", "-c", command)
+            Process process = new ProcessBuilder(su, "-c", command)
                     .redirectErrorStream(true).start();
             return collect(process, timeoutMs);
         } catch (Throwable t) {
@@ -241,7 +281,9 @@ final class PrivilegeManager {
         }
         try {
             Process process = Shizuku.newProcess(
-                    new String[]{"sh", "-c", command}, null, null);
+                    new String[]{"/system/bin/sh", "-c", command},
+                    new String[]{"PATH=/system/bin:/system/xbin:/sbin"},
+                    null);
             return collect(process, timeoutMs);
         } catch (Throwable t) {
             return new CommandResult(-1, t.toString());
