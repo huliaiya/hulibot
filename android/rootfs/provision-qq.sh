@@ -6,8 +6,8 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 
 ARCH="arm64"
-BASE="https://qqdl.gtimg.cn/qqfile/QQNT/9.9.37/beta/816b3c79"
-DEB="linuxqq_3.2.35-54395_${ARCH}.deb"
+BASE="https://qqdl.gtimg.cn/qqfile/QQNT/9.9.36/beta/9ee04bef"
+DEB="linuxqq_3.2.34-53644_${ARCH}.deb"
 URL="${QQ_DEB_URL:-$BASE/$DEB}"
 
 echo "[hulibot] 开始下载 LinuxQQ（约 100MB，首次启动最慢的一步，请保持联网）"
@@ -23,7 +23,7 @@ fi
 
 echo "[hulibot] 安装 LinuxQQ（解析依赖，可能较久）..."
 if apt-get -o APT::Sandbox::User=root update \
-   && apt-get -o APT::Sandbox::User=root install -y --no-install-recommends /tmp/qq.deb; then
+   && apt-get -o APT::Sandbox::User=root install -y --allow-downgrades --no-install-recommends /tmp/qq.deb; then
   echo "[hulibot] apt 安装完成"
 else
   echo "[hulibot] apt 安装失败，回退为直接解包（依赖需已在 rootfs 中）" >&2

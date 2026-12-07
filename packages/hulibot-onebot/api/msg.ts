@@ -881,26 +881,17 @@ export class OneBotMsgApi {
         postData = data;
       }
 
-      // 获取签名服务地址
-      let signUrl = this.obContext.configLoader.configData.musicSignUrl;
+      const signUrl = this.obContext.configLoader.configData.musicSignUrl?.trim();
       if (!signUrl) {
-        signUrl = 'http://106.55.0.102:10087/'; // 首选,yibai音卡签名，已更换稳定签名服务器
+        this.core.context.logger.logError(
+          '[音乐卡片签名失败] 未配置 musicSignUrl，已拒绝使用第三方签名服务\n' +
+          '  └─ 提示: 请在 OneBot 配置中填写自建音乐签名服务地址'
+        );
+        return undefined;
       }
 
-      // 请求签名服务
       try {
-        let musicJson: string;
-        try {
-          musicJson = await RequestUtil.HttpGetJson<string>(signUrl, 'POST', postData);
-        } catch {
-          // 首选失败，降级到备选
-          this.core.context.logger.logError('[音乐卡片签名] 首选地址失败，尝试备选地址...');
-          musicJson = await RequestUtil.HttpGetJson<string>(
-            'https://ss.xingzhige.com/music_card/card', // 思思的音卡签名
-            'POST',
-            postData
-          );
-        }
+        const musicJson = await RequestUtil.HttpGetJson<string>(signUrl, 'POST', postData);
         return this.ob11ToRawConverters.json({
           data: { data: musicJson },
           type: OB11MessageDataType.json,

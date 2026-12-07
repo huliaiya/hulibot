@@ -94,3 +94,13 @@ Entries discovered by the Agent during task execution should follow this format:
   - AGP/aapt2 会把 `assets/*.gz` 自动解压并在 APK 中去掉 `.gz` 后缀（`assets/mihomo.gz` 最终以 `assets/mihomo` 出现），读取资产时要同时兼容 `mihomo` 与 `mihomo.gz`
   - 校验内置 mihomo 配置：用同版本 linux amd64 内核执行 `./mihomo -d . -f config.yaml -t`；REST 控制面可用 `curl -H 'Authorization: Bearer <secret>' http://127.0.0.1:19090/proxies/PROXY` 验证节点列表，PUT 同名接口切换节点
   - 本机 Android 离线构建复用 `/tmp/opencode/android-sdk`、`/tmp/opencode/gradle-8.7/bin/gradle`、`GRADLE_USER_HOME=/tmp/opencode/gradle-home`，`--offline` 可完成 `:app:assembleRelease`
+
+[Project Knowledge Summary]
+- Date: 2026-12-07
+- Context: Discovered by Agent while fixing QQ send timeout and PacketBackend failures
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - Android rootfs 的 LinuxQQ 固定在 3.2.34-53644（arm64）；packet.json 与 napi2native.json 最后支持到该版本，3.2.35-54395 会导致 PacketBackend 不加载、群打卡和依赖原生协议的发送失败
+  - 3.2.34 arm64 安装包地址：`https://qqdl.gtimg.cn/qqfile/QQNT/9.9.36/beta/9ee04bef/linuxqq_3.2.34-53644_arm64.deb`
+  - `start.sh` 启动时用 `jq` 读取 `/opt/QQ/resources/app/package.json` 的 version，不匹配则重新 provision；apt 安装需带 `--allow-downgrades`
+  - 已移除第三方 rkey（ss.xingzhige.com、secret-service.bietiaop.com）与第三方音卡签名回退；音乐卡片只使用用户配置的 `musicSignUrl`

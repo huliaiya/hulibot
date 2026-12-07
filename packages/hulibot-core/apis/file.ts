@@ -12,7 +12,6 @@ import fs from 'fs';
 import fsPromises from 'fs/promises';
 import { InstanceContext, HulibotCore, SearchResultItem } from '@/hulibot-core/index';
 import { fileTypeFromFile } from 'file-type';
-import { RkeyManager } from '@/hulibot-core/helper/rkey';
 import { calculateFileMD5 } from 'hulibot-common/src/file';
 import { rkeyDataType } from '../types/file';
 import { NapProtoMsg } from 'hulibot-protobuf';
@@ -21,7 +20,6 @@ import { FileId } from '../packet/transformer/proto/misc/fileid';
 export class NTQQFileApi {
   context: InstanceContext;
   core: HulibotCore;
-  rkeyManager: RkeyManager;
   packetRkey: Array<{ rkey: string; time: number; type: number; ttl: bigint; }> | undefined;
   private fetchRkeyFailures: number = 0;
   private readonly MAX_RKEY_FAILURES: number = 8;
@@ -29,12 +27,6 @@ export class NTQQFileApi {
   constructor (context: InstanceContext, core: HulibotCore) {
     this.context = context;
     this.core = core;
-    this.rkeyManager = new RkeyManager([
-      'http://ss.xingzhige.com/music_card/rkey',
-      'https://secret-service.bietiaop.com/rkeys',
-    ],
-    this.context.logger
-    );
   }
 
   private async fetchRkeyWithRetry () {
@@ -357,17 +349,6 @@ export class NTQQFileApi {
       this.context.logger.logDebug('获取native.rkey失败', (error as Error).message);
     }
 
-    if (!rkeyData.online_rkey) {
-      try {
-        const tempRkeyData = await this.rkeyManager.getRkey();
-        rkeyData.group_rkey = tempRkeyData.group_rkey;
-        rkeyData.private_rkey = tempRkeyData.private_rkey;
-        rkeyData.online_rkey = tempRkeyData.expired_time > Date.now() / 1000;
-      } catch (error: unknown) {
-        this.context.logger.logDebug('获取remote.rkey失败', (error as Error).message);
-      }
-    }
-    // 进行 fallback.rkey 模式
     return rkeyData;
   }
 
