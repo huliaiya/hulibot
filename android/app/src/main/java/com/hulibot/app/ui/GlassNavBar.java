@@ -78,7 +78,7 @@ public class GlassNavBar extends LinearLayout {
         setGravity(Gravity.CENTER_VERTICAL);
         radius = Miui.dp(context, 26);
         ColorMatrix saturation = new ColorMatrix();
-        saturation.setSaturation(1.28f);
+        saturation.setSaturation(1.62f);
         backdropPaint.setColorFilter(new ColorMatrixColorFilter(saturation));
         setPadding(Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6), Miui.dp(context, 6));
         setElevation(Miui.dp(context, 14));
@@ -132,8 +132,12 @@ public class GlassNavBar extends LinearLayout {
 
     /** 设置导航栏背后的内容快照；传入 null 回退到确定性渐变玻璃。 */
     public void setBackdrop(Bitmap bitmap) {
+        Bitmap old = backdrop;
         backdrop = bitmap;
         rebuildBackdropNode();
+        if (old != null && old != bitmap && !old.isRecycled()) {
+            old.recycle();
+        }
         invalidate();
     }
 
@@ -192,7 +196,7 @@ public class GlassNavBar extends LinearLayout {
             return;
         }
         backdropNode = BackdropNode.create(backdrop, w, h, backdropPaint,
-                Miui.dp(getContext(), 22));
+                Miui.dp(getContext(), 26));
     }
 
     public int getSelectedIndex() {
@@ -305,7 +309,13 @@ public class GlassNavBar extends LinearLayout {
         // 普通模式继续使用接近不透明的柔光渐变，保证前景可读。
         if (drewBackdrop) {
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{0x5CFFFFFF, 0x30F4F6F9}, null, Shader.TileMode.CLAMP));
+                    new int[]{0x2EFFFFFF, 0x12EAF2FF}, null, Shader.TileMode.CLAMP));
+        } else if (liquidGlass) {
+            // 背后是留白/纯色，模糊没有内容可显示，退回到带冷色调的液态玻璃底，
+            // 避免看起来和普通白色玻璃完全一样。
+            glassPaint.setShader(new LinearGradient(0, 0, w, h,
+                    new int[]{0xF2EDF3FF, 0xEEF1F8F2, 0xF2EDF3FF}, null,
+                    Shader.TileMode.CLAMP));
         } else {
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
                     new int[]{0xF7FFFFFF, 0xF0F4F6F9}, null, Shader.TileMode.CLAMP));
@@ -315,13 +325,35 @@ public class GlassNavBar extends LinearLayout {
 
         // 液态玻璃的流动高光：即使导航栏下方是纯色背景也能看到明显折射。
         if (liquidGlass) {
-            float band = Math.max(w * 0.38f, Miui.dp(getContext(), 72));
+            float band = Math.max(w * 0.34f, Miui.dp(getContext(), 68));
             float center = -band + (w + band * 2f) * liquidPhase;
             liquidPaint.setShader(new LinearGradient(center - band, 0, center + band, h,
-                    new int[]{0x00FFFFFF, 0x70FFFFFF, 0x00FFFFFF},
+                    new int[]{0x00FFFFFF, 0x8CFFFFFF, 0x00FFFFFF},
                     new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
             canvas.drawRoundRect(rect, radius, radius, liquidPaint);
+
+            // 反向的第二道折射光，让液体更“流动”。
+            float center2 = w - (w + band * 2f) * liquidPhase;
+            liquidPaint.setShader(new LinearGradient(center2 - band, 0, center2 + band, h,
+                    new int[]{0x00E6F4FF, 0x45E4F3FF, 0x00E6F4FF},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, liquidPaint);
+
+            // 左右边缘的色散（青色 / 品红），模拟玻璃折射。
+            float fringe = Miui.dp(getContext(), 46);
+            liquidPaint.setShader(new LinearGradient(0, 0, fringe, 0,
+                    new int[]{0x3837C9FF, 0x00000000}, null, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, liquidPaint);
+            liquidPaint.setShader(new LinearGradient(w - fringe, 0, w, 0,
+                    new int[]{0x00000000, 0x2CE86BFF}, null, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, liquidPaint);
             liquidPaint.setShader(null);
+
+            // 顶部一层柔光，强化玻璃厚度感。
+            glassPaint.setShader(new LinearGradient(0, 0, 0, h * 0.55f,
+                    new int[]{0x40FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, glassPaint);
+            glassPaint.setShader(null);
         }
 
         // 顶部内高光

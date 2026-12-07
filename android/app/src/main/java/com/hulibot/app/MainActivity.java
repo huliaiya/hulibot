@@ -189,6 +189,18 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** 液态玻璃开启时周期刷新背景，覆盖 WebView/终端内部滚动等不会触发 content 滚动的事件。 */
+    private final Runnable navBackdropTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!liquidGlass || nav == null || destroyed) {
+                return;
+            }
+            captureNavBackdropNow();
+            handler.postDelayed(this, 650L);
+        }
+    };
+
     private final Runnable vpnWatchdog = new Runnable() {
         @Override
         public void run() {
@@ -252,6 +264,9 @@ public class MainActivity extends Activity {
         root.addView(nav, navParams);
 
         setContentView(root);
+        if (liquidGlass) {
+            handler.postDelayed(navBackdropTicker, 800L);
+        }
 
         startedAt = System.currentTimeMillis();
 
@@ -320,6 +335,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        handler.removeCallbacks(navBackdropTicker);
         stopTerminalSession();
         clashExecutor.shutdownNow();
         toolsExecutor.shutdownNow();
@@ -499,11 +515,23 @@ public class MainActivity extends Activity {
         if (width <= 0 || height <= 0) {
             return;
         }
-        Bitmap shot = BlurUtil.captureRegion(content, nav.getLeft(), nav.getTop(),
-                width, height, 4);
-        if (shot != null) {
-            nav.setBackdrop(shot);
+        int x = nav.getLeft();
+        int y = nav.getTop();
+        Bitmap shot = BlurUtil.captureRegion(content, x, y, width, height, 4);
+        // 导航栏正后方的区域经常是页面留白（滚动内容有底部内边距、WebView 又整体上移），
+        // 纯色区域做模糊看不出效果，此时改采导航栏上沿一条内容带，保证液态玻璃有东西可折射。
+        if (shot == null || BlurUtil.isMostlyUniform(shot)) {
+            int above = Math.max(0, y - height);
+            Bitmap fallback = BlurUtil.captureRegion(content, x, above, width, height, 4);
+            if (fallback != null && !BlurUtil.isMostlyUniform(fallback)) {
+                shot = fallback;
+            } else {
+                // 整页都是纯色（例如 WebView 区域无法软件绘制），交回渐变液态玻璃，
+                // 否则近乎全透明的导航栏会看不清。
+                shot = null;
+            }
         }
+        nav.setBackdrop(shot);
     }
 
     /**
@@ -1891,7 +1919,10 @@ public class MainActivity extends Activity {
                     if (checked) {
                         refreshNavBackdrop();
                         handler.postDelayed(this::captureNavBackdropNow, 220L);
+                        handler.removeCallbacks(navBackdropTicker);
+                        handler.postDelayed(navBackdropTicker, 650L);
                     } else {
+                        handler.removeCallbacks(navBackdropTicker);
                         nav.setBackdrop(null);
                     }
                 });
@@ -2266,6 +2297,15 @@ public class MainActivity extends Activity {
         toggle.setChecked(false, false);
         toggle.setOnCheckedChangeListener(listener);
         row.addView(toggle);
+        // 整行可点：很多用户会直接点标题行而不是小开关，点空白处也应切换。
+        row.setClickable(true);
+        row.setOnClickListener(v -> {
+            boolean next = !toggle.isChecked();
+            toggle.setChecked(next, true);
+            if (listener != null) {
+                listener.onCheckedChanged(toggle, next);
+            }
+        });
         card.addView(row);
         return toggle;
     }
@@ -2898,9 +2938,19 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        handler.removeCallbacks(navBackdropTicker);
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         refreshSettings();
+        if (liquidGlass) {
+            handler.removeCallbacks(navBackdropTicker);
+            handler.postDelayed(navBackdropTicker, 400L);
+        }
         if (pendingUpdateApk != null && UpdateManager.canInstall(this)) {
             attemptInstallUpdate();
         }
