@@ -42,6 +42,12 @@ final class ClashProxyManager {
     private static final int CONTROLLER_PORT = 19090;
     private static final String GROUP = "PROXY";
     private static final long ROTATE_INTERVAL_MS = 10 * 60_000L;
+    private static final long HEALTH_INTERVAL_MS = 45_000L;
+    private static final long HEALTH_START_DELAY_MS = 5_000L;
+    private static final int HEALTH_PROBE_TIMEOUT_MS = 3_000;
+    private static final int HEALTH_FAIL_THRESHOLD = 2;
+    private static final int HEALTH_MAX_PROBES = 10;
+    private static final String HEALTH_URL = "https://www.gstatic.com/generate_204";
     private static final String PREFS = "hulibot_prefs";
     private static final String KEY_ENABLED = "clash_enabled";
     private static final String KEY_SUB = "clash_subscription";
@@ -53,6 +59,8 @@ final class ClashProxyManager {
     private static volatile boolean ready;
     private static volatile String status = "未启用";
     private static ScheduledExecutorService rotateExecutor;
+    private static ScheduledExecutorService healthExecutor;
+    private static volatile int healthFailures = 0;
     private static final Random RANDOM = new Random();
 
     private ClashProxyManager() {
@@ -170,6 +178,7 @@ final class ClashProxyManager {
             RuntimeLog.append(context, "[clash] 内核已就绪，本地代理端口 " + MIXED_PORT);
             applySelectedNode(context);
             startRotation(context);
+            startHealthWatchdog(context);
         } catch (Throwable t) {
             status = "Clash 启动失败：" + t.getMessage();
             RuntimeLog.append(context, "[clash] 启动失败: " + t);
@@ -186,6 +195,7 @@ final class ClashProxyManager {
 
     private static synchronized void stopProcess() {
         stopRotation();
+        stopHealthWatchdog();
         ready = false;
         Process p = process;
         process = null;
@@ -324,11 +334,18 @@ final class ClashProxyManager {
                     return;
                 }
                 String current = currentNode(app);
-                String next = current;
-                for (int i = 0; i < 6 && next.equals(current); i++) {
-                    next = nodes.get(RANDOM.nextInt(nodes.size()));
+                String next = null;
+                for (int i = 0; i < 6; i++) {
+                    String candidate = nodes.get(RANDOM.nextInt(nodes.size()));
+                    if (candidate.equals(current) || candidate.equals(next)) {
+                        continue;
+                    }
+                    if (delayOf(app, candidate) > 0) {
+                        next = candidate;
+                        break;
+                    }
                 }
-                if (!next.equals(current) && selectNode(app, next)) {
+                if (next != null && selectNode(app, next)) {
                     RuntimeLog.append(app, "[clash] 自动切换节点 -> " + next);
                 }
             } catch (Throwable t) {
@@ -343,6 +360,106 @@ final class ClashProxyManager {
         if (executor != null) {
             executor.shutdownNow();
         }
+    }
+
+    /**
+     * 节点健康看门狗：订阅里的节点会随时失效，而 PROXY 是手工 select 组，
+     * 一旦选中节点宕机，所有流量（含 QQ 登录）都会 dial 超时。这里周期性探测
+     * 当前节点，连续失败达到阈值后自动切换到可用的节点，保证登录网络不中断。
+     */
+    private static void startHealthWatchdog(Context context) {
+        final Context app = context.getApplicationContext();
+        stopHealthWatchdog();
+        healthFailures = 0;
+        healthExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "hulibot-clash-health");
+            thread.setDaemon(true);
+            return thread;
+        });
+        healthExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                if (!isActive()) {
+                    return;
+                }
+                String current = currentNode(app);
+                if (current == null || current.isEmpty()) {
+                    return;
+                }
+                if (isSpecialNode(current)) {
+                    return;
+                }
+                if (delayOf(app, current) > 0) {
+                    healthFailures = 0;
+                    return;
+                }
+                healthFailures++;
+                RuntimeLog.append(app, "[clash] 节点 " + current + " 健康检查失败 ("
+                        + healthFailures + "/" + HEALTH_FAIL_THRESHOLD + ")");
+                if (healthFailures < HEALTH_FAIL_THRESHOLD) {
+                    return;
+                }
+                healthFailures = 0;
+                String next = pickHealthyNode(app, listNodes(app), current);
+                if (next != null && selectNode(app, next)) {
+                    RuntimeLog.append(app, "[clash] 当前节点不可用，已自动切换到 " + next);
+                } else if (next == null) {
+                    RuntimeLog.append(app, "[clash] 未找到可用节点，请检查订阅或网络");
+                }
+            } catch (Throwable t) {
+                RuntimeLog.append(app, "[clash] 健康检查异常: " + t.getMessage());
+            }
+        }, HEALTH_START_DELAY_MS, HEALTH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static void stopHealthWatchdog() {
+        ScheduledExecutorService executor = healthExecutor;
+        healthExecutor = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+    }
+
+    /** 探测节点延迟，返回毫秒；失败返回 -1。 */
+    private static int delayOf(Context context, String node) {
+        if (!isActive() || node == null || node.isEmpty()) {
+            return -1;
+        }
+        try {
+            String text = api("GET", "/proxies/" + enc(node) + "/delay?timeout="
+                    + HEALTH_PROBE_TIMEOUT_MS + "&url=" + enc(HEALTH_URL), null);
+            int delay = new JSONObject(text).optInt("delay", -1);
+            return delay > 0 ? delay : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static String pickHealthyNode(Context context, List<String> nodes, String exclude) {
+        if (nodes == null || nodes.isEmpty()) {
+            return null;
+        }
+        int tested = 0;
+        for (String node : nodes) {
+            if (node == null || node.isEmpty() || isSpecialNode(node)) {
+                continue;
+            }
+            if (exclude != null && node.equals(exclude)) {
+                continue;
+            }
+            if (tested >= HEALTH_MAX_PROBES) {
+                break;
+            }
+            tested++;
+            if (delayOf(context, node) > 0) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isSpecialNode(String node) {
+        return "DIRECT".equals(node) || "REJECT".equals(node)
+                || GROUP.equals(node) || "AUTO".equals(node);
     }
 
     private static String buildConfig(Context context) {

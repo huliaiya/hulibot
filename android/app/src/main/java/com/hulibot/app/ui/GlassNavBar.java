@@ -50,6 +50,7 @@ public class GlassNavBar extends LinearLayout {
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint indicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint liquidPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final Rect backdropSrc = new Rect();
     private final Rect backdropDst = new Rect();
@@ -66,6 +67,8 @@ public class GlassNavBar extends LinearLayout {
     private int selected = 0;
     private float indicatorCenter = -1f;
     private ValueAnimator indicatorAnimator;
+    private ValueAnimator liquidAnimator;
+    private float liquidPhase;
     private OnTabSelectedListener listener;
 
     public GlassNavBar(Context context) {
@@ -139,10 +142,35 @@ public class GlassNavBar extends LinearLayout {
         liquidGlass = enabled;
         if (enabled) {
             rebuildBackdropNode();
+            startLiquidAnimator();
         } else {
             discardBackdropNode();
+            stopLiquidAnimator();
         }
         invalidate();
+    }
+
+    private void startLiquidAnimator() {
+        if (liquidAnimator != null) {
+            return;
+        }
+        liquidAnimator = ValueAnimator.ofFloat(0f, 1f);
+        liquidAnimator.setDuration(5200L);
+        liquidAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        liquidAnimator.setInterpolator(new android.view.animation.LinearInterpolator());
+        liquidAnimator.addUpdateListener(animation -> {
+            liquidPhase = (float) animation.getAnimatedValue();
+            invalidate();
+        });
+        liquidAnimator.start();
+    }
+
+    private void stopLiquidAnimator() {
+        if (liquidAnimator != null) {
+            liquidAnimator.cancel();
+            liquidAnimator = null;
+        }
+        liquidPhase = 0f;
     }
 
     public boolean isLiquidGlassEnabled() {
@@ -245,6 +273,7 @@ public class GlassNavBar extends LinearLayout {
             indicatorAnimator.cancel();
             indicatorAnimator = null;
         }
+        stopLiquidAnimator();
         discardBackdropNode();
     }
 
@@ -276,13 +305,24 @@ public class GlassNavBar extends LinearLayout {
         // 普通模式继续使用接近不透明的柔光渐变，保证前景可读。
         if (drewBackdrop) {
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{0x73FFFFFF, 0x45F4F6F9}, null, Shader.TileMode.CLAMP));
+                    new int[]{0x5CFFFFFF, 0x30F4F6F9}, null, Shader.TileMode.CLAMP));
         } else {
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
                     new int[]{0xF7FFFFFF, 0xF0F4F6F9}, null, Shader.TileMode.CLAMP));
         }
         canvas.drawRoundRect(rect, radius, radius, glassPaint);
         glassPaint.setShader(null);
+
+        // 液态玻璃的流动高光：即使导航栏下方是纯色背景也能看到明显折射。
+        if (liquidGlass) {
+            float band = Math.max(w * 0.38f, Miui.dp(getContext(), 72));
+            float center = -band + (w + band * 2f) * liquidPhase;
+            liquidPaint.setShader(new LinearGradient(center - band, 0, center + band, h,
+                    new int[]{0x00FFFFFF, 0x70FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, liquidPaint);
+            liquidPaint.setShader(null);
+        }
 
         // 顶部内高光
         highlightPaint.setStyle(Paint.Style.STROKE);

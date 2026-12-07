@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -21,6 +22,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -37,11 +39,14 @@ import com.hulibot.app.ui.GlassNavBar;
 import com.hulibot.app.ui.Miui;
 import com.hulibot.app.ui.MiuiSwitch;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -65,12 +70,12 @@ public class MainActivity extends Activity {
     private static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
+    private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     private static final int NAV_HEIGHT_DP = 104;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private WebView webView;
-    private WebView terminalWebView;
     private GlassNavBar nav;
     private FrameLayout content;
     private FrameLayout homePage;
@@ -81,6 +86,11 @@ public class MainActivity extends Activity {
     private LinearLayout settingsColumn;
     private LinearLayout browserPlaceholder;
     private LinearLayout terminalPlaceholder;
+    private LinearLayout terminalMain;
+    private TextView terminalStatusView;
+    private ScrollView terminalScroll;
+    private TextView terminalOutputView;
+    private EditText terminalInput;
 
     private ScrollView logScroll;
     private TextView statusPill;
@@ -92,6 +102,27 @@ public class MainActivity extends Activity {
     private TextView browserHint;
     private View browserReload;
     private TextView terminalHint;
+
+    private Process terminalProcess;
+    private OutputStream terminalStdin;
+    private Thread terminalReader;
+    private final TerminalSanitizer terminalSanitizer = new TerminalSanitizer();
+    private boolean terminalFlushScheduled;
+    private volatile boolean terminalStarting;
+
+    private TextView astrbotStatusView;
+    private TextView astrbotLogView;
+    private TextView astrbotStartButton;
+    private TextView astrbotStopButton;
+    private TextView astrbotInstallButton;
+    private MiuiSwitch astrbotAutoStartSwitch;
+    private final ExecutorService toolsExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean toolsBusy;
+    private boolean astrbotAutoStart;
+    private boolean astrbotAutoStarted;
+    private boolean astrbotInstalled;
+    private boolean astrbotRunning;
+    private long lastToolsRefresh;
 
     private TextView settingsStatus;
     private TextView settingsElapsed;
@@ -134,13 +165,13 @@ public class MainActivity extends Activity {
     private volatile boolean webLoaded;
     private boolean tickScheduled;
     private boolean ticking;
+    private boolean settingsProbeRunning;
     private volatile boolean destroyed;
     private boolean autoScroll = true;
     private int currentTab = -1;
     private String lastLog = "";
     private String webuiToken = "";
     private boolean panelLoaded = false;
-    private boolean terminalLoaded = false;
     private boolean firstLaunchPermissionFlow = false;
 
     @Override
@@ -148,6 +179,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
         liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, false);
+        astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         PrivilegeManager.init(this);
 
         FrameLayout root = new FrameLayout(this);
@@ -183,6 +216,7 @@ public class MainActivity extends Activity {
         nav.addOnLayoutChangeListener((view, left, top, right, bottom,
                                        oldLeft, oldTop, oldRight, oldBottom) -> nav.post(this::applyNavInsets));
         content.getViewTreeObserver().addOnScrollChangedListener(this::refreshNavBackdrop);
+        content.getViewTreeObserver().addOnGlobalLayoutListener(this::refreshNavBackdrop);
         applyTab(0);
         nav.select(0, false);
 
@@ -243,7 +277,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        stopTerminalSession();
         clashExecutor.shutdownNow();
+        toolsExecutor.shutdownNow();
         handler.removeCallbacks(vpnWatchdog);
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
@@ -447,12 +483,9 @@ public class MainActivity extends Activity {
                 webView.setLayoutParams(params);
             }
         }
-        if (terminalWebView != null) {
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) terminalWebView.getLayoutParams();
-            if (params.bottomMargin != inset) {
-                params.bottomMargin = inset;
-                terminalWebView.setLayoutParams(params);
-            }
+        if (terminalMain != null && terminalMain.getPaddingBottom() != inset) {
+            terminalMain.setPadding(terminalMain.getPaddingLeft(), terminalMain.getPaddingTop(),
+                    terminalMain.getPaddingRight(), inset);
         }
         int bottom = inset + Miui.dp(this, 8);
         applyColumnBottomPadding(homeColumn, bottom);
@@ -696,44 +729,132 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     private FrameLayout buildTerminalPage() {
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(Miui.BACKGROUND);
+        frame.setBackgroundColor(Miui.TERMINAL_BG);
 
-        terminalWebView = new WebView(this);
-        WebSettings settings = terminalWebView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        settings.setLoadWithOverviewMode(true);
-        settings.setUseWideViewPort(true);
-        terminalWebView.setBackgroundColor(Miui.TERMINAL_BG);
-        terminalWebView.setVisibility(View.GONE);
-        terminalWebView.setWebViewClient(new WebViewClient());
-        terminalWebView.setWebChromeClient(new android.webkit.WebChromeClient());
-        FrameLayout.LayoutParams webParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        webParams.bottomMargin = Miui.dp(this, NAV_HEIGHT_DP);
-        frame.addView(terminalWebView, webParams);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(Miui.TERMINAL_BG);
+        terminalMain = column;
+        frame.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Miui.dp(this, 16), Miui.dp(this, 14),
+                Miui.dp(this, 16), Miui.dp(this, 6));
+        TextView title = Miui.text(this, "终端", 20, Color.WHITE, true);
+        header.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        terminalStatusView = Miui.text(this, "Debian · proot", 12, 0xFF8FA3B8, false);
+        header.addView(terminalStatusView);
+        column.addView(header);
+
+        TextView subtitle = Miui.text(this,
+                "命令在应用内置 Debian 根文件系统中执行", 12, 0xFF7F8A99, false);
+        subtitle.setPadding(Miui.dp(this, 16), 0, Miui.dp(this, 16), Miui.dp(this, 10));
+        column.addView(subtitle);
+
+        terminalScroll = new ScrollView(this);
+        terminalScroll.setFillViewport(true);
+        terminalScroll.setBackgroundColor(Miui.TERMINAL_BG);
+        terminalScroll.setVerticalScrollBarEnabled(true);
+        terminalOutputView = Miui.text(this, "", 12.5f, Miui.TERMINAL_TEXT, false);
+        terminalOutputView.setTextIsSelectable(true);
+        terminalOutputView.setLineSpacing(Miui.dp(this, 2), 1f);
+        terminalOutputView.setPadding(Miui.dp(this, 12), Miui.dp(this, 8),
+                Miui.dp(this, 12), Miui.dp(this, 8));
+        terminalOutputView.setText("hulibot 本地终端\n命令直接运行在内置 Debian rootfs 中。\n");
+        terminalScroll.addView(terminalOutputView, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(terminalScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(Miui.dp(this, 10), Miui.dp(this, 8),
+                Miui.dp(this, 10), Miui.dp(this, 8));
+        inputRow.setBackgroundColor(0xFF20232A);
+
+        TextView prompt = Miui.text(this, "$", 15, 0xFF5DD39E, true);
+        prompt.setPadding(0, 0, Miui.dp(this, 8), 0);
+        inputRow.addView(prompt);
+
+        terminalInput = new EditText(this);
+        terminalInput.setSingleLine(true);
+        terminalInput.setTextSize(13);
+        terminalInput.setTextColor(Miui.TERMINAL_TEXT);
+        terminalInput.setHintTextColor(0xFF6B7480);
+        terminalInput.setHint("输入命令…");
+        terminalInput.setTypeface(Miui.typeface(this, false));
+        terminalInput.setBackground(Miui.rounded(0xFF2A2E37, Miui.dp(this, 10)));
+        terminalInput.setPadding(Miui.dp(this, 12), Miui.dp(this, 9),
+                Miui.dp(this, 12), Miui.dp(this, 9));
+        terminalInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        terminalInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        terminalInput.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendTerminalCommand();
+                return true;
+            }
+            return false;
+        });
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        inputParams.rightMargin = Miui.dp(this, 8);
+        inputRow.addView(terminalInput, inputParams);
+
+        TextView send = Miui.text(this, "发送", 13, Color.WHITE, true);
+        send.setGravity(Gravity.CENTER);
+        send.setPadding(Miui.dp(this, 16), Miui.dp(this, 9),
+                Miui.dp(this, 16), Miui.dp(this, 9));
+        send.setBackground(Miui.rounded(Miui.ACCENT, Miui.dp(this, 10)));
+        send.setOnClickListener(view -> sendTerminalCommand());
+        inputRow.addView(send);
+        column.addView(inputRow);
+
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setPadding(Miui.dp(this, 10), Miui.dp(this, 6),
+                Miui.dp(this, 10), Miui.dp(this, 6));
+        quickRow.setBackgroundColor(0xFF20232A);
+
+        TextView ctrlC = terminalToolButton("Ctrl+C", view -> sendTerminalControl('\u0003'));
+        TextView clear = terminalToolButton("清屏", view -> clearTerminal());
+        TextView reconnect = terminalToolButton("重连", view -> reconnectTerminal());
+        LinearLayout.LayoutParams q1 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        q1.rightMargin = Miui.dp(this, 8);
+        LinearLayout.LayoutParams q2 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        q2.rightMargin = Miui.dp(this, 8);
+        quickRow.addView(ctrlC, q1);
+        quickRow.addView(clear, q2);
+        quickRow.addView(reconnect, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        column.addView(quickRow);
 
         LinearLayout placeholder = new LinearLayout(this);
         placeholder.setOrientation(LinearLayout.VERTICAL);
         placeholder.setGravity(Gravity.CENTER);
         placeholder.setPadding(Miui.dp(this, 32), 0, Miui.dp(this, 32), Miui.dp(this, 120));
+        placeholder.setBackgroundColor(Miui.TERMINAL_BG);
         terminalPlaceholder = placeholder;
 
-        terminalHint = Miui.text(this, "终端等待运行环境就绪", 15, Miui.TEXT_SECONDARY, false);
+        terminalHint = Miui.text(this, "终端等待运行环境就绪", 15, 0xFF9AA7B5, false);
         terminalHint.setGravity(Gravity.CENTER);
         placeholder.addView(terminalHint);
 
-        TextView reload = Miui.text(this, "重新检测", 14, Miui.ACCENT, false);
-        reload.setPadding(Miui.dp(this, 18), Miui.dp(this, 10), Miui.dp(this, 18), Miui.dp(this, 10));
-        reload.setBackground(Miui.rounded(Miui.ACCENT_LIGHT, Miui.dp(this, 999)));
+        TextView reload = Miui.text(this, "重新检测", 14, Color.WHITE, false);
+        reload.setPadding(Miui.dp(this, 18), Miui.dp(this, 10),
+                Miui.dp(this, 18), Miui.dp(this, 10));
+        reload.setBackground(Miui.rounded(Miui.ACCENT, Miui.dp(this, 999)));
         LinearLayout.LayoutParams reloadParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         reloadParams.topMargin = Miui.dp(this, 14);
-        reload.setOnClickListener(v -> {
+        reload.setOnClickListener(view -> {
             tick();
             openTerminal();
         });
@@ -744,36 +865,218 @@ public class MainActivity extends Activity {
         return frame;
     }
 
+    private TextView terminalToolButton(String label, View.OnClickListener listener) {
+        TextView button = Miui.text(this, label, 12, Miui.TERMINAL_TEXT, false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(Miui.dp(this, 10), Miui.dp(this, 8),
+                Miui.dp(this, 10), Miui.dp(this, 8));
+        button.setBackground(Miui.rounded(0xFF2A2E37, Miui.dp(this, 10)));
+        button.setOnClickListener(listener);
+        return button;
+    }
+
     private void openTerminal() {
         if (terminalHint == null) {
             return;
         }
-        if (!webLoaded) {
-            terminalWebView.setVisibility(View.GONE);
+        File rootfs = new File(getFilesDir(), "rootfs");
+        if (!new File(rootfs, "bin/bash").isFile()) {
             if (terminalPlaceholder != null) {
                 terminalPlaceholder.setVisibility(View.VISIBLE);
             }
-            terminalHint.setText("运行环境尚未就绪，正在后台启动…");
+            terminalHint.setText(webLoaded
+                    ? "终端组件尚未安装，请重启运行环境后重试"
+                    : "运行环境尚未就绪，正在后台启动…");
             return;
         }
         if (terminalPlaceholder != null) {
             terminalPlaceholder.setVisibility(View.GONE);
         }
-        if (!terminalLoaded) {
-            loadTerminalWithToken();
-        }
-        terminalWebView.setVisibility(View.VISIBLE);
+        ensureTerminalStarted();
     }
 
-    /** 终端页同样带 token 自动登录，登录后由前端跳回 /terminal。 */
-    private void loadTerminalWithToken() {
-        String token = resolveWebuiToken();
-        String url = PANEL_URL + "terminal";
-        if (token != null && !token.isEmpty()) {
-            url = url + "?token=" + Uri.encode(token);
+    private void ensureTerminalStarted() {
+        if (terminalProcess != null && terminalProcess.isAlive()) {
+            return;
         }
-        terminalLoaded = true;
-        terminalWebView.loadUrl(url);
+        if (terminalStarting) {
+            return;
+        }
+        final File rootfs = new File(getFilesDir(), "rootfs");
+        if (!new File(rootfs, "bin/bash").isFile()) {
+            return;
+        }
+        terminalStarting = true;
+        if (terminalStatusView != null) {
+            terminalStatusView.setText("正在连接本地终端…");
+        }
+        new Thread(() -> {
+            try {
+                Process process = ProotLauncher.startShell(this, rootfs);
+                try {
+                    Thread.sleep(350L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                if (!process.isAlive()) {
+                    process.destroy();
+                    process = ProotLauncher.startShellFallback(this, rootfs);
+                }
+                final Process active = process;
+                OutputStream stdin = active.getOutputStream();
+                runOnUiThread(() -> {
+                    terminalProcess = active;
+                    terminalStdin = stdin;
+                    terminalStarting = false;
+                    if (terminalStatusView != null) {
+                        terminalStatusView.setText("已连接 · Debian rootfs");
+                    }
+                    if (terminalPlaceholder != null) {
+                        terminalPlaceholder.setVisibility(View.GONE);
+                    }
+                    try {
+                        stdin.write("stty cols 100 rows 40 2>/dev/null\n"
+                                .getBytes(StandardCharsets.UTF_8));
+                        stdin.flush();
+                    } catch (Exception ignored) {
+                    }
+                });
+                terminalReader = new Thread(() -> drainTerminal(active), "hulibot-terminal");
+                terminalReader.setDaemon(true);
+                terminalReader.start();
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    terminalStarting = false;
+                    if (terminalStatusView != null) {
+                        terminalStatusView.setText("连接失败");
+                    }
+                    if (terminalHint != null) {
+                        terminalHint.setText("终端启动失败：" + e.getMessage());
+                    }
+                    if (terminalPlaceholder != null) {
+                        terminalPlaceholder.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+        }, "hulibot-terminal-start").start();
+    }
+
+    private void drainTerminal(Process process) {
+        try (InputStreamReader reader = new InputStreamReader(
+                process.getInputStream(), StandardCharsets.UTF_8)) {
+            char[] buffer = new char[4096];
+            int count;
+            while ((count = reader.read(buffer)) > 0) {
+                terminalSanitizer.append(new String(buffer, 0, count));
+                handler.post(this::requestTerminalFlush);
+            }
+        } catch (Exception ignored) {
+        }
+        handler.post(() -> {
+            if (terminalProcess == process) {
+                terminalProcess = null;
+                terminalStdin = null;
+                if (terminalStatusView != null) {
+                    terminalStatusView.setText("终端已退出");
+                }
+            }
+        });
+    }
+
+    private void requestTerminalFlush() {
+        if (terminalFlushScheduled) {
+            return;
+        }
+        terminalFlushScheduled = true;
+        handler.postDelayed(() -> {
+            terminalFlushScheduled = false;
+            if (destroyed || terminalOutputView == null) {
+                return;
+            }
+            boolean stickToBottom = true;
+            if (terminalScroll != null) {
+                int max = Math.max(0,
+                        terminalOutputView.getHeight() - terminalScroll.getHeight());
+                stickToBottom = terminalScroll.getScrollY() >= max - Miui.dp(this, 24);
+            }
+            terminalOutputView.setText(terminalSanitizer.snapshot());
+            if (stickToBottom && terminalScroll != null) {
+                terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
+            }
+        }, 70);
+    }
+
+    private void sendTerminalCommand() {
+        if (terminalStdin == null) {
+            Toast.makeText(this, "终端尚未连接", Toast.LENGTH_SHORT).show();
+            ensureTerminalStarted();
+            return;
+        }
+        String command = terminalInput == null ? "" : terminalInput.getText().toString();
+        if (command.isEmpty()) {
+            return;
+        }
+        String trimmed = command.trim();
+        if ("clear".equals(trimmed) || "cls".equals(trimmed)) {
+            terminalSanitizer.clear();
+            requestTerminalFlush();
+        }
+        try {
+            terminalStdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
+            terminalStdin.flush();
+            terminalInput.setText("");
+        } catch (Exception e) {
+            Toast.makeText(this, "写入终端失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void sendTerminalControl(char control) {
+        if (terminalStdin == null) {
+            return;
+        }
+        try {
+            terminalStdin.write(new byte[]{(byte) control});
+            terminalStdin.flush();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void clearTerminal() {
+        terminalSanitizer.clear();
+        if (terminalOutputView != null) {
+            terminalOutputView.setText("");
+        }
+    }
+
+    private void reconnectTerminal() {
+        stopTerminalSession();
+        terminalSanitizer.clear();
+        if (terminalOutputView != null) {
+            terminalOutputView.setText("");
+        }
+        ensureTerminalStarted();
+    }
+
+    private void stopTerminalSession() {
+        OutputStream stdin = terminalStdin;
+        terminalStdin = null;
+        if (stdin != null) {
+            try {
+                stdin.close();
+            } catch (Exception ignored) {
+            }
+        }
+        Process process = terminalProcess;
+        terminalProcess = null;
+        if (process != null) {
+            process.destroy();
+        }
+        Thread reader = terminalReader;
+        terminalReader = null;
+        if (reader != null) {
+            reader.interrupt();
+        }
+        terminalStarting = false;
     }
 
     private void openBrowser() {
@@ -927,6 +1230,7 @@ public class MainActivity extends Activity {
                     nav.setLiquidGlassEnabled(checked);
                     if (checked) {
                         refreshNavBackdrop();
+                        handler.postDelayed(this::captureNavBackdropNow, 220L);
                     } else {
                         nav.setBackdrop(null);
                     }
@@ -1001,6 +1305,70 @@ public class MainActivity extends Activity {
         runtimeCard.addView(Miui.valueRow(this, "日志文件",
                 Miui.text(this, "hulibot.log", 14, Miui.TEXT_SECONDARY, false)));
         column.addView(runtimeCard);
+
+        // 框架
+        column.addView(Miui.sectionTitle(this, "框架"));
+        LinearLayout astrbotCard = Miui.card(this);
+        astrbotStatusView = Miui.text(this, "运行环境就绪后自动检测", 14, Miui.TEXT_SECONDARY, false);
+        astrbotCard.addView(Miui.valueRow(this, "AstrBot", astrbotStatusView));
+        astrbotCard.addView(Miui.divider(this));
+
+        astrbotInstallButton = Miui.pillButton(this, "安装 / 重新安装 AstrBot", false,
+                view -> installAstrbot());
+        LinearLayout.LayoutParams installParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        installParams.leftMargin = Miui.dp(this, 14);
+        installParams.rightMargin = Miui.dp(this, 14);
+        installParams.topMargin = Miui.dp(this, 12);
+        installParams.bottomMargin = Miui.dp(this, 10);
+        astrbotCard.addView(astrbotInstallButton, installParams);
+
+        LinearLayout astrbotButtons = new LinearLayout(this);
+        astrbotButtons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams buttonsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        buttonsParams.leftMargin = Miui.dp(this, 14);
+        buttonsParams.rightMargin = Miui.dp(this, 14);
+        buttonsParams.bottomMargin = Miui.dp(this, 12);
+        astrbotCard.addView(astrbotButtons, buttonsParams);
+
+        astrbotStartButton = Miui.pillButton(this, "启动", true, view -> startAstrbot());
+        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        startParams.rightMargin = Miui.dp(this, 6);
+        astrbotButtons.addView(astrbotStartButton, startParams);
+
+        astrbotStopButton = Miui.pillButton(this, "停止", false, view -> stopAstrbot());
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        stopParams.leftMargin = Miui.dp(this, 6);
+        astrbotButtons.addView(astrbotStopButton, stopParams);
+
+        astrbotCard.addView(Miui.divider(this));
+        astrbotAutoStartSwitch = addSwitchRow(astrbotCard, "随运行环境自动启动",
+                "运行环境就绪后自动启动已安装的 AstrBot", (view, checked) -> {
+                    astrbotAutoStart = checked;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_ASTRBOT_AUTOSTART, checked).apply();
+                    if (checked && webLoaded) {
+                        astrbotAutoStarted = false;
+                        maybeAutoStartAstrBot();
+                    }
+                });
+
+        astrbotLogView = Miui.text(this, "", 11, Miui.TEXT_SECONDARY, false);
+        astrbotLogView.setPadding(Miui.dp(this, 18), 0, Miui.dp(this, 18), Miui.dp(this, 12));
+        astrbotLogView.setVisibility(View.GONE);
+        astrbotLogView.setMaxLines(10);
+        astrbotCard.addView(astrbotLogView);
+        column.addView(astrbotCard);
+
+        TextView astrbotHint = Miui.text(this,
+                "AstrBot 使用官方安装脚本，安装完成后会生成随机面板密码并保存在运行环境内；"
+                        + "启动后可在 WebUI 的「内置工具」中直接打开并自动登录。",
+                12, Miui.TEXT_SECONDARY, false);
+        astrbotHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
+        column.addView(astrbotHint);
 
         // 内置代理（Clash）
         column.addView(Miui.sectionTitle(this, "内置代理（Clash）"));
@@ -1251,7 +1619,11 @@ public class MainActivity extends Activity {
         if (privilegeStatus != null) {
             privilegeStatus.setText(PrivilegeManager.statusSummary(this));
         }
+        if (astrbotAutoStartSwitch != null) {
+            astrbotAutoStartSwitch.setChecked(astrbotAutoStart, false);
+        }
         refreshClashUi();
+        refreshAstrbotStatus();
         if (settingsStatus != null) {
             String service = HulibotService.getStatus();
             if (webLoaded) {
@@ -1264,6 +1636,321 @@ public class MainActivity extends Activity {
             long elapsed = (System.currentTimeMillis() - startedAt) / 1000L;
             settingsElapsed.setText(formatDuration(elapsed));
         }
+    }
+
+    private void refreshAstrbotStatus() {
+        if (astrbotStatusView == null) {
+            return;
+        }
+        if (toolsBusy) {
+            updateAstrbotButtons();
+            return;
+        }
+        if (!webLoaded) {
+            if (!astrbotInstalled) {
+                astrbotStatusView.setText("运行环境未就绪");
+            }
+            updateAstrbotButtons();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastToolsRefresh < 4000L) {
+            return;
+        }
+        lastToolsRefresh = now;
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject data = ToolsClient.get("/Tools", resolveWebuiToken());
+                JSONArray tools = data.optJSONArray("tools");
+                boolean installed = false;
+                boolean running = false;
+                if (tools != null) {
+                    for (int i = 0; i < tools.length(); i++) {
+                        JSONObject item = tools.optJSONObject(i);
+                        if (item != null && "astrbot".equals(item.optString("id"))) {
+                            installed = item.optBoolean("installed", false);
+                            running = item.optBoolean("running", false);
+                            break;
+                        }
+                    }
+                }
+                final boolean finalInstalled = installed;
+                final boolean finalRunning = running;
+                runOnUiThread(() -> applyAstrbotStatus(finalInstalled, finalRunning));
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText("检测失败：" + shortMessage(e));
+                    }
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void applyAstrbotStatus(boolean installed, boolean running) {
+        astrbotInstalled = installed;
+        astrbotRunning = running;
+        if (astrbotStatusView != null) {
+            if (running) {
+                astrbotStatusView.setText("运行中 · 端口 6185");
+            } else if (installed) {
+                astrbotStatusView.setText("已安装，未运行");
+            } else {
+                astrbotStatusView.setText("未安装");
+            }
+        }
+        updateAstrbotButtons();
+    }
+
+    private void updateAstrbotButtons() {
+        boolean idle = !toolsBusy;
+        setToolButtonState(astrbotInstallButton, idle);
+        setToolButtonState(astrbotStartButton, idle && astrbotInstalled && !astrbotRunning);
+        setToolButtonState(astrbotStopButton, idle && astrbotRunning);
+    }
+
+    private static void setToolButtonState(TextView button, boolean enabled) {
+        if (button == null) {
+            return;
+        }
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : 0.4f);
+    }
+
+    private void installAstrbot() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (astrbotStatusView != null) {
+            astrbotStatusView.setText("准备安装…");
+        }
+        showAstrbotLog("正在下载并运行 AstrBot 官方安装脚本，首次安装可能需要数分钟…");
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/astrbot/install", resolveWebuiToken());
+                String jobId = data.optString("jobId", "");
+                if (jobId.isEmpty()) {
+                    throw new IllegalStateException("安装接口未返回任务 ID");
+                }
+                runOnUiThread(() -> pollAstrbotJob(jobId));
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText("安装失败");
+                    }
+                    showAstrbotLog("安装失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void pollAstrbotJob(String jobId) {
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
+                String status = job.optString("status", "");
+                String log = job.optString("log", "");
+                String error = job.optString("error", "");
+                runOnUiThread(() -> {
+                    showAstrbotLog(lastLines(log, 6));
+                    if ("running".equals(status)) {
+                        if (astrbotStatusView != null) {
+                            astrbotStatusView.setText("安装中…");
+                        }
+                        handler.postDelayed(() -> pollAstrbotJob(jobId), 1200L);
+                        return;
+                    }
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if ("success".equals(status)) {
+                        if (astrbotStatusView != null) {
+                            astrbotStatusView.setText("安装完成");
+                        }
+                        Toast.makeText(this, "AstrBot 安装完成", Toast.LENGTH_SHORT).show();
+                        if (astrbotAutoStart) {
+                            astrbotAutoStarted = false;
+                            maybeAutoStartAstrBot();
+                        }
+                    } else {
+                        if (astrbotStatusView != null) {
+                            astrbotStatusView.setText("安装失败");
+                        }
+                        showAstrbotLog("安装失败：" + (error.isEmpty() ? "未知错误" : error));
+                        Toast.makeText(this, "AstrBot 安装失败", Toast.LENGTH_LONG).show();
+                    }
+                    updateAstrbotButtons();
+                    refreshAstrbotStatus();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText("安装状态读取失败");
+                    }
+                    showAstrbotLog("安装状态读取失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void startAstrbot() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (astrbotStatusView != null) {
+            astrbotStatusView.setText("启动中…");
+        }
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/astrbot/start", resolveWebuiToken());
+                String message = data.optString("message", "已发送启动命令");
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1500L);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText("启动失败");
+                    }
+                    showAstrbotLog("启动失败：" + shortMessage(e));
+                    Toast.makeText(this, "AstrBot 启动失败：" + shortMessage(e),
+                            Toast.LENGTH_LONG).show();
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void stopAstrbot() {
+        if (toolsBusy) {
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (astrbotStatusView != null) {
+            astrbotStatusView.setText("正在停止…");
+        }
+        toolsExecutor.execute(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/astrbot/stop", resolveWebuiToken());
+                String message = data.optString("message", "AstrBot 已停止");
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1200L);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    toolsBusy = false;
+                    if (astrbotStatusView != null) {
+                        astrbotStatusView.setText("停止失败");
+                    }
+                    showAstrbotLog("停止失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void maybeAutoStartAstrBot() {
+        if (!astrbotAutoStart || astrbotAutoStarted || !webLoaded) {
+            return;
+        }
+        astrbotAutoStarted = true;
+        toolsExecutor.execute(() -> {
+            try {
+                String token = resolveWebuiToken();
+                JSONObject data = ToolsClient.get("/Tools", token);
+                JSONArray tools = data.optJSONArray("tools");
+                boolean installed = false;
+                boolean running = false;
+                if (tools != null) {
+                    for (int i = 0; i < tools.length(); i++) {
+                        JSONObject item = tools.optJSONObject(i);
+                        if (item != null && "astrbot".equals(item.optString("id"))) {
+                            installed = item.optBoolean("installed", false);
+                            running = item.optBoolean("running", false);
+                            break;
+                        }
+                    }
+                }
+                if (installed && !running) {
+                    ToolsClient.post("/Tools/astrbot/start", token);
+                    RuntimeLog.append(this, "[app] 已随运行环境启动 AstrBot");
+                }
+            } catch (Exception e) {
+                RuntimeLog.append(this, "[app] AstrBot 自动启动失败: " + shortMessage(e));
+            }
+        });
+    }
+
+    private void showAstrbotLog(String text) {
+        if (astrbotLogView == null) {
+            return;
+        }
+        if (text == null || text.trim().isEmpty()) {
+            astrbotLogView.setVisibility(View.GONE);
+            return;
+        }
+        astrbotLogView.setVisibility(View.VISIBLE);
+        astrbotLogView.setText(text);
+    }
+
+    private static String lastLines(String text, int count) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String[] lines = text.split("\r?\n");
+        int start = Math.max(0, lines.length - Math.max(1, count));
+        StringBuilder builder = new StringBuilder();
+        for (int i = start; i < lines.length; i++) {
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append(lines[i]);
+        }
+        String value = builder.toString();
+        if (value.length() > 2400) {
+            value = value.substring(value.length() - 2400);
+        }
+        return value;
+    }
+
+    private static String shortMessage(Throwable throwable) {
+        String message = throwable.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = throwable.getClass().getSimpleName();
+        }
+        return message.length() > 140 ? message.substring(0, 140) : message;
     }
 
     private void clearLogs() {
@@ -1296,6 +1983,20 @@ public class MainActivity extends Activity {
         if (currentTab == 3) {
             refreshSettings();
             refreshNavBackdrop();
+            if (!webLoaded && !settingsProbeRunning) {
+                settingsProbeRunning = true;
+                new Thread(() -> {
+                    boolean ready = probeWebUi();
+                    handler.post(() -> {
+                        settingsProbeRunning = false;
+                        if (ready && !webLoaded) {
+                            webLoaded = true;
+                            maybeAutoStartAstrBot();
+                        }
+                        refreshSettings();
+                    });
+                }).start();
+            }
             scheduleTick();
             return;
         }
@@ -1312,8 +2013,9 @@ public class MainActivity extends Activity {
                 if (onHome) {
                     applyLog(log);
                 }
-                if (ready) {
+                if (ready && !webLoaded) {
                     webLoaded = true;
+                    maybeAutoStartAstrBot();
                 }
                 updateStatus();
                 if (currentTab == 1) {
@@ -1428,16 +2130,18 @@ public class MainActivity extends Activity {
     private void restartRuntime() {
         RuntimeLog.append(this, "[app] 用户请求重启运行环境");
         stopService(new Intent(this, HulibotService.class));
+        stopTerminalSession();
         webLoaded = false;
         panelLoaded = false;
-        terminalLoaded = false;
+        astrbotAutoStarted = false;
+        lastToolsRefresh = 0;
+        ToolsClient.resetCredential();
         webuiToken = "";
         startedAt = System.currentTimeMillis();
         webView.loadUrl("about:blank");
         webView.setVisibility(View.GONE);
-        if (terminalWebView != null) {
-            terminalWebView.loadUrl("about:blank");
-            terminalWebView.setVisibility(View.GONE);
+        if (terminalStatusView != null) {
+            terminalStatusView.setText("等待连接");
         }
         lastLog = "";
         startRuntimeService();
@@ -1542,10 +2246,6 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (currentTab == 1 && webView != null && webView.canGoBack()) {
             webView.goBack();
-            return;
-        }
-        if (currentTab == 2 && terminalWebView != null && terminalWebView.canGoBack()) {
-            terminalWebView.goBack();
             return;
         }
         if (currentTab != 0) {

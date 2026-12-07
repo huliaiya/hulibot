@@ -8,11 +8,12 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 以 proot 方式进入内置 arm64 Debian rootfs，并执行 /start.sh。
+ * 以 proot 方式进入内置 arm64 Debian rootfs。
  * proot / loader 以 lib*.so 形式放在 nativeLibraryDir，可直接执行。
  */
 final class ProotLauncher {
@@ -20,20 +21,76 @@ final class ProotLauncher {
     private ProotLauncher() {
     }
 
+    /** 启动 hulibot 运行环境：执行 rootfs 内的 /start.sh。 */
     static Process start(Context context, File rootfs) throws IOException {
+        List<String> cmd = buildCommand(context, rootfs, "/root", "xterm-256color",
+                Arrays.asList("/bin/sh", "/start.sh"));
+        Process process = startProcess(context, cmd);
+        // 由 RuntimeLog 统一写入并轮转，避免重定向句柄导致日志无限增长。
+        Thread pump = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    RuntimeLog.append(context, line);
+                }
+            } catch (Exception ignored) {
+            }
+        }, "hulibot-proot-log");
+        pump.setDaemon(true);
+        pump.start();
+        return process;
+    }
+
+    /**
+     * 在 rootfs 内启动一个可交互的 bash。通过 util-linux 的 script 分配伪终端，
+     * 这样 readline、Ctrl+C、颜色输出等行为与真实终端一致。
+     */
+    static Process startShell(Context context, File rootfs) throws IOException {
+        List<String> cmd = buildCommand(context, rootfs, "/data", "dumb",
+                Arrays.asList("/usr/bin/script", "-qefc", "/bin/bash -i", "/dev/null"));
+        return startProcess(context, cmd);
+    }
+
+    /** 当伪终端不可用时的降级方案：直接使用管道连接 bash。 */
+    static Process startShellFallback(Context context, File rootfs) throws IOException {
+        List<String> cmd = buildCommand(context, rootfs, "/data", "dumb",
+                Arrays.asList("/bin/bash", "-i"));
+        return startProcess(context, cmd);
+    }
+
+    private static Process startProcess(Context context, List<String> cmd) throws IOException {
         String nativeDir = context.getApplicationInfo().nativeLibraryDir;
-        File proot = new File(nativeDir, "libproot.so");
         File loader = new File(nativeDir, "libproot-loader.so");
-        if (!proot.exists()) {
-            throw new IOException("proot 缺失: " + proot.getAbsolutePath());
-        }
         if (!loader.exists()) {
             throw new IOException("proot loader 缺失: " + loader.getAbsolutePath());
         }
-
         File prootTmp = new File(context.getFilesDir(), "proot-tmp");
         if (!prootTmp.exists() && !prootTmp.mkdirs()) {
             throw new IOException("无法创建 proot 临时目录");
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        Map<String, String> env = pb.environment();
+        env.put("PROOT_LOADER", loader.getAbsolutePath());
+        env.put("PROOT_TMP_DIR", prootTmp.getAbsolutePath());
+        env.put("PROOT_NO_SECCOMP", "1");
+        env.put("LD_LIBRARY_PATH", nativeDir);
+        pb.directory(context.getFilesDir());
+        pb.redirectErrorStream(true);
+        return pb.start();
+    }
+
+    private static List<String> buildCommand(Context context, File rootfs, String workDir,
+                                             String term, List<String> exec) throws IOException {
+        String nativeDir = context.getApplicationInfo().nativeLibraryDir;
+        File proot = new File(nativeDir, "libproot.so");
+        if (!proot.exists()) {
+            throw new IOException("proot 缺失: " + proot.getAbsolutePath());
+        }
+        File loader = new File(nativeDir, "libproot-loader.so");
+        if (!loader.exists()) {
+            throw new IOException("proot loader 缺失: " + loader.getAbsolutePath());
         }
         File shm = new File(rootfs, "tmp");
         if (!shm.exists() && !shm.mkdirs()) {
@@ -56,12 +113,12 @@ final class ProotLauncher {
         cmd.add("-b");
         cmd.add(shm.getAbsolutePath() + ":/dev/shm");
         cmd.add("-w");
-        cmd.add("/root");
+        cmd.add(workDir);
         cmd.add("/usr/bin/env");
         cmd.add("-i");
         cmd.add("HOME=/root");
-        cmd.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-        cmd.add("TERM=xterm-256color");
+        cmd.add("PATH=/root/.local/bin:/data/tools/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        cmd.add("TERM=" + term);
         cmd.add("LANG=C.UTF-8");
         cmd.add("LC_ALL=C.UTF-8");
         cmd.add("TZ=Asia/Shanghai");
@@ -81,31 +138,7 @@ final class ProotLauncher {
             cmd.add("https_proxy=http://" + proxy);
             cmd.add("all_proxy=socks5h://" + proxy);
         }
-        cmd.add("/bin/sh");
-        cmd.add("/start.sh");
-
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        Map<String, String> env = pb.environment();
-        env.put("PROOT_LOADER", loader.getAbsolutePath());
-        env.put("PROOT_TMP_DIR", prootTmp.getAbsolutePath());
-        env.put("PROOT_NO_SECCOMP", "1");
-        env.put("LD_LIBRARY_PATH", nativeDir);
-        pb.directory(context.getFilesDir());
-        pb.redirectErrorStream(true);
-        Process process = pb.start();
-        // 由 RuntimeLog 统一写入并轮转，避免重定向句柄导致日志无限增长。
-        Thread pump = new Thread(() -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    RuntimeLog.append(context, line);
-                }
-            } catch (Exception ignored) {
-            }
-        }, "hulibot-proot-log");
-        pump.setDaemon(true);
-        pump.start();
-        return process;
+        cmd.addAll(exec);
+        return cmd;
     }
 }
