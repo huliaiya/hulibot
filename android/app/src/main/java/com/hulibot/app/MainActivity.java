@@ -19,6 +19,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -51,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
  * 应用主界面。底部为液态玻璃导航栏，四个页面：
@@ -71,6 +75,12 @@ public class MainActivity extends Activity {
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
+    private static final String KEY_TERMINAL_THEME = "terminal_theme";
+    private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
+    private static final int[] TERMINAL_THEME_BG = {0xFF17181C, 0xFF000000, 0xFF0D1B2A, 0xFF0F1A12};
+    private static final int[] TERMINAL_THEME_FG = {0xFFD6E2EA, 0xFFEDEDED, 0xFFCFE3FF, 0xFF9BE39B};
+    private static final Pattern ANSI_PATTERN =
+            Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final int NAV_HEIGHT_DP = 104;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -120,6 +130,10 @@ public class MainActivity extends Activity {
     private String astrbotInstallJobId = "";
     private boolean astrbotLogPolling;
     private boolean astrbotJobFinished = true;
+    private int terminalTheme;
+    private int terminalBg = Miui.TERMINAL_BG;
+    private int terminalFg = Miui.TERMINAL_TEXT;
+    private int astrbotLastRenderedLen = -1;
 
     private TextView astrbotStatusView;
     private TextView astrbotLogView;
@@ -192,6 +206,13 @@ public class MainActivity extends Activity {
         liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, false);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
+        terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(KEY_TERMINAL_THEME, 0);
+        if (terminalTheme < 0 || terminalTheme >= TERMINAL_THEME_BG.length) {
+            terminalTheme = 0;
+        }
+        terminalBg = TERMINAL_THEME_BG[terminalTheme];
+        terminalFg = TERMINAL_THEME_FG[terminalTheme];
         PrivilegeManager.init(this);
 
         FrameLayout root = new FrameLayout(this);
@@ -740,11 +761,11 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     private FrameLayout buildTerminalPage() {
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(Miui.TERMINAL_BG);
+        frame.setBackgroundColor(terminalBg);
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(Miui.TERMINAL_BG);
+        column.setBackgroundColor(terminalBg);
         terminalMain = column;
         frame.addView(column, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -782,9 +803,9 @@ public class MainActivity extends Activity {
 
         terminalScroll = new ScrollView(this);
         terminalScroll.setFillViewport(true);
-        terminalScroll.setBackgroundColor(Miui.TERMINAL_BG);
+        terminalScroll.setBackgroundColor(terminalBg);
         terminalScroll.setVerticalScrollBarEnabled(true);
-        terminalOutputView = Miui.text(this, "", 12.5f, Miui.TERMINAL_TEXT, false);
+        terminalOutputView = Miui.text(this, "", 12.5f, terminalFg, false);
         terminalOutputView.setTextIsSelectable(true);
         terminalOutputView.setLineSpacing(Miui.dp(this, 2), 1f);
         terminalOutputView.setPadding(Miui.dp(this, 12), Miui.dp(this, 8),
@@ -949,6 +970,7 @@ public class MainActivity extends Activity {
             if (terminalStatusView != null) {
                 terminalStatusView.setText("AstrBot 日志");
             }
+            astrbotLastRenderedLen = -1;
             renderAstrbotLog();
             ensureAstrbotLogPolling();
         } else {
@@ -969,6 +991,7 @@ public class MainActivity extends Activity {
         astrbotLogOffset = 0;
         astrbotInstallJobId = jobId;
         astrbotJobFinished = false;
+        astrbotLastRenderedLen = -1;
         switchTerminalMode(true);
         renderAstrbotLog();
         nav.select(2, true);
@@ -992,16 +1015,102 @@ public class MainActivity extends Activity {
         String text = astrbotLogBuffer.length() == 0
                 ? "AstrBot 日志\n安装或启动 AstrBot 后，运行日志会显示在这里。\n"
                 : astrbotLogBuffer.toString();
-        boolean stickToBottom = true;
-        if (terminalScroll != null) {
-            int max = Math.max(0,
-                    terminalOutputView.getHeight() - terminalScroll.getHeight());
-            stickToBottom = terminalScroll.getScrollY() >= max - Miui.dp(this, 24);
+        if (text.length() == astrbotLastRenderedLen) {
+            return;
         }
-        terminalOutputView.setText(text);
-        if (stickToBottom && terminalScroll != null) {
+        astrbotLastRenderedLen = text.length();
+        terminalOutputView.setText(coloredLog(text));
+        if (terminalScroll != null) {
             terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
         }
+    }
+
+    private CharSequence coloredLog(String text) {
+        text = ANSI_PATTERN.matcher(text).replaceAll("");
+        int max = 60000;
+        if (text.length() > max) {
+            text = text.substring(text.length() - max);
+        }
+        SpannableString span = new SpannableString(text);
+        int lineStart = 0;
+        int length = text.length();
+        while (lineStart < length) {
+            int lineEnd = text.indexOf('\n', lineStart);
+            if (lineEnd < 0) {
+                lineEnd = length;
+            }
+            int color = logLineColor(text, lineStart, lineEnd);
+            if (color != terminalFg) {
+                span.setSpan(new ForegroundColorSpan(color), lineStart, lineEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            lineStart = lineEnd + 1;
+        }
+        return span;
+    }
+
+    private int logLineColor(String text, int start, int end) {
+        if (end <= start) {
+            return terminalFg;
+        }
+        String line = text.substring(start, end).toLowerCase();
+        if (line.contains("失败") || line.contains("错误") || line.contains("异常")
+                || line.contains("报错") || line.contains("error") || line.contains("failed")
+                || line.contains("failure") || line.contains("fatal") || line.contains("traceback")
+                || line.contains("exception") || line.contains("unexpected")
+                || line.contains("not found") || line.contains("cannot")
+                || line.contains("unable") || line.contains("denied") || line.contains("killed")) {
+            return 0xFFFF6B6B;
+        }
+        if (line.contains("警告") || line.contains("[warn") || line.contains("warn]")
+                || line.contains("warning") || line.contains("⚠")) {
+            return 0xFFFFC857;
+        }
+        if (line.contains("成功") || line.contains("完成") || line.contains("[ok]")
+                || line.contains("success") || line.contains("done!")) {
+            return 0xFF5DD39E;
+        }
+        return terminalFg;
+    }
+
+    private void applyTerminalTheme(int theme) {
+        if (theme < 0 || theme >= TERMINAL_THEME_BG.length) {
+            theme = 0;
+        }
+        terminalTheme = theme;
+        terminalBg = TERMINAL_THEME_BG[theme];
+        terminalFg = TERMINAL_THEME_FG[theme];
+        if (terminalMain != null) {
+            terminalMain.setBackgroundColor(terminalBg);
+        }
+        if (terminalScroll != null) {
+            terminalScroll.setBackgroundColor(terminalBg);
+        }
+        if (terminalOutputView != null) {
+            terminalOutputView.setTextColor(terminalFg);
+        }
+        if (terminalInput != null) {
+            terminalInput.setTextColor(terminalFg);
+        }
+        astrbotLastRenderedLen = -1;
+        if (terminalLogMode) {
+            renderAstrbotLog();
+        } else if (terminalOutputView != null) {
+            terminalOutputView.setText(terminalSanitizer.snapshot());
+        }
+    }
+
+    private void showTerminalThemePicker() {
+        new AlertDialog.Builder(this)
+                .setTitle("终端配色")
+                .setSingleChoiceItems(TERMINAL_THEME_NAMES, terminalTheme, (dialog, which) -> {
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putInt(KEY_TERMINAL_THEME, which).apply();
+                    applyTerminalTheme(which);
+                    dialog.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void ensureAstrbotLogPolling() {
@@ -1454,6 +1563,10 @@ public class MainActivity extends Activity {
                         nav.setBackdrop(null);
                     }
                 });
+        glassCard.addView(Miui.divider(this));
+        glassCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage,
+                0xFF3482FF, "终端配色", "调整终端背景色，报错标红、警告标黄、成功标绿",
+                true, view -> showTerminalThemePicker()));
         column.addView(glassCard);
 
         // 保活 / 权限

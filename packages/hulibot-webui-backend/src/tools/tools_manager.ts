@@ -4,6 +4,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import * as net from 'node:net';
 import { join } from 'node:path';
 
+import json5 from 'json5';
+
 export type ToolId = 'astrbot' | 'trss-yunzai';
 
 export interface ToolStatus {
@@ -188,20 +190,46 @@ async function runJob (
   return job;
 }
 
+interface AstrbotDashboardConfig {
+  username?: string;
+  host?: string;
+  port?: number;
+  enable?: boolean;
+  password_change_required?: boolean;
+  onboarding_pending?: boolean;
+}
+
+interface AstrbotConfigFile {
+  dashboard?: AstrbotDashboardConfig;
+  [key: string]: unknown;
+}
+
 function patchAstrbotConfig (username: string) {
   const configPath = join(ASTRBOT_DIR, 'data', 'cmd_config.json');
   if (!existsSync(configPath)) {
     throw new Error('AstrBot 初始化后未生成 data/cmd_config.json');
   }
-  const config = JSON.parse(readFileSync(configPath, 'utf8'));
-  config.dashboard = config.dashboard || {};
-  config.dashboard.username = username;
-  config.dashboard.host = '127.0.0.1';
-  config.dashboard.port = ASTRBOT_PORT;
-  config.dashboard.enable = true;
+  // AstrBot 用 utf-8-sig 写文件，内容带 BOM；JSON.parse 会因 BOM 报错。
+  // 同时兼容可能出现的注释/尾逗号，统一转成标准 JSON 后再写回。
+  const raw = readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+  let config: AstrbotConfigFile;
+  try {
+    config = JSON.parse(raw) as AstrbotConfigFile;
+  } catch {
+    config = json5.parse(raw) as AstrbotConfigFile;
+  }
+  const dashboard: AstrbotDashboardConfig =
+    config.dashboard && typeof config.dashboard === 'object'
+      ? config.dashboard
+      : {};
+  dashboard.username = username;
+  dashboard.host = '127.0.0.1';
+  dashboard.port = ASTRBOT_PORT;
+  dashboard.enable = true;
   // 初始化时用固定密码生成哈希后，关闭“必须改密”拦截，确保自动登录可用。
-  config.dashboard.password_change_required = false;
-  config.dashboard.onboarding_pending = false;
+  dashboard.password_change_required = false;
+  dashboard.onboarding_pending = false;
+  config.dashboard = dashboard;
   writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
 }
 
