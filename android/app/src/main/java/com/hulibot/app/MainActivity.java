@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private static final String ASTRBOT_DIRECT_URL = "http://127.0.0.1:6185/";
     private static final long TICK_MS = 1500L;
     private static final long HEALTH_PROBE_INTERVAL_MS = 15000L;
+    private static final int HEALTH_PROBE_MAX_FAILURES = 3;
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
@@ -204,6 +205,7 @@ public class MainActivity extends Activity {
     private boolean panelLoaded = false;
     private boolean firstLaunchPermissionFlow = false;
     private long lastHealthProbeAt = 0L;
+    private int healthProbeFailures = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -2663,8 +2665,14 @@ public class MainActivity extends Activity {
         ticking = true;
         final boolean onHome = currentTab == 0;
         new Thread(() -> {
-            // 面板就绪后不再每 1.5 秒做一次 HTTP 探测，只在未就绪或定期复查时探测
-            boolean ready = webLoaded ? !needHealthProbe() : probeWebUi();
+            // 面板未就绪时每次都探测；已就绪后按较低频率复查，
+            // 既能发现面板挂掉，又不会每 1.5 秒都发起一次 HTTP 请求。
+            final boolean ready;
+            if (!webLoaded || needHealthProbe()) {
+                ready = probeWebUi();
+            } else {
+                ready = true;
+            }
             // 只有首页需要日志内容，其他页面不必每次读取日志文件
             String log = onHome ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
             handler.post(() -> {
@@ -2672,9 +2680,17 @@ public class MainActivity extends Activity {
                 if (onHome) {
                     applyLog(log);
                 }
-                if (ready && !webLoaded) {
-                    webLoaded = true;
-                    maybeAutoStartAstrBot();
+                if (!ready) {
+                    // 偶发一次探测失败不立刻判定面板挂了，连续失败多次才回到未就绪状态
+                    if (++healthProbeFailures >= HEALTH_PROBE_MAX_FAILURES) {
+                        webLoaded = false;
+                    }
+                } else {
+                    healthProbeFailures = 0;
+                    if (!webLoaded) {
+                        webLoaded = true;
+                        maybeAutoStartAstrBot();
+                    }
                 }
                 updateStatus();
                 if (currentTab == 1) {
@@ -2804,6 +2820,8 @@ public class MainActivity extends Activity {
         stopTerminalSession();
         webLoaded = false;
         panelLoaded = false;
+        healthProbeFailures = 0;
+        lastHealthProbeAt = 0L;
         astrbotAutoStarted = false;
         lastToolsRefresh = 0;
         ToolsClient.resetCredential();

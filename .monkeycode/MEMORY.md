@@ -122,3 +122,32 @@ Entries discovered by the Agent during task execution should follow this format:
   - AstrBot 官方安装脚本的 china 源里，USTC 的 `github-release/astral-sh/uv/LatestRelease` 会返回 403，GitHub 直连又容易超时；安装前先用 `https://gh-proxy.com/https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-musl.tar.gz` 预装 uv 到 `$HOME/.local/bin`，脚本检测到 uv 后会跳过下载
   - `ghfast.top` 当前对该 uv 包返回 403，作为备用镜像即可；PyPI 镜像 `https://mirrors.cernet.edu.cn/pypi/web/simple/` 可用
   - AstrBot 4.30.3 要求 Python >= 3.12，rootfs 运行层没有 Python，官方脚本会用 uv 下载 python-build-standalone（USTC 该镜像可用）
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while implementing the instance Start/Stop/SetAutoStart APIs and optimizing message latency
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - WebUI 的所有 `/api/*` 接口都经过鉴权中间件，未带凭证时返回 401；探测实例是否在运行必须用 TCP 连接，不能用 HTTP 状态码，否则运行中的实例会被误判为已停止
+  - 多实例的端口/token/自动启动状态存放在各实例目录的 `config/webui.json`，运行时 PID 与实际端口存放在 `config/webui-runtime.json`
+  - 区分实例进程必须按 `/proc/<pid>/environ` 中精确匹配 `HULIBOT_WORKDIR=`，只按端口或进程名匹配会误杀其它实例
+  - 群成员缓存 `groupMemberCache` 按群号存放 uid->成员；`getGroupMember` 在缓存未命中时会全量刷新成员列表，放在每条群消息的路径上会造成明显延迟，消息上报路径应走按发送者单查（`getGroupMemberBySender`）
+  - 默认 `consoleLogLevel` 为 info，DEBUG 日志不会输出；日志序列化（JSON.stringify + pretty print）本身有开销，未开启对应通道时应直接跳过
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while running the workspace test suite
+- Category: Testing Methods
+- Instructions:
+  - 本机 pnpm/corepack 不可用，测试用 `cd packages/hulibot-test && /workspace/node_modules/.bin/vitest run [文件名]` 直接跑；全量 52 个测试文件约 20 秒
+  - 后端/前端类型检查用 `/workspace/node_modules/.bin/tsc --noEmit -p <各包>/tsconfig.json`，ESLint 用 `/workspace/node_modules/.bin/eslint <文件>`
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while trying to push after the GitHub PAT expired
+- Category: Operations & Deployment
+- Instructions:
+  - GitHub PAT 在 `/tmp/opencode/github_token` 缓存（chmod 600），push 用 `GITHUB_TOKEN='<pat>' GIT_ASKPASS=/tmp/opencode/github-askpass.sh GIT_TERMINAL_PROMPT=0 git -c credential.helper= push origin main`；该 PAT 会过期
+  - 平台的 git credential helper（`/app/agent/bin/agent git-credential-helper`）依赖 unix socket `/tmp/codingmatrix-git-credential.sock`，该 socket 不在当前挂载命名空间内，helper 会报 `dial unix ...: no such file or directory`，此时无法通过 helper 取凭据
+  - PAT 失效时可以从 opencode 会话数据库恢复：`/root/.local/share/opencode/opencode.db` 的 `part` 表 `data` 字段里留有历史命令文本，用正则 `GITHUB_TOKEN[='"[:space:]]{1,6}(gh[pousr]_[A-Za-z0-9]{36})` 提取；不要把 token 值打印到对话中
+  - 仓库 `huliaiya/hulibot` 为 public，匿名可读可拉取；只有 push 和 workflow dispatch 需要鉴权

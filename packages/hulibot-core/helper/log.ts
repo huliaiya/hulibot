@@ -269,6 +269,10 @@ export class LogWrapper implements ILogWrapper {
       .join(' ');
   }
 
+  /**
+   * 判断某个级别是否会被任何未静默的传输通道输出。
+   * 与 winston 的过滤规则保持一致：通道未显式设置级别时回退到 logger 自身的级别。
+   */
   private isLevelEnabled (level: string): boolean {
     const order: Record<string, number> = {
       [LogLevel.DEBUG]: 0,
@@ -278,9 +282,10 @@ export class LogWrapper implements ILogWrapper {
       [LogLevel.FATAL]: 4,
     };
     const target = order[level] ?? 1;
+    const fallback = order[this.logger.level as string] ?? 1;
     for (const transport of this.logger.transports) {
       if (transport.silent) continue;
-      const transportLevel = order[transport.level as string] ?? 1;
+      const transportLevel = order[transport.level as string] ?? fallback;
       if (transportLevel <= target) return true;
     }
     return false;
