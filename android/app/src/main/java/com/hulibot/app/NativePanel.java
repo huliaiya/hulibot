@@ -547,8 +547,9 @@ final class NativePanel {
         String version = plugin.optString("version", "");
         String description = plugin.optString("description", "");
         String status = plugin.optString("status", "");
-        boolean enabled = "enabled".equalsIgnoreCase(status)
-                || "loaded".equalsIgnoreCase(status);
+        // 后端的状态取值：disabled（停用）、active（已启用并加载）、stopped（启用但未加载）。
+        boolean enabled = !"disabled".equalsIgnoreCase(status);
+        boolean hasPages = plugin.optBoolean("hasPages", false);
 
         LinearLayout card = Miui.card(context);
         card.setPadding(0, Miui.dp(context, 16), 0, Miui.dp(context, 6));
@@ -578,8 +579,24 @@ final class NativePanel {
             desc.setPadding(0, Miui.dp(context, 3), 0, 0);
             titleColumn.addView(desc);
         }
+        if (hasPages) {
+            // 插件自带 HTML 页面，只能在内置浏览器里打开，这里明确标注。
+            TextView pages = Miui.text(context, "含网页页面，需在浏览器中打开", 11,
+                    Miui.TEXT_TERTIARY, false);
+            pages.setPadding(0, Miui.dp(context, 3), 0, 0);
+            titleColumn.addView(pages);
+        }
         titleRow.addView(titleColumn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView statusView = Miui.text(context, describePluginStatus(status), 12,
+                "active".equalsIgnoreCase(status) ? Miui.SUCCESS : Miui.TEXT_SECONDARY, false);
+        statusView.setPadding(Miui.dp(context, 10), Miui.dp(context, 3),
+                Miui.dp(context, 10), Miui.dp(context, 3));
+        statusView.setBackground(Miui.rounded(
+                "active".equalsIgnoreCase(status) ? Miui.SUCCESS_LIGHT : Miui.ACCENT_LIGHT,
+                Miui.dp(context, 999)));
+        titleRow.addView(statusView);
 
         MiuiSwitch toggle = new MiuiSwitch(context);
         toggle.setChecked(enabled, false);
@@ -587,6 +604,16 @@ final class NativePanel {
         titleRow.addView(toggle);
         card.addView(titleRow);
         return card;
+    }
+
+    private String describePluginStatus(String status) {
+        if ("active".equalsIgnoreCase(status)) {
+            return "运行中";
+        }
+        if ("stopped".equalsIgnoreCase(status)) {
+            return "未加载";
+        }
+        return "已停用";
     }
 
     // ------------------------------------------------------------------
