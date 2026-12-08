@@ -151,3 +151,13 @@ Entries discovered by the Agent during task execution should follow this format:
   - 平台的 git credential helper（`/app/agent/bin/agent git-credential-helper`）依赖 unix socket `/tmp/codingmatrix-git-credential.sock`，该 socket 不在当前挂载命名空间内，helper 会报 `dial unix ...: no such file or directory`，此时无法通过 helper 取凭据
   - PAT 失效时可以从 opencode 会话数据库恢复：`/root/.local/share/opencode/opencode.db` 的 `part` 表 `data` 字段里留有历史命令文本，用正则 `GITHUB_TOKEN[='"[:space:]]{1,6}(gh[pousr]_[A-Za-z0-9]{36})` 提取；不要把 token 值打印到对话中
   - 仓库 `huliaiya/hulibot` 为 public，匿名可读可拉取；只有 push 和 workflow dispatch 需要鉴权
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while replacing the in-app WebUI panel with a native Android interface
+- Category: Operations & Deployment
+- Instructions:
+  - App 内的 hulibot 面板已原生化：`NativePanel.java` 直接调本机 WebUI 后端 JSON 接口，`PanelClient.java` 是领域封装，`ToolsClient.java` 负责鉴权（明文 token 换 Credential，401 自动重登）
+  - WebUI 后端所有 `/api/*` 都过鉴权中间件，token 需传 `sha256(token + ".hulibot")`；明文 token 从 `<filesDir>/rootfs/data/config/webui.json` 读，失败则解析运行日志的 `WebUi Token:` 行
+  - 内置浏览器只保留 AstrBot（第三方前端，无法原生化）；插件 HTML 页面、文件管理器、xterm 终端、HTTP/WS 调试同样只能走 WebView
+  - 后端接口参数名容易记错：`/Plugin/SetStatus` 用 `{id, enable}`，`/Log/GetLog` 用 query `id`（不是 `file`），`/Log/GetLogList` 返回字符串数组，`/base/QQVersion` 返回纯字符串

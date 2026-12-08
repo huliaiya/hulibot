@@ -120,6 +120,8 @@ public class MainActivity extends Activity {
     private ScrollView browserChooser;
     private LinearLayout browserChooserList;
     private TextView browserSwitchButton;
+    private NativePanel nativePanel;
+    private View nativePanelView;
     private boolean browserInChooser;
     private boolean browserUserPicked;
     private String currentWebUi = "";
@@ -202,7 +204,6 @@ public class MainActivity extends Activity {
     private int currentTab = -1;
     private String lastLog = "";
     private String webuiToken = "";
-    private boolean panelLoaded = false;
     private boolean firstLaunchPermissionFlow = false;
     private long lastHealthProbeAt = 0L;
     private int healthProbeFailures = 0;
@@ -777,6 +778,17 @@ public class MainActivity extends Activity {
         browserChooser.addView(chooserColumn, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(browserChooser, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 原生面板：直接调用后端接口，不经过网页渲染。
+        nativePanel = new NativePanel(this, this::resolveWebuiToken);
+        nativePanel.setWebPanelOpener(() -> {
+            currentWebUi = "astrbot";
+            openAstrbotWebUi();
+        });
+        nativePanelView = nativePanel.build();
+        nativePanelView.setVisibility(View.GONE);
+        frame.addView(nativePanelView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return frame;
     }
@@ -1438,6 +1450,9 @@ public class MainActivity extends Activity {
         }
         if (!webLoaded) {
             webView.setVisibility(View.GONE);
+            if (nativePanelView != null) {
+                nativePanelView.setVisibility(View.GONE);
+            }
             if (browserChooser != null) {
                 browserChooser.setVisibility(View.GONE);
             }
@@ -1462,6 +1477,9 @@ public class MainActivity extends Activity {
         // 每次进入 WebUI 页都先展示选择卡片；AstrBot 未就绪时卡片置灰提示，而不是直接
         // 打开 hulibot 面板导致用户无法切换。
         showBrowserChooser();
+        if (nativePanelView != null) {
+            nativePanelView.setVisibility(View.GONE);
+        }
         // 每次进入都重新探测一次，避免刚安装/启动 AstrBot 时卡片状态不更新。
         refreshBrowserToolsStatus(() -> {
             if (browserUserPicked) {
@@ -1495,32 +1513,24 @@ public class MainActivity extends Activity {
         }
         if ("astrbot".equals(currentWebUi)) {
             webView.setVisibility(View.VISIBLE);
+            if (nativePanelView != null) {
+                nativePanelView.setVisibility(View.GONE);
+            }
         } else {
             currentWebUi = "panel";
-            ensurePanelLoaded();
-            webView.setVisibility(View.VISIBLE);
+            showNativePanel();
         }
         if (browserSwitchButton != null) {
             browserSwitchButton.setVisibility(View.VISIBLE);
         }
     }
 
-    private void ensurePanelLoaded() {
-        String current = webView == null ? null : webView.getUrl();
-        boolean onPanel = current != null && current.startsWith(PANEL_URL)
-                && !current.contains("/astrbot");
-        if (panelLoaded && onPanel) {
-            return;
-        }
-        loadPanelWithToken();
-    }
-
     private void showBrowserChooser() {
         hideBrowserChooser();
         if (browserChooserList != null) {
             browserChooserList.removeAllViews();
-            browserChooserList.addView(buildWebUiCard("hulibot 面板",
-                    "QQ 机器人状态、运行日志与内置工具管理", 0xFF3482FF,
+            browserChooserList.addView(buildWebUiCard("hulibot 控制台",
+                    "原生面板：实例、插件与运行日志，无需浏览器", 0xFF3482FF,
                     view -> selectWebUi("panel")), webUiCardParams());
             boolean astrbotReady = astrbotInstalled || astrbotRunning;
             String astrbotSubtitle = astrbotReady
@@ -1537,6 +1547,9 @@ public class MainActivity extends Activity {
         }
         if (webView != null) {
             webView.setVisibility(View.GONE);
+        }
+        if (nativePanelView != null) {
+            nativePanelView.setVisibility(View.GONE);
         }
         if (browserSwitchButton != null) {
             browserSwitchButton.setVisibility(View.GONE);
@@ -1606,16 +1619,38 @@ public class MainActivity extends Activity {
             currentWebUi = "astrbot";
             openAstrbotWebUi();
         } else {
+            // hulibot 面板走原生界面，不再加载网页。
             currentWebUi = "panel";
-            webView.setVisibility(View.VISIBLE);
-            loadPanelWithToken();
+            showNativePanel();
         }
+    }
+
+    /**
+     * 显示原生面板：隐藏 WebView 与占位层，把原生面板露出来。
+     */
+    private void showNativePanel() {
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
+        }
+        if (browserHint != null) {
+            browserHint.setVisibility(View.GONE);
+        }
+        if (browserReload != null) {
+            browserReload.setVisibility(View.GONE);
+        }
+        if (nativePanelView != null) {
+            nativePanelView.setVisibility(View.VISIBLE);
+        }
+        webView.setVisibility(View.GONE);
     }
 
     private void openAstrbotWebUi() {
         pendingAstrbotToken = "";
         pendingAstrbotUser = "";
         astrbotTokenInjected = false;
+        if (nativePanelView != null) {
+            nativePanelView.setVisibility(View.GONE);
+        }
         if (browserPlaceholder != null) {
             browserPlaceholder.setVisibility(View.VISIBLE);
         }
@@ -1766,20 +1801,10 @@ public class MainActivity extends Activity {
         view.evaluateJavascript(script, null);
     }
 
-    /** 打开面板并带上 token 自动登录。 */
-    private void loadPanelWithToken() {
-        String token = resolveWebuiToken();
-        String url = PANEL_URL;
-        if (token != null && !token.isEmpty()) {
-            url = PANEL_URL + "?token=" + Uri.encode(token);
-        }
-        panelLoaded = true;
-        webView.loadUrl(url);
-    }
-
-    /**
+/**
      * 读取 WebUI 明文 token：优先从 rootfs 内的 config/webui.json 读取，
-     * 失败则回退解析运行日志中的 Token 行。仅用于本机 WebView 自动登录。
+     * 失败则回退解析运行日志中的 Token 行。用于原生面板与内置工具的接口鉴权。
+     *
      */
     private String resolveWebuiToken() {
         if (webuiToken != null && !webuiToken.isEmpty()) {
@@ -2819,7 +2844,6 @@ public class MainActivity extends Activity {
         stopService(new Intent(this, HulibotService.class));
         stopTerminalSession();
         webLoaded = false;
-        panelLoaded = false;
         healthProbeFailures = 0;
         lastHealthProbeAt = 0L;
         astrbotAutoStarted = false;
@@ -2938,7 +2962,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (currentTab == 1 && webView != null && webView.canGoBack()) {
+        // 只有 AstrBot 这类网页面板才有后退栈；原生面板由分段切换自行管理。
+        if (currentTab == 1 && "astrbot".equals(currentWebUi)
+                && webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
         }

@@ -1,5 +1,6 @@
 package com.hulibot.app;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -40,6 +41,57 @@ final class ToolsClient {
         return request("POST", path, plainToken, "{}", TIMEOUT_MS);
     }
 
+    /**
+     * POST 一个 JSON 对象。body 允许为 null，等价于发送空对象。
+     */
+    static JSONObject postJson(String path, String plainToken, JSONObject body) throws IOException {
+        return request("POST", path, plainToken,
+                body == null ? "{}" : body.toString(), TIMEOUT_MS);
+    }
+
+    /**
+     * 读取返回 JSON 数组的接口（插件商店列表等）。
+     */
+    static JSONArray getArray(String path, String plainToken) throws IOException {
+        return requestArray("GET", path, plainToken, null);
+    }
+
+    static JSONArray postArray(String path, String plainToken, JSONObject body) throws IOException {
+        return requestArray("POST", path, plainToken,
+                body == null ? "{}" : body.toString());
+    }
+
+    static void delete(String path, String plainToken) throws IOException {
+        request("DELETE", path, plainToken, null);
+    }
+
+    /**
+     * 读取 data 字段本身就是字符串的接口（日志内容等）。
+     */
+    static String getRawString(String path, String plainToken) throws IOException {
+        if (plainToken == null || plainToken.isEmpty()) {
+            throw new IOException("未读取到面板令牌，请等待运行环境就绪");
+        }
+        synchronized (ToolsClient.class) {
+            if (credential.isEmpty()) {
+                credential = login(plainToken);
+            }
+        }
+        JSONObject result = execute("GET", path, null, TIMEOUT_MS);
+        if (result.optInt("code", -1) != 0
+                && "Unauthorized".equals(result.optString("message"))) {
+            synchronized (ToolsClient.class) {
+                credential = login(plainToken);
+            }
+            result = execute("GET", path, null, TIMEOUT_MS);
+        }
+        if (result.optInt("code", -1) != 0) {
+            throw new IOException(result.optString("message", "请求失败"));
+        }
+        Object data = result.opt("data");
+        return data == null || JSONObject.NULL.equals(data) ? "" : String.valueOf(data);
+    }
+
     /** 供 AstrBot 登录这类可能等待冷启动的任务使用更长的读取超时。 */
     static JSONObject postLong(String path, String plainToken) throws IOException {
         return request("POST", path, plainToken, "{}", LONG_TIMEOUT_MS);
@@ -52,6 +104,28 @@ final class ToolsClient {
 
     private static JSONObject request(String method, String path, String plainToken,
                                       String body, int timeoutMs) throws IOException {
+        Object data = requestRaw(method, path, plainToken, body, timeoutMs);
+        if (data instanceof JSONObject) {
+            return (JSONObject) data;
+        }
+        return new JSONObject();
+    }
+
+    private static JSONArray requestArray(String method, String path, String plainToken,
+                                          String body) throws IOException {
+        Object data = requestRaw(method, path, plainToken, body, TIMEOUT_MS);
+        if (data instanceof JSONArray) {
+            return (JSONArray) data;
+        }
+        return new JSONArray();
+    }
+
+    /**
+     * 统一请求入口：负责登录、401 重登与错误抛出，
+     * 返回 data 字段对应的 JSONArray 或 JSONObject。
+     */
+    private static Object requestRaw(String method, String path, String plainToken,
+                                     String body, int timeoutMs) throws IOException {
         if (plainToken == null || plainToken.isEmpty()) {
             throw new IOException("未读取到面板令牌，请等待运行环境就绪");
         }
@@ -71,7 +145,7 @@ final class ToolsClient {
         if (result.optInt("code", -1) != 0) {
             throw new IOException(result.optString("message", "请求失败"));
         }
-        JSONObject data = result.optJSONObject("data");
+        Object data = result.opt("data");
         return data == null ? new JSONObject() : data;
     }
 
