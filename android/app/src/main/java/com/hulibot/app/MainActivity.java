@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -23,6 +24,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -69,6 +71,7 @@ public class MainActivity extends Activity {
     private static final int WEBUI_PORT = 1314;
     private static final String PANEL_URL = "http://127.0.0.1:" + WEBUI_PORT + "/webui/";
     private static final String ASTRBOT_URL = "http://127.0.0.1:" + WEBUI_PORT + "/astrbot/";
+    private static final String ASTRBOT_DIRECT_URL = "http://127.0.0.1:6185/";
     private static final long TICK_MS = 1500L;
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
@@ -167,6 +170,7 @@ public class MainActivity extends Activity {
     private MiuiSwitch autoScrollSwitch;
     private MiuiSwitch liquidGlassSwitch;
     private boolean liquidGlass;
+    private int navPixelSeq;
     private TextView privilegeStatus;
 
     private TextView updateStatus;
@@ -197,7 +201,7 @@ public class MainActivity extends Activity {
                 return;
             }
             captureNavBackdropNow();
-            handler.postDelayed(this, 650L);
+            handler.postDelayed(this, 900L);
         }
     };
 
@@ -226,7 +230,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
-        liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, false);
+        liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, true);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -490,8 +494,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 把导航栏正后方的页面内容截成小图，交给 GlassNavBar 做 GPU 模糊 / 放大柔化。
-     * 只截取导航栏大小并降采样，避免每次滚动都全屏截图。
+     * 把导航栏上沿的页面内容截成小图，交给 GlassNavBar 做 GPU 模糊 / 放大柔化。
+     * WebView 使用硬件绘制，View.draw 截不到内容，因此优先用 PixelCopy 取窗口真实像素，
+     * 失败时再回退到软件绘制。
      */
     private void captureNavBackdropNow() {
         if (destroyed || nav == null || content == null) {
@@ -515,19 +520,90 @@ public class MainActivity extends Activity {
         if (width <= 0 || height <= 0) {
             return;
         }
+        int[] location = new int[2];
+        nav.getLocationInWindow(location);
+        int x = Math.max(0, location[0]);
+        int y = Math.max(0, location[1] - height);
+        int windowWidth = getWindow().getDecorView().getWidth();
+        if (windowWidth > 0 && x + width > windowWidth) {
+            width = windowWidth - x;
+        }
+        int cropHeight = Math.min(height, location[1] - y);
+        if (width <= 0 || cropHeight <= 0) {
+            applySoftwareNavBackdrop();
+            return;
+        }
+
+        final int seq = ++navPixelSeq;
+        final int captureWidth = width;
+        final int captureHeight = cropHeight;
+        final Bitmap dest;
+        try {
+            dest = Bitmap.createBitmap(captureWidth, captureHeight, Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) {
+            applySoftwareNavBackdrop();
+            return;
+        }
+        try {
+            PixelCopy.request(getWindow(),
+                    new Rect(x, y, x + captureWidth, y + captureHeight), dest, result -> {
+                        if (destroyed || !liquidGlass || seq != navPixelSeq || nav == null) {
+                            dest.recycle();
+                            return;
+                        }
+                        if (result != PixelCopy.SUCCESS) {
+                            dest.recycle();
+                            applySoftwareNavBackdrop();
+                            return;
+                        }
+                        Bitmap small = null;
+                        try {
+                            small = Bitmap.createScaledBitmap(dest,
+                                    Math.max(1, captureWidth / 4),
+                                    Math.max(1, captureHeight / 4), true);
+                        } catch (Throwable ignored) {
+                        }
+                        dest.recycle();
+                        if (small == null || BlurUtil.isMostlyUniform(small)) {
+                            if (small != null) {
+                                small.recycle();
+                            }
+                            applySoftwareNavBackdrop();
+                            return;
+                        }
+                        nav.setBackdrop(small);
+                    }, handler);
+        } catch (Throwable t) {
+            dest.recycle();
+            applySoftwareNavBackdrop();
+        }
+    }
+
+    /** PixelCopy 不可用或区域为纯色时的回退：直接软件绘制当前页内容。 */
+    private void applySoftwareNavBackdrop() {
+        if (nav == null) {
+            return;
+        }
+        int width = nav.getWidth();
+        int height = nav.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
         int x = nav.getLeft();
         int y = nav.getTop();
         Bitmap shot = BlurUtil.captureRegion(content, x, y, width, height, 4);
-        // 导航栏正后方的区域经常是页面留白（滚动内容有底部内边距、WebView 又整体上移），
-        // 纯色区域做模糊看不出效果，此时改采导航栏上沿一条内容带，保证液态玻璃有东西可折射。
         if (shot == null || BlurUtil.isMostlyUniform(shot)) {
+            if (shot != null) {
+                shot.recycle();
+            }
             int above = Math.max(0, y - height);
             Bitmap fallback = BlurUtil.captureRegion(content, x, above, width, height, 4);
             if (fallback != null && !BlurUtil.isMostlyUniform(fallback)) {
                 shot = fallback;
             } else {
-                // 整页都是纯色（例如 WebView 区域无法软件绘制），交回渐变液态玻璃，
-                // 否则近乎全透明的导航栏会看不清。
+                if (fallback != null) {
+                    fallback.recycle();
+                }
                 shot = null;
             }
         }
@@ -760,6 +836,14 @@ public class MainActivity extends Activity {
         webView.setBackgroundColor(Miui.BACKGROUND);
         webView.setVisibility(View.GONE);
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (url != null && (url.contains(":1314/") || url.contains(":6185/"))) {
+                    RuntimeLog.append(MainActivity.this, "[webui] 打开 " + url);
+                }
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
@@ -1517,32 +1601,16 @@ public class MainActivity extends Activity {
         browserHint.setVisibility(View.GONE);
         browserReload.setVisibility(View.GONE);
         browserUserPicked = false;
-        if (astrbotInstalled) {
-            showBrowserChooser();
-        } else {
-            hideBrowserChooser();
-            currentWebUi = "panel";
-            ensurePanelLoaded();
-            webView.setVisibility(View.VISIBLE);
-            if (browserSwitchButton != null) {
-                browserSwitchButton.setVisibility(View.GONE);
-            }
-        }
-        // 每次进入都重新探测一次，避免刚安装完 AstrBot 时仍直接打开旧面板。
+        // 每次进入 WebUI 页都先展示选择卡片；AstrBot 未就绪时卡片置灰提示，而不是直接
+        // 打开 hulibot 面板导致用户无法切换。
+        showBrowserChooser();
+        // 每次进入都重新探测一次，避免刚安装/启动 AstrBot 时卡片状态不更新。
         refreshBrowserToolsStatus(() -> {
             if (browserUserPicked) {
                 return;
             }
-            if (astrbotInstalled) {
+            if (browserInChooser) {
                 showBrowserChooser();
-            } else if (browserInChooser) {
-                hideBrowserChooser();
-                currentWebUi = "panel";
-                ensurePanelLoaded();
-                webView.setVisibility(View.VISIBLE);
-                if (browserSwitchButton != null) {
-                    browserSwitchButton.setVisibility(View.GONE);
-                }
             }
         });
     }
@@ -1575,7 +1643,7 @@ public class MainActivity extends Activity {
             webView.setVisibility(View.VISIBLE);
         }
         if (browserSwitchButton != null) {
-            browserSwitchButton.setVisibility(astrbotInstalled ? View.VISIBLE : View.GONE);
+            browserSwitchButton.setVisibility(View.VISIBLE);
         }
     }
 
@@ -1596,11 +1664,18 @@ public class MainActivity extends Activity {
             browserChooserList.addView(buildWebUiCard("hulibot 面板",
                     "QQ 机器人状态、运行日志与内置工具管理", 0xFF3482FF,
                     view -> selectWebUi("panel")), webUiCardParams());
-            if (astrbotInstalled) {
-                browserChooserList.addView(buildWebUiCard("AstrBot 面板",
-                        "大语言模型聊天机器人控制台，打开后自动登录", 0xFF7C4DFF,
-                        view -> selectWebUi("astrbot")), webUiCardParams());
-            }
+            boolean astrbotReady = astrbotInstalled || astrbotRunning;
+            String astrbotSubtitle = astrbotReady
+                    ? (astrbotRunning ? "大语言模型控制台，正在运行，打开后自动登录"
+                    : "已安装，启动后可直接打开")
+                    : "未安装或未启动，请先在设置页安装并启动";
+            browserChooserList.addView(buildWebUiCard("AstrBot 面板",
+                    astrbotSubtitle, astrbotReady ? 0xFF7C4DFF : 0xFF9AA3B2,
+                    astrbotReady
+                            ? view -> selectWebUi("astrbot")
+                            : view -> Toast.makeText(this,
+                            "请先在设置页安装并启动 AstrBot", Toast.LENGTH_SHORT).show()),
+                    webUiCardParams());
         }
         if (webView != null) {
             webView.setVisibility(View.GONE);
@@ -1667,7 +1742,7 @@ public class MainActivity extends Activity {
         browserUserPicked = true;
         hideBrowserChooser();
         if (browserSwitchButton != null) {
-            browserSwitchButton.setVisibility(astrbotInstalled ? View.VISIBLE : View.GONE);
+            browserSwitchButton.setVisibility(View.VISIBLE);
         }
         if ("astrbot".equals(id)) {
             currentWebUi = "astrbot";
@@ -1684,15 +1759,16 @@ public class MainActivity extends Activity {
         pendingAstrbotUser = "";
         astrbotTokenInjected = false;
         if (browserPlaceholder != null) {
-            browserPlaceholder.setVisibility(View.GONE);
+            browserPlaceholder.setVisibility(View.VISIBLE);
         }
         if (browserHint != null) {
-            browserHint.setVisibility(View.GONE);
+            browserHint.setVisibility(View.VISIBLE);
+            browserHint.setText("正在打开 AstrBot…");
         }
         if (browserReload != null) {
             browserReload.setVisibility(View.GONE);
         }
-        webView.setVisibility(View.VISIBLE);
+        webView.setVisibility(View.GONE);
         toolsExecutor.execute(() -> {
             try {
                 JSONObject data = ToolsClient.post("/Tools/AstrBot/open", resolveWebuiToken());
@@ -1710,10 +1786,32 @@ public class MainActivity extends Activity {
                                 "hb_astrbot=" + session + "; path=/astrbot");
                         manager.flush();
                     }
-                    webView.loadUrl(ASTRBOT_URL);
+                    if (browserPlaceholder != null) {
+                        browserPlaceholder.setVisibility(View.GONE);
+                    }
+                    if (browserHint != null) {
+                        browserHint.setVisibility(View.GONE);
+                    }
+                    webView.setVisibility(View.VISIBLE);
+                    // 直接打开 AstrBot 自己的端口，避免 /astrbot/ 反向代理的路径前缀
+                    // 把前端路由带回到 hulibot 面板。AstrBot 由本应用配置为仅监听 127.0.0.1。
+                    webView.loadUrl(ASTRBOT_DIRECT_URL);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (astrbotRunning) {
+                        Toast.makeText(this, "自动登录失败，已打开登录页",
+                                Toast.LENGTH_SHORT).show();
+                        if (browserPlaceholder != null) {
+                            browserPlaceholder.setVisibility(View.GONE);
+                        }
+                        if (browserHint != null) {
+                            browserHint.setVisibility(View.GONE);
+                        }
+                        webView.setVisibility(View.VISIBLE);
+                        webView.loadUrl(ASTRBOT_DIRECT_URL);
+                        return;
+                    }
                     webView.setVisibility(View.GONE);
                     if (browserPlaceholder != null) {
                         browserPlaceholder.setVisibility(View.VISIBLE);
@@ -1735,15 +1833,16 @@ public class MainActivity extends Activity {
         toolsExecutor.execute(() -> {
             boolean ok = false;
             boolean installed = false;
+            boolean running = false;
             try {
                 JSONObject data = ToolsClient.get("/Tools", resolveWebuiToken());
                 JSONArray tools = data.optJSONArray("tools");
                 if (tools != null) {
                     for (int i = 0; i < tools.length(); i++) {
                         JSONObject item = tools.optJSONObject(i);
-                        if (item != null && "astrbot".equals(item.optString("id"))
-                                && item.optBoolean("installed", false)) {
-                            installed = true;
+                        if (item != null && "astrbot".equals(item.optString("id"))) {
+                            installed = item.optBoolean("installed", false);
+                            running = item.optBoolean("running", false);
                             break;
                         }
                     }
@@ -1753,9 +1852,11 @@ public class MainActivity extends Activity {
             }
             final boolean finalOk = ok;
             final boolean finalInstalled = installed;
+            final boolean finalRunning = running;
             runOnUiThread(() -> {
                 if (finalOk) {
                     astrbotInstalled = finalInstalled;
+                    astrbotRunning = finalRunning;
                 }
                 if (after != null) {
                     after.run();
@@ -1765,7 +1866,11 @@ public class MainActivity extends Activity {
     }
 
     private void onBrowserPageFinished(WebView view, String url) {
-        if (url == null || !url.contains("/astrbot/")) {
+        if (url == null) {
+            return;
+        }
+        boolean directAstrbot = url.contains("127.0.0.1:6185");
+        if (!directAstrbot && !url.contains("/astrbot/")) {
             return;
         }
         if (browserPlaceholder != null) {
@@ -1782,8 +1887,10 @@ public class MainActivity extends Activity {
             return;
         }
         astrbotTokenInjected = true;
+        // 直连 AstrBot 端口时前端不会被代理改写，登录态仍是原生 token 键。
+        String tokenKey = directAstrbot ? "token" : "astrbot_token";
         String script = "(function(){try{"
-                + "localStorage.setItem('astrbot_token'," + JSONObject.quote(pendingAstrbotToken) + ");"
+                + "localStorage.setItem('" + tokenKey + "'," + JSONObject.quote(pendingAstrbotToken) + ");"
                 + "localStorage.setItem('user'," + JSONObject.quote(pendingAstrbotUser) + ");"
                 + "localStorage.removeItem('change_pwd_hint');"
                 + "localStorage.removeItem('md5_pwd_hint');"
@@ -1920,7 +2027,7 @@ public class MainActivity extends Activity {
                         refreshNavBackdrop();
                         handler.postDelayed(this::captureNavBackdropNow, 220L);
                         handler.removeCallbacks(navBackdropTicker);
-                        handler.postDelayed(navBackdropTicker, 650L);
+                        handler.postDelayed(navBackdropTicker, 900L);
                     } else {
                         handler.removeCallbacks(navBackdropTicker);
                         nav.setBackdrop(null);
