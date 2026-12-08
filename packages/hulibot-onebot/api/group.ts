@@ -124,7 +124,12 @@ export class OneBotGroupApi {
 
   async parseCardChangedEvent (msg: RawMessage) {
     if (msg.senderUin && msg.senderUin !== '0') {
-      const member = await this.core.apis.GroupApi.getGroupMember(msg.peerUid, msg.senderUin);
+      // 走轻量查询：缓存命中直接返回，未命中只做单成员查询，避免每条群消息都全量刷新成员列表
+      const member = await this.core.apis.GroupApi.getGroupMemberBySender(
+        msg.peerUid,
+        msg.senderUid,
+        msg.senderUin
+      );
       if (member && member.cardName !== msg.sendMemberName) {
         const newCardName = msg.sendMemberName ?? '';
         const event = new OB11GroupCardEvent(this.core, parseInt(msg.peerUid), parseInt(msg.senderUin), newCardName, member.cardName);

@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { HulibotOneBot11Adapter } from '@/hulibot-onebot/index';
 import { OB11PluginMangerAdapter } from '@/hulibot-onebot/network/plugin-manger';
 import { handleAstrbotProxy, handleAstrbotUpgrade } from '@/hulibot-webui-backend/src/tools/astrbot_proxy';
+import { autoStartInstances } from '@/hulibot-webui-backend/src/api/Instances';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -564,6 +565,8 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
         `[hulibot] [WebUi] WebUi User Panel Url: ${createUrl(host, port.toString(), '/webui', searchParams)}`
       );
     }
+    // 拉起开启了自动启动的副实例，不能阻塞面板启动
+    autoStartInstances().catch(() => { /* 失败只记录日志 */ });
   });
 
   // ------------Over！------------

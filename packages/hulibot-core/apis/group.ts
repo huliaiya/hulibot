@@ -357,6 +357,44 @@ export class NTQQGroupApi {
   }
 
   /**
+   * 消息上报用的成员查询：优先读缓存，缓存缺人时只补单个成员，
+   * 避免整条消息被「全量刷新群成员列表」的接口调用拖慢。
+   */
+  async getGroupMemberBySender (groupCode: string | number, senderUid: string, senderUin: string) {
+    const groupCodeStr = groupCode.toString();
+    const members = this.groupMemberCache.get(groupCodeStr);
+
+    if (members) {
+      const byUid = senderUid ? members.get(senderUid) : undefined;
+      if (byUid) {
+        return byUid;
+      }
+      if (senderUin) {
+        const byUin = Array.from(members.values()).find(member => member.uin?.toString() === senderUin);
+        if (byUin) {
+          return byUin;
+        }
+      }
+    }
+
+    // 缓存里没有该成员：优先按 uid 单查（一次轻量请求），失败再退回按 uin 查询
+    if (senderUid) {
+      const member = await this.getGroupMemberEx(groupCodeStr, senderUid, false, 0) as GroupMember | undefined;
+      if (member) {
+        members?.set(senderUid, member);
+        return member;
+      }
+      // 单查失败时后台补一次缓存，本次先返回 undefined，不阻塞消息上报
+      this.refreshGroupMemberCachePartial(groupCodeStr, senderUid).catch(() => undefined);
+      return undefined;
+    }
+    if (senderUin) {
+      return this.getGroupMember(groupCodeStr, senderUin);
+    }
+    return undefined;
+  }
+
+  /**
    * 消息上报用的轻量成员查询：优先读缓存；缓存缺人时只做一次本地/单成员拉取，
    * 失败则后台补缓存并在本次返回 undefined，避免整条群消息被全量刷新拖慢。
    */

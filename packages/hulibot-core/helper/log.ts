@@ -261,16 +261,38 @@ export class LogWrapper implements ILogWrapper {
         if (msgItem instanceof Error) {
           return msgItem.stack;
         } else if (typeof msgItem === 'object') {
-          return JSON.stringify(truncateString(JSON.parse(JSON.stringify(msgItem, null, 2))));
+          // 使用紧凑 JSON，避免 pretty-print 在高频日志路径上带来的额外开销
+          return JSON.stringify(truncateString(JSON.parse(JSON.stringify(msgItem))));
         }
         return msgItem;
       })
       .join(' ');
   }
 
+  private isLevelEnabled (level: string): boolean {
+    const order: Record<string, number> = {
+      [LogLevel.DEBUG]: 0,
+      [LogLevel.INFO]: 1,
+      [LogLevel.WARN]: 2,
+      [LogLevel.ERROR]: 3,
+      [LogLevel.FATAL]: 4,
+    };
+    const target = order[level] ?? 1;
+    for (const transport of this.logger.transports) {
+      if (transport.silent) continue;
+      const transportLevel = order[transport.level as string] ?? 1;
+      if (transportLevel <= target) return true;
+    }
+    return false;
+  }
+
   _log (level: LogLevel, ...args: any[]) {
     const normalLogEnabled = this.consoleLogEnabled || this.fileLogEnabled;
     if (!normalLogEnabled && !this.errorLogEnabled) {
+      return;
+    }
+    // DEBUG 级别在默认配置下不会输出，跳过序列化以避免高频日志路径的额外开销
+    if (level === LogLevel.DEBUG && !this.isLevelEnabled(LogLevel.DEBUG)) {
       return;
     }
     // eslint-disable-next-line no-control-regex

@@ -2,6 +2,7 @@ import { RequestHandler } from 'express';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 import { sendSuccess, sendError } from '@/hulibot-webui-backend/src/utils/response';
@@ -18,6 +19,7 @@ interface InstanceInfo {
   port: number;
   token: string;
   autoLoginAccount: string;
+  autoStart: boolean;
   running: boolean;
   current: boolean;
   isLogin: boolean;
@@ -113,14 +115,31 @@ function detectAccount (dir: string): string {
 
 async function isPortAlive (port: number): Promise<boolean> {
   if (!port) return false;
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/base/version`, {
-      signal: AbortSignal.timeout(1500),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  // 用 TCP 连接探活：面板的所有 HTTP 接口都经过鉴权，
+  // 未携带凭证时一律返回 401，用 HTTP 状态码判断会把运行中的实例误判为已停止。
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = (alive: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(alive);
+    };
+    socket.setTimeout(1500);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    try {
+      socket.connect(port, '127.0.0.1');
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 /**
@@ -207,7 +226,7 @@ export const GetInstancesHandler: RequestHandler = async (_, res) => {
     const dirs = scanInstanceDirs(currentWorkdir);
 
     const instances: InstanceInfo[] = await Promise.all(dirs.map(async (dir) => {
-      const cfg = readJsonFile<{ port?: number; token?: string; autoLoginAccount?: string }>(
+      const cfg = readJsonFile<{ port?: number; token?: string; autoLoginAccount?: string; autoStart?: boolean }>(
         path.join(dir, 'config', 'webui.json')
       );
       // 配置里的端口是期望值，实际可能因占用而顺延，优先用运行时端口
@@ -224,6 +243,8 @@ export const GetInstancesHandler: RequestHandler = async (_, res) => {
         // 不向任意已登录用户回传兄弟实例的完整 token，避免横向接管其它实例面板
         token: isCurrent ? (cfg?.token || '') : '',
         autoLoginAccount: cfg?.autoLoginAccount || detectAccount(dir),
+        // 自动启动默认开启，存量配置里没有这个字段时按开启处理
+        autoStart: cfg?.autoStart !== false,
         running,
         current: isCurrent,
         isLogin: login.isLogin,
@@ -265,12 +286,10 @@ function resolveQqBinary (): string {
 /** 探测端口是否已被占用 */
 function isPortBusy (port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    import('node:net').then(({ createServer }) => {
-      const srv = createServer();
-      srv.once('error', () => resolve(true));
-      srv.once('listening', () => srv.close(() => resolve(false)));
-      srv.listen(port, '127.0.0.1');
-    }).catch(() => resolve(true));
+    const srv = net.createServer();
+    srv.once('error', () => resolve(true));
+    srv.once('listening', () => srv.close(() => resolve(false)));
+    srv.listen(port, '127.0.0.1');
   });
 }
 
@@ -484,7 +503,7 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
 
     fs.writeFileSync(
       path.join(configDir, 'webui.json'),
-      JSON.stringify({ port, token, autoLoginAccount: account }, null, 2),
+      JSON.stringify({ port, token, autoLoginAccount: account, autoStart: true }, null, 2),
       'utf8'
     );
     // 同步建一份 hulibot_<uin>.json，让实例页能在未登录时也显示绑定账号。
@@ -575,17 +594,164 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
       // 写失败也不阻断实例创建，进程仍会用环境变量里的名字
     }
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: homeDir,
-      HULIBOT_WORKDIR: workdir,
-      HULIBOT_DEVICE_NAME: instanceDeviceName,
-      DISPLAY: process.env['DISPLAY'] || ':99',
-      TZ: process.env['TZ'] || 'Asia/Shanghai',
-    };
-    // 账号绑定由 webui.json 的 autoLoginAccount 决定。
-    // 不在此处写 HULIBOT_QUICK_ACCOUNT 环境变量，否则它会覆盖配置，
-    // 导致登录界面切换账号后重启又回到旧号。
+    const env = buildInstanceEnv(workdir, shortName, instanceDeviceName);
+
+    const logDir = path.join(workdir, 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFd = fs.openSync(path.join(logDir, 'instance.log'), 'a');
+
+    const child = spawn(
+      qqBinary,
+      ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+      { cwd: path.dirname(qqBinary), env, detached: true, stdio: ['ignore', logFd, logFd] }
+    );
+    child.unref();
+    fs.closeSync(logFd);
+    const pid = child.pid;
+
+    // 等 WebUI 端口就绪再返回，让前端创建后立刻显示「运行中」
+    const started = await waitInstancePort(port);
+
+    sendSuccess(res, { name: `hulibot-${shortName}`, workdir, port, token, started, pid });
+  } catch (e) {
+    sendError(res, `创建实例失败: ${(e as Error).message}`);
+  }
+};
+
+/**
+ * 构造实例进程的环境变量。
+ * 每个实例用独立 HOME 隔 QQ 数据，用 HULIBOT_WORKDIR 区分工作目录，
+ * 否则多个实例会抢同一个号互相踢下线。
+ */
+function buildInstanceEnv (workdir: string, shortName: string, deviceName: string): NodeJS.ProcessEnv {
+  const homeDir = path.join(process.env['HOME'] || '/root', `.config-${shortName}`);
+  fs.mkdirSync(homeDir, { recursive: true });
+  // 账号绑定由 webui.json 的 autoLoginAccount 决定。
+  // 不在此处写 HULIBOT_QUICK_ACCOUNT 环境变量，否则它会覆盖配置，
+  // 导致登录界面切换账号后重启又回到旧号。
+  return {
+    ...process.env,
+    HOME: homeDir,
+    HULIBOT_WORKDIR: workdir,
+    HULIBOT_DEVICE_NAME: deviceName,
+    DISPLAY: process.env['DISPLAY'] || ':99',
+    TZ: process.env['TZ'] || 'Asia/Shanghai',
+  };
+}
+
+/** 等待实例的 WebUI 端口起来，最多 60 秒 */
+async function waitInstancePort (port: number): Promise<boolean> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (await isPortAlive(port)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
+
+/**
+ * 结束某个实例目录下的所有相关进程。
+ * 只按 HULIBOT_WORKDIR 精确匹配，避免误杀其它实例。
+ */
+function killInstanceProcesses (workdir: string, signal: NodeJS.Signals = 'SIGTERM'): number {
+  const needle = `HULIBOT_WORKDIR=${workdir}`;
+  let killed = 0;
+  let pids: string[] = [];
+  try {
+    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  } catch {
+    return 0;
+  }
+  for (const p of pids) {
+    if (Number(p) === process.pid) continue;
+    try {
+      const env = fs.readFileSync(`/proc/${p}/environ`, 'utf-8');
+      if (!env.includes(needle)) continue;
+      process.kill(Number(p), signal);
+      killed++;
+    } catch {
+      // 进程可能已经退出，忽略
+    }
+  }
+  return killed;
+}
+
+/** 等待实例进程退出，超时后强制结束 */
+async function waitInstanceStopped (workdir: string, port: number, timeout = 8000): Promise<boolean> {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (!(await isPortAlive(port))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  // 超时后强制结束，避免实例卡在半死状态
+  killInstanceProcesses(workdir, 'SIGKILL');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return !(await isPortAlive(port));
+}
+
+/** 读取实例目录名对应的实际目录 */
+function resolveInstanceDir (dirName: string): string | null {
+  const currentWorkdir = webUiPathWrapper.configPath.replace(/[/\\]config$/, '');
+  const workdir = path.join(path.dirname(currentWorkdir), dirName);
+  if (!fs.existsSync(workdir)) return null;
+  return workdir;
+}
+
+/**
+ * 启动已停止的实例。
+ * 复用 Create 的进程启动逻辑：独立 HOME、独立工作目录、独立设备名。
+ */
+export const StartInstanceHandler: RequestHandler = async (req, res) => {
+  try {
+    const rawName = String(req.body?.name || '').trim();
+    const dirName = normalizeInstanceName(rawName);
+    if (!dirName) {
+      return sendError(res, '实例名不合法');
+    }
+
+    const workdir = resolveInstanceDir(dirName);
+    if (!workdir) {
+      return sendError(res, `实例 ${dirName} 不存在`);
+    }
+
+    const cfg = readJsonFile<{ port?: number; token?: string }>(
+      path.join(workdir, 'config', 'webui.json')
+    );
+    const runtime = readJsonFile<{ port?: number }>(path.join(workdir, 'config', 'webui-runtime.json'));
+    let port = Number(runtime?.port) || Number(cfg?.port) || 0;
+    if (!port) {
+      return sendError(res, `实例 ${dirName} 缺少端口配置`);
+    }
+
+    // 已经在运行就直接返回，避免重复拉起两个 QQ 抢同一个号
+    if (await isPortAlive(port)) {
+      return sendSuccess(res, { running: true, port, alreadyRunning: true });
+    }
+
+    // 端口被别的进程占用了，换一个空闲端口，避免起来之后连不上
+    if (await isPortBusy(port)) {
+      port = await pickFreePort(port + 1);
+      try {
+        fs.writeFileSync(
+          path.join(workdir, 'config', 'webui.json'),
+          JSON.stringify({ ...(cfg || {}), port }, null, 2),
+          'utf8'
+        );
+      } catch {
+        // 写失败不阻断启动
+      }
+    }
+
+    const qqBinary = resolveQqBinary();
+    if (!fs.existsSync(qqBinary)) {
+      return sendError(res, `未找到 QQ 可执行文件: ${qqBinary}`);
+    }
+
+    const shortName = dirName === 'hulibot' ? 'main' : dirName.replace(/^hulibot-/, '');
+    const deviceInfo = readJsonFile<{ name?: string }>(path.join(workdir, 'device-name.json'));
+    const deviceName = deviceInfo?.name || `生死符${nextInstanceDeviceOrdinal(path.dirname(workdir))}`;
+
+    const env = buildInstanceEnv(workdir, shortName, deviceName);
 
     const logDir = path.join(workdir, 'logs');
     fs.mkdirSync(logDir, { recursive: true });
@@ -599,20 +765,161 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
     child.unref();
     fs.closeSync(logFd);
 
-    // 等 WebUI 端口就绪再返回，让前端创建后立刻显示「运行中」
-    let started = false;
-    for (let i = 0; i < 30; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (!(await isPortBusy(port))) continue;
-      started = true;
-      break;
+    const running = await waitInstancePort(port);
+    if (running) {
+      try {
+        fs.writeFileSync(
+          path.join(workdir, 'config', 'webui-runtime.json'),
+          JSON.stringify({ port, pid: child.pid }, null, 2),
+          'utf8'
+        );
+      } catch {
+        // 写失败不影响进程运行
+      }
     }
 
-    sendSuccess(res, { name: `hulibot-${shortName}`, workdir, port, token, started });
+    // 清掉登录信息缓存，避免下次轮询还拿到停止前的旧状态
+    loginInfoCache.delete(`${port}:${cfg?.token || ''}`);
+
+    sendSuccess(res, { running, port, pid: child.pid });
   } catch (e) {
-    sendError(res, `创建实例失败: ${(e as Error).message}`);
+    sendError(res, `启动实例失败: ${(e as Error).message}`);
   }
 };
+
+/**
+ * 停止实例进程，保留目录与配置。
+ * 当前实例（面板自身）不能停，停掉后前端拿不到响应。
+ */
+export const StopInstanceHandler: RequestHandler = async (req, res) => {
+  try {
+    const rawName = String(req.body?.name || '').trim();
+    const dirName = normalizeInstanceName(rawName);
+    if (!dirName) {
+      return sendError(res, '实例名不合法');
+    }
+
+    const currentWorkdir = webUiPathWrapper.configPath.replace(/[/\\]config$/, '');
+    const workdir = resolveInstanceDir(dirName);
+    if (!workdir) {
+      return sendError(res, `实例 ${dirName} 不存在`);
+    }
+    if (path.resolve(workdir) === path.resolve(currentWorkdir)) {
+      return sendError(res, '当前实例就是面板自身，无法停止');
+    }
+    const cfg = readJsonFile<{ port?: number; token?: string }>(
+      path.join(workdir, 'config', 'webui.json')
+    );
+    const runtime = readJsonFile<{ port?: number; pid?: number }>(
+      path.join(workdir, 'config', 'webui-runtime.json')
+    );
+    const port = Number(runtime?.port) || Number(cfg?.port) || 0;
+
+    // 先按运行时 pid 停主进程，再按工作目录清理残留子进程
+    if (runtime?.pid) {
+      try {
+        process.kill(runtime.pid, 'SIGTERM');
+      } catch {
+        // 进程已退出，忽略
+      }
+    }
+    killInstanceProcesses(workdir, 'SIGTERM');
+
+    const stopped = port ? await waitInstanceStopped(workdir, port) : true;
+
+    // 清掉运行时记录，避免列表里还显示成运行中
+    try {
+      fs.writeFileSync(path.join(workdir, 'config', 'webui-runtime.json'), '{}', 'utf8');
+    } catch {
+      // 忽略
+    }
+    loginInfoCache.delete(`${port}:${cfg?.token || ''}`);
+
+    sendSuccess(res, { stopped, port });
+  } catch (e) {
+    sendError(res, `停止实例失败: ${(e as Error).message}`);
+  }
+};
+
+/**
+ * 设置实例是否随面板自动启动。
+ * 状态写在实例自己的 webui.json 里，面板启动时读取并拉起。
+ */
+export const SetAutoStartHandler: RequestHandler = async (req, res) => {
+  try {
+    const rawName = String(req.body?.name || '').trim();
+    const dirName = normalizeInstanceName(rawName);
+    if (!dirName) {
+      return sendError(res, '实例名不合法');
+    }
+    const workdir = resolveInstanceDir(dirName);
+    if (!workdir) {
+      return sendError(res, `实例 ${dirName} 不存在`);
+    }
+
+    const autoStart = req.body?.autoStart !== false;
+    const cfgPath = path.join(workdir, 'config', 'webui.json');
+    const cfg = readJsonFile<Record<string, unknown>>(cfgPath) || {};
+    cfg['autoStart'] = autoStart;
+    try {
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    } catch (e) {
+      return sendError(res, `保存自动启动设置失败: ${(e as Error).message}`);
+    }
+
+    sendSuccess(res, { autoStart });
+  } catch (e) {
+    sendError(res, `设置自动启动失败: ${(e as Error).message}`);
+  }
+};
+
+/**
+ * 面板启动后自动拉起开启了自动启动的副实例。
+ * 只处理兄弟实例，当前实例就是面板自身，不能重复拉起。
+ * 失败不影响面板，只记录日志。
+ */
+export async function autoStartInstances (): Promise<void> {
+  try {
+    const currentWorkdir = webUiPathWrapper.configPath.replace(/[/\\]config$/, '');
+    const dirs = scanInstanceDirs(currentWorkdir);
+    for (const dir of dirs) {
+      if (path.resolve(dir) === path.resolve(currentWorkdir)) continue;
+      const dirName = path.basename(dir);
+      const cfg = readJsonFile<{ port?: number; token?: string; autoStart?: boolean }>(
+        path.join(dir, 'config', 'webui.json')
+      );
+      if (cfg?.autoStart === false) continue;
+      const runtime = readJsonFile<{ port?: number }>(path.join(dir, 'config', 'webui-runtime.json'));
+      const port = Number(runtime?.port) || Number(cfg?.port) || 0;
+      if (port && await isPortAlive(port)) continue;
+
+      const qqBinary = resolveQqBinary();
+      if (!fs.existsSync(qqBinary)) {
+        console.log('[hulibot] [Instances] 未找到 QQ 可执行文件，跳过自动启动');
+        return;
+      }
+
+      const shortName = dirName === 'hulibot' ? 'main' : dirName.replace(/^hulibot-/, '');
+      const deviceInfo = readJsonFile<{ name?: string }>(path.join(dir, 'device-name.json'));
+      const deviceName = deviceInfo?.name || '生死符';
+      const env = buildInstanceEnv(dir, shortName, deviceName);
+
+      const logDir = path.join(dir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const logFd = fs.openSync(path.join(logDir, 'instance.log'), 'a');
+      const child = spawn(
+        qqBinary,
+        ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+        { cwd: path.dirname(qqBinary), env, detached: true, stdio: ['ignore', logFd, logFd] }
+      );
+      child.unref();
+      fs.closeSync(logFd);
+      console.log(`[hulibot] [Instances] 已自动启动实例 ${dirName} (pid ${child.pid})`);
+    }
+  } catch (e) {
+    console.log(`[hulibot] [Instances] 自动启动实例失败: ${(e as Error).message}`);
+  }
+}
 
 /**
  * 停止并移除实例。

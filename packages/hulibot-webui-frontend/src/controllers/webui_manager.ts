@@ -212,7 +212,12 @@ export default class WebUIManager {
 
   /** 启动已停止的实例 */
   public static async startInstance (name: string) {
-    const { data } = await serverRequest.post<ServerResponse<{ running: boolean; port: number; pid?: number; }>>(
+    const { data } = await serverRequest.post<ServerResponse<{
+      running: boolean;
+      port: number;
+      pid?: number;
+      alreadyRunning?: boolean;
+    }>>(
       '/Instances/Start',
       { name },
       { timeout: 90000 }
@@ -222,7 +227,7 @@ export default class WebUIManager {
 
   /** 停止实例进程，保留目录与配置 */
   public static async stopInstance (name: string) {
-    const { data } = await serverRequest.post<ServerResponse<{ stopped: boolean; }>>(
+    const { data } = await serverRequest.post<ServerResponse<{ stopped: boolean; port?: number; }>>(
       '/Instances/Stop',
       { name },
       { timeout: 60000 }

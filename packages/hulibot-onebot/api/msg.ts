@@ -1156,9 +1156,11 @@ export class OneBotMsgApi {
     resMsg.sub_type = 'normal';
     resMsg.group_id = parseInt(msg.peerUin);
     resMsg.group_name = msg.peerName;
-    const member = msg.senderUid
-      ? await this.core.apis.GroupApi.getGroupMemberFast(msg.peerUin, msg.senderUid)
-      : await this.core.apis.GroupApi.getGroupMember(msg.peerUin, msg.senderUin);
+    const member = await this.core.apis.GroupApi.getGroupMemberBySender(
+      msg.peerUin,
+      msg.senderUid,
+      msg.senderUin
+    );
     if (member) {
       resMsg.sender.role = OB11Construct.groupMemberRole(member.role);
       resMsg.sender.nickname = member.nick;

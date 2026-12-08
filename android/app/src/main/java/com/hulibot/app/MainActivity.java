@@ -72,6 +72,7 @@ public class MainActivity extends Activity {
     private static final String ASTRBOT_URL = "http://127.0.0.1:" + WEBUI_PORT + "/astrbot/";
     private static final String ASTRBOT_DIRECT_URL = "http://127.0.0.1:6185/";
     private static final long TICK_MS = 1500L;
+    private static final long HEALTH_PROBE_INTERVAL_MS = 15000L;
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
@@ -202,6 +203,7 @@ public class MainActivity extends Activity {
     private String webuiToken = "";
     private boolean panelLoaded = false;
     private boolean firstLaunchPermissionFlow = false;
+    private long lastHealthProbeAt = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -2661,8 +2663,10 @@ public class MainActivity extends Activity {
         ticking = true;
         final boolean onHome = currentTab == 0;
         new Thread(() -> {
-            boolean ready = probeWebUi();
-            String log = RuntimeLog.tail(this, MAX_LOG_LINES);
+            // 面板就绪后不再每 1.5 秒做一次 HTTP 探测，只在未就绪或定期复查时探测
+            boolean ready = webLoaded ? !needHealthProbe() : probeWebUi();
+            // 只有首页需要日志内容，其他页面不必每次读取日志文件
+            String log = onHome ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
             handler.post(() -> {
                 ticking = false;
                 if (onHome) {
@@ -2683,6 +2687,18 @@ public class MainActivity extends Activity {
                 }
             });
         }).start();
+    }
+
+    /**
+     * 面板已就绪后按较低频率复查一次可用性，避免每个轮询周期都发起 HTTP 请求。
+     */
+    private boolean needHealthProbe() {
+        long now = System.currentTimeMillis();
+        if (now - lastHealthProbeAt < HEALTH_PROBE_INTERVAL_MS) {
+            return false;
+        }
+        lastHealthProbeAt = now;
+        return true;
     }
 
     private void scheduleTick() {
@@ -2741,7 +2757,8 @@ public class MainActivity extends Activity {
         openButton.setEnabled(webLoaded);
         openButton.setAlpha(webLoaded ? 1f : 0.45f);
 
-        if (settingsStatus != null) {
+        // 设置页不在前台时不刷新，避免隐藏页面的周期性请求与控件更新
+        if (settingsStatus != null && currentTab == 3) {
             refreshSettings();
         }
     }

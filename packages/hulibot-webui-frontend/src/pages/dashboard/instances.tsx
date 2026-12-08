@@ -5,7 +5,7 @@ import { Input } from '@heroui/input';
 import { Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, useDisclosure } from '@heroui/modal';
 import { Switch } from '@heroui/switch';
 import clsx from 'clsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 
@@ -85,13 +85,19 @@ const InstancesPage = () => {
   const [acting, setActing] = useState<Record<string, 'start' | 'stop' | undefined>>({});
   const createModal = useDisclosure();
 
+  // 上一次请求没回来就不发新请求，避免慢响应堆积造成页面卡顿
+  const loadingRef = useRef(false);
+
   const load = async (silent = false) => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
     try {
       if (!silent) setLoading(true);
       const data = await WebUIManager.getInstances();
       const list = (data && data.instances) || [];
       setInstances(list);
-      // 已经跑起来的从“启动中”移除
+      // 已经跑起来的从“启动中”移除；还没跑起来的保留标记，
+      // 这样轮询周期稳定在 2 秒，启动状态不会中途退回 10 秒。
       setStarting(prev => prev.filter(name => {
         const item = list.find(x => x.name === name);
         return item ? !item.running : false;
@@ -99,6 +105,7 @@ const InstancesPage = () => {
     } catch (e) {
       toast.error(`获取实例列表失败: ${(e as Error).message}`);
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   };
@@ -168,6 +175,7 @@ const InstancesPage = () => {
   };
 
   const startInstance = async (item: InstanceItem) => {
+    if (acting[item.name]) return;
     setActing(prev => ({ ...prev, [item.name]: 'start' }));
     setStarting(prev => [...prev.filter(n => n !== item.name), item.name]);
     try {
@@ -194,14 +202,19 @@ const InstancesPage = () => {
   };
 
   const stopInstance = async (item: InstanceItem) => {
+    if (acting[item.name]) return;
     if (!window.confirm(`确定停止实例 ${item.name}？停止后该实例的 QQ 会下线，目录与配置会保留。`)) {
       return;
     }
     setActing(prev => ({ ...prev, [item.name]: 'stop' }));
     try {
-      await WebUIManager.stopInstance(item.name);
+      const result = await WebUIManager.stopInstance(item.name);
       setStarting(prev => prev.filter(n => n !== item.name));
-      toast.success(`实例 ${item.name} 已停止`);
+      if (result && result.stopped === false) {
+        toast.error(`实例 ${item.name} 未能完全停止，请稍后再试`);
+      } else {
+        toast.success(`实例 ${item.name} 已停止`);
+      }
       load(true);
     } catch (e) {
       toast.error(`停止失败: ${(e as Error).message}`);
@@ -241,6 +254,10 @@ const InstancesPage = () => {
     }
   };
 
+  const handleCreateOpen = () => createModal.onOpen();
+  const handleCreateClose = () => createModal.onClose();
+  const handleRemoveInstance = (item: InstanceItem) => removeInstance(item);
+
   if (loading) return <PageLoading />;
 
   return (
@@ -255,7 +272,7 @@ const InstancesPage = () => {
             color='primary'
             variant='flat'
             className='shrink-0'
-            onPress={createModal.onOpen}
+            onPress={handleCreateOpen}
           >
             新增实例
           </Button>
@@ -267,141 +284,141 @@ const InstancesPage = () => {
           {instances.map((item) => {
             const isStarting = !item.running && starting.includes(item.name);
             return (
-            <div
-              key={item.name}
-              className={clsx(
-                'group relative overflow-hidden rounded-2xl border p-3.5 transition-all duration-200',
-                'border-default-200/70 dark:border-default-100/10',
-                'bg-gradient-to-br from-default-50/80 to-default-100/40',
-                'dark:from-default-100/10 dark:to-default-100/5',
-                'hover:shadow-md hover:border-primary-200/60 dark:hover:border-primary-800/40'
-              )}
-            >
-              <div className='flex items-start gap-3'>
-                <div className='relative shrink-0'>
-                  <InstanceAvatar item={item} />
-                  <span
-                    className={clsx(
-                      'absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-content1',
-                      item.running ? 'bg-success-500' : isStarting ? 'animate-pulse bg-warning-500' : 'bg-default-400'
-                    )}
-                    title={item.running ? '运行中' : isStarting ? '启动中' : '未运行'}
-                  />
-                </div>
-
-                <div className='flex min-w-0 flex-1 flex-col gap-1'>
-                  <div className='flex flex-wrap items-center gap-1.5'>
-                    <span className='text-[15px] font-semibold leading-tight'>{item.name}</span>
-                    <Chip
-                      size='sm'
-                      color={item.isLogin ? 'success' : 'warning'}
-                      variant='flat'
-                      className='h-[18px] px-1 text-[11px]'
-                    >
-                      {item.isLogin
-                        ? `${item.nickname || item.loginUin || '已登录'}`
-                        : '未登录'}
-                    </Chip>
-                  </div>
-
-                  <div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-default-500'>
+              <div
+                key={item.name}
+                className={clsx(
+                  'group relative overflow-hidden rounded-2xl border p-3.5 transition-all duration-200',
+                  'border-default-200/70 dark:border-default-100/10',
+                  'bg-gradient-to-br from-default-50/80 to-default-100/40',
+                  'dark:from-default-100/10 dark:to-default-100/5',
+                  'hover:shadow-md hover:border-primary-200/60 dark:hover:border-primary-800/40'
+                )}
+              >
+                <div className='flex items-start gap-3'>
+                  <div className='relative shrink-0'>
+                    <InstanceAvatar item={item} />
                     <span
                       className={clsx(
-                        'inline-flex items-center gap-1',
-                        item.running
-                          ? 'text-success-600 dark:text-success-400'
-                          : isStarting
-                            ? 'text-warning-600 dark:text-warning-400'
-                            : 'text-default-400'
+                        'absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-content1',
+                        item.running ? 'bg-success-500' : isStarting ? 'animate-pulse bg-warning-500' : 'bg-default-400'
                       )}
-                    >
+                      title={item.running ? '运行中' : isStarting ? '启动中' : '未运行'}
+                    />
+                  </div>
+
+                  <div className='flex min-w-0 flex-1 flex-col gap-1'>
+                    <div className='flex flex-wrap items-center gap-1.5'>
+                      <span className='text-[15px] font-semibold leading-tight'>{item.name}</span>
+                      <Chip
+                        size='sm'
+                        color={item.isLogin ? 'success' : 'warning'}
+                        variant='flat'
+                        className='h-[18px] px-1 text-[11px]'
+                      >
+                        {item.isLogin
+                          ? `${item.nickname || item.loginUin || '已登录'}`
+                          : '未登录'}
+                      </Chip>
+                    </div>
+
+                    <div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-default-500'>
                       <span
                         className={clsx(
-                          'h-1.5 w-1.5 rounded-full',
-                          item.running ? 'bg-success-500' : isStarting ? 'animate-pulse bg-warning-500' : 'bg-default-400'
+                          'inline-flex items-center gap-1',
+                          item.running
+                            ? 'text-success-600 dark:text-success-400'
+                            : isStarting
+                              ? 'text-warning-600 dark:text-warning-400'
+                              : 'text-default-400'
                         )}
-                      />
-                      {item.running ? '运行中' : isStarting ? '启动中' : '未运行'}
-                    </span>
-                    <span className='text-default-300'>·</span>
-                    <span>端口 {item.port}</span>
-                    <span className='text-default-300'>·</span>
-                    <span>账号 {item.autoLoginAccount || '未设置'}</span>
+                      >
+                        <span
+                          className={clsx(
+                            'h-1.5 w-1.5 rounded-full',
+                            item.running ? 'bg-success-500' : isStarting ? 'animate-pulse bg-warning-500' : 'bg-default-400'
+                          )}
+                        />
+                        {item.running ? '运行中' : isStarting ? '启动中' : '未运行'}
+                      </span>
+                      <span className='text-default-300'>·</span>
+                      <span>端口 {item.port}</span>
+                      <span className='text-default-300'>·</span>
+                      <span>账号 {item.autoLoginAccount || '未设置'}</span>
+                    </div>
+
+                    <p className='truncate text-[11px] leading-tight text-default-400'>
+                      {item.workdir}
+                    </p>
+
+                    <div className='mt-1 flex items-center gap-2'>
+                      <Switch
+                        size='sm'
+                        isSelected={item.autoStart !== false}
+                        onValueChange={(v) => toggleAutoStart(item, v)}
+                      >
+                        <span className='text-[11px] text-default-500'>自动启动</span>
+                      </Switch>
+                      <span className='text-[11px] text-default-400'>面板重启后自动拉起</span>
+                    </div>
                   </div>
 
-                  <p className='truncate text-[11px] leading-tight text-default-400'>
-                    {item.workdir}
-                  </p>
-
-                  <div className='mt-1 flex items-center gap-2'>
-                    <Switch
-                      size='sm'
-                      isSelected={item.autoStart !== false}
-                      onValueChange={(v) => toggleAutoStart(item, v)}
-                    >
-                      <span className='text-[11px] text-default-500'>自动启动</span>
-                    </Switch>
-                    <span className='text-[11px] text-default-400'>面板重启后自动拉起</span>
-                  </div>
-                </div>
-
-                <div className='flex shrink-0 items-center gap-1'>
-                  {item.running
-                    ? (
+                  <div className='flex shrink-0 items-center gap-1'>
+                    {item.running
+                      ? (
+                        <Button
+                          size='sm'
+                          color='default'
+                          variant='flat'
+                          className='h-7 min-w-0 px-3 text-xs'
+                          isLoading={acting[item.name] === 'stop'}
+                          onPress={() => stopInstance(item)}
+                        >
+                          停止
+                        </Button>
+                      )
+                      : (
+                        <Button
+                          size='sm'
+                          color='success'
+                          variant='flat'
+                          className='h-7 min-w-0 px-3 text-xs'
+                          isLoading={isStarting || acting[item.name] === 'start'}
+                          isDisabled={isStarting}
+                          onPress={() => startInstance(item)}
+                        >
+                          启动
+                        </Button>
+                      )}
+                    {!item.isLogin && (
                       <Button
                         size='sm'
-                        color='default'
+                        color='warning'
                         variant='flat'
                         className='h-7 min-w-0 px-3 text-xs'
-                        isLoading={acting[item.name] === 'stop'}
-                        onPress={() => stopInstance(item)}
+                        isDisabled={!item.running}
+                        onPress={() => loginInstance(item)}
                       >
-                        停止
-                      </Button>
-                    )
-                    : (
-                      <Button
-                        size='sm'
-                        color='success'
-                        variant='flat'
-                        className='h-7 min-w-0 px-3 text-xs'
-                        isLoading={isStarting || acting[item.name] === 'start'}
-                        isDisabled={isStarting}
-                        onPress={() => startInstance(item)}
-                      >
-                        启动
+                        登录
                       </Button>
                     )}
-                  {!item.isLogin && (
                     <Button
                       size='sm'
-                      color='warning'
-                      variant='flat'
-                      className='h-7 min-w-0 px-3 text-xs'
-                      isDisabled={!item.running}
-                      onPress={() => loginInstance(item)}
+                      variant='light'
+                      color='danger'
+                      className='h-7 min-w-0 px-2 text-xs'
+                      onPress={() => handleRemoveInstance(item)}
                     >
-                      登录
+                      移除
                     </Button>
-                  )}
-                  <Button
-                    size='sm'
-                    variant='light'
-                    color='danger'
-                    className='h-7 min-w-0 px-2 text-xs'
-                    onPress={() => removeInstance(item)}
-                  >
-                    移除
-                  </Button>
+                  </div>
                 </div>
               </div>
-            </div>
             );
           })}
         </CardBody>
       </Card>
 
-      <Modal isOpen={createModal.isOpen} onClose={createModal.onClose}>
+      <Modal isOpen={createModal.isOpen} onClose={handleCreateClose}>
         <ModalContent>
           <ModalHeader>新增实例</ModalHeader>
           <ModalBody className='gap-4'>
@@ -421,7 +438,7 @@ const InstancesPage = () => {
             />
           </ModalBody>
           <ModalFooter>
-            <Button variant='light' onPress={createModal.onClose}>
+            <Button variant='light' onPress={handleCreateClose}>
               取消
             </Button>
             <Button color='primary' isLoading={creating} onPress={createInstance}>

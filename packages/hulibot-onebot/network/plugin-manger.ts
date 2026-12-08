@@ -499,18 +499,21 @@ export class OB11PluginMangerAdapter extends IOB11NetworkAdapter<PluginConfig> i
     const { module, context } = entry.runtime;
 
     try {
+      // plugin_onevent 与 plugin_onmessage 是彼此独立的事件处理器，
+      // 并行执行可避免一个慢回调拖住整条消息链路。
+      const tasks: Promise<void>[] = [];
       // 优先使用 plugin_onevent 方法
       if (typeof module.plugin_onevent === 'function') {
-        await module.plugin_onevent(context, event);
+        tasks.push(Promise.resolve(module.plugin_onevent(context, event)).then(() => undefined));
       }
-
       // 如果是消息事件并且插件有 plugin_onmessage 方法，也调用
       if (
         (event as any).message_type &&
         typeof module.plugin_onmessage === 'function'
       ) {
-        await module.plugin_onmessage(context, event as OB11Message);
+        tasks.push(Promise.resolve(module.plugin_onmessage(context, event as OB11Message)).then(() => undefined));
       }
+      await Promise.all(tasks);
     } catch (error) {
       this.logger.logError(`[PluginManager] Error calling plugin ${entry.id} event handler:`, error);
     }

@@ -94,6 +94,35 @@ describe('group member lookup', () => {
     expect(getAllMemberList).toHaveBeenCalledTimes(1);
   });
 
+  test('fast lookup reads the cache without pulling the whole member list', async () => {
+    const cached = member('u_cached', '10001', 'cached');
+    const getAllMemberList = vi.fn().mockResolvedValue(memberList(cached));
+    const groupApi = createGroupApi(getAllMemberList);
+    groupApi.groupMemberCache.set('123', new Map([[cached.uid, cached]]));
+
+    // uid 命中缓存
+    await expect(groupApi.getGroupMemberBySender('123', 'u_cached', '10001')).resolves.toBe(cached);
+    // uin 命中缓存
+    await expect(groupApi.getGroupMemberBySender('123', 'u_other', '10001')).resolves.toBe(cached);
+    // 走缓存时不应该触发全量成员列表拉取
+    expect(getAllMemberList).not.toHaveBeenCalled();
+  });
+
+  test('fast lookup falls back to a single member query when the cache misses', async () => {
+    const getAllMemberList = vi.fn();
+    const groupApi = createGroupApi(getAllMemberList);
+    groupApi.groupMemberCache.set('123', new Map());
+    const single = member('u_new', '10002', 'new');
+    const getGroupMemberEx = vi.fn().mockResolvedValue(single);
+    (groupApi as unknown as { getGroupMemberEx: unknown }).getGroupMemberEx = getGroupMemberEx;
+
+    await expect(groupApi.getGroupMemberBySender('123', 'u_new', '10002')).resolves.toBe(single);
+    // 单成员查询后写回缓存
+    expect(groupApi.groupMemberCache.get('123')?.get('u_new')).toBe(single);
+    // 没有触发全量成员列表拉取
+    expect(getAllMemberList).not.toHaveBeenCalled();
+  });
+
   test('uin to uid falls back to the cached group members before the network lookup', async () => {
     const groupApi = createGroupApi(vi.fn());
     groupApi.groupMemberCache.set('123', new Map([['u_new', member('u_new', '3680714873', 'new')]]));

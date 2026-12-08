@@ -82,6 +82,8 @@ export class HulibotOneBot11Adapter {
   recallEventCache = new Map<string, NodeJS.Timeout>();
   private readonly reportedRecallEventCache = new Map<string, true>();
   private readonly processingRecallEvents = new Map<string, Promise<void>>();
+  // 按会话串行、跨会话并发：同一群的连续消息保持顺序，不同会话互不阻塞
+  private readonly messageChains = new Map<string, Promise<void>>();
   constructor (core: HulibotCore, context: InstanceContext, pathWrapper: HulibotPathWrapper) {
     this.core = core;
     this.context = context;
@@ -312,6 +314,8 @@ export class HulibotOneBot11Adapter {
       if (!this.networkManager.hasActiveAdapters()) {
         return;
       }
+      // 同一会话内保持先后顺序，不同会话并行处理，避免一条慢消息阻塞全部消息上报
+      const chains: Promise<void>[] = [];
       for (const m of msg) {
         if (this.bootTime > parseInt(m.msgTime)) {
           this.context.logger.logDebug(`消息时间${m.msgTime}早于启动时间${this.bootTime}，忽略上报`);
@@ -325,10 +329,24 @@ export class HulibotOneBot11Adapter {
           },
           m.msgId
         );
-        await this.emitMsg(m).catch((e) =>
-          this.context.logger.logError('处理消息失败', e)
-        );
+        const key = `${m.chatType}:${m.peerUid || m.peerUin}`;
+        const previous = this.messageChains.get(key) ?? Promise.resolve();
+        const next = previous
+          .catch(() => undefined)
+          .then(() => this.emitMsg(m))
+          .catch((e) => {
+            this.context.logger.logError('处理消息失败', e);
+          });
+        this.messageChains.set(key, next);
+        chains.push(next);
+        // 队列排空后清理，避免 map 无限增长
+        next.finally(() => {
+          if (this.messageChains.get(key) === next) {
+            this.messageChains.delete(key);
+          }
+        }).catch(() => undefined);
       }
+      await Promise.all(chains);
     };
 
     /**
