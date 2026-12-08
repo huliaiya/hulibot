@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { join } from 'node:path';
@@ -195,6 +195,9 @@ interface AstrbotDashboardConfig {
   host?: string;
   port?: number;
   enable?: boolean;
+  password?: string;
+  pbkdf2_password?: string;
+  password_storage_upgraded?: boolean;
   password_change_required?: boolean;
   onboarding_pending?: boolean;
 }
@@ -204,7 +207,7 @@ interface AstrbotConfigFile {
   [key: string]: unknown;
 }
 
-function patchAstrbotConfig (username: string) {
+function patchAstrbotConfig (username: string, password?: string) {
   const configPath = join(ASTRBOT_DIR, 'data', 'cmd_config.json');
   if (!existsSync(configPath)) {
     throw new Error('AstrBot 初始化后未生成 data/cmd_config.json');
@@ -223,6 +226,16 @@ function patchAstrbotConfig (username: string) {
       ? config.dashboard
       : {};
   dashboard.username = username;
+  if (password) {
+    // 用 AstrBot 4.30 的 PBKDF2 格式持久化密码，保证安装后自动登录一定匹配；
+    // 旧字段 md5 同步写入，兼容仍读取 password 的版本。
+    const salt = randomBytes(16).toString('hex');
+    const digest = pbkdf2Sync(password, Buffer.from(salt, 'hex'), 600000, 32, 'sha256')
+      .toString('hex');
+    dashboard.pbkdf2_password = `pbkdf2_sha256$600000$${salt}$${digest}`;
+    dashboard.password = createHash('md5').update(password).digest('hex');
+    dashboard.password_storage_upgraded = true;
+  }
   dashboard.host = '127.0.0.1';
   dashboard.port = ASTRBOT_PORT;
   dashboard.enable = true;
@@ -303,13 +316,18 @@ function parseAstrbotLogin (status: number, text: string): AstrbotLoginPayload {
   }
 }
 
+class AstrbotAuthError extends Error {
+  constructor (message: string) {
+    super(message);
+    this.name = 'AstrbotAuthError';
+  }
+}
+
 // AstrBot 4.30 使用 /api/v1/auth/login，旧版本只有 /api/auth/login。
 // 冷启动时 AstrBot 可能还没完全就绪，因此对超时/5xx 再重试一轮。
-export async function loginAstrBot (): Promise<{ token: string; username: string; password: string }> {
-  const credentials = getAstrBotCredentials();
-  if (!credentials) {
-    throw new Error('尚未安装或初始化 AstrBot');
-  }
+async function attemptAstrbotLogin (
+  credentials: { username: string; password: string }
+): Promise<{ token: string; username: string; password: string }> {
   const body = JSON.stringify({
     username: credentials.username,
     password: credentials.password,
@@ -328,7 +346,6 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
           continue;
         }
         const payload = parseAstrbotLogin(status, text);
-        const token = payload.data?.token;
         if (status >= 500) {
           lastError = new Error(payload.message || `AstrBot 登录失败 (HTTP ${status})`);
           break;
@@ -336,8 +353,16 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
         if (status === 429) {
           throw new Error('AstrBot 登录尝试过于频繁，请稍后重试');
         }
+        if (status === 400 || status === 401) {
+          throw new AstrbotAuthError(
+            payload.message || `AstrBot 登录鉴权失败 (HTTP ${status})`
+          );
+        }
+        const token = payload.data?.token;
         if (!token || payload.status === 'error') {
-          throw new Error(payload.message || `AstrBot 登录失败 (HTTP ${status})`);
+          throw new AstrbotAuthError(
+            payload.message || `AstrBot 登录失败 (HTTP ${status})`
+          );
         }
         return {
           token,
@@ -345,6 +370,9 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
           password: credentials.password,
         };
       } catch (e) {
+        if (e instanceof AstrbotAuthError) {
+          throw e;
+        }
         const message = (e as Error).message;
         if ((e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError') {
           lastError = new Error('AstrBot 登录超时，可能仍在启动中');
@@ -358,6 +386,52 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
     }
   }
   throw lastError || new Error('AstrBot 登录失败');
+}
+
+async function waitAstrbotPort (open: boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await portOpen(ASTRBOT_PORT)) === open) {
+      return true;
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  return false;
+}
+
+// 旧版本安装时 AstrBot 可能生成了随机密码，导致状态里的密码与配置不一致。
+// 这里按状态密码重写哈希并重启一次 AstrBot，让自动登录自愈。
+async function repairAstrbotCredentials (
+  credentials: { username: string; password: string }
+): Promise<void> {
+  if (!credentials.password) {
+    throw new Error('AstrBot 密码缺失，请重新安装 AstrBot');
+  }
+  await stopTool('astrbot');
+  await waitAstrbotPort(false, 10000);
+  patchAstrbotConfig(credentials.username, credentials.password);
+  await startTool('astrbot');
+  if (!await waitAstrbotPort(true, 45000)) {
+    throw new Error('AstrBot 重启超时，请稍后重试');
+  }
+  await new Promise(resolve => setTimeout(resolve, 1500));
+}
+
+export async function loginAstrBot (): Promise<{ token: string; username: string; password: string }> {
+  const credentials = getAstrBotCredentials();
+  if (!credentials) {
+    throw new Error('尚未安装或初始化 AstrBot');
+  }
+  try {
+    return await attemptAstrbotLogin(credentials);
+  } catch (e) {
+    if (!(e instanceof AstrbotAuthError)) {
+      throw e;
+    }
+    console.warn(`[astrbot] 自动登录鉴权失败，重置面板密码并重启: ${(e as Error).message}`);
+    await repairAstrbotCredentials(credentials);
+    return await attemptAstrbotLogin(credentials);
+  }
 }
 
 export async function getToolsStatus (): Promise<ToolStatus[]> {
@@ -411,7 +485,7 @@ export async function installTool (id: ToolId) {
         ASTRBOT_RESET_DASHBOARD_PASSWORD: '1',
       },
       after: async () => {
-        patchAstrbotConfig(username);
+        patchAstrbotConfig(username, password);
         const state = loadState();
         state.astrbot = { username, password, installedAt: Date.now() };
         saveState(state);

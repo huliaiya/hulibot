@@ -21,7 +21,7 @@ final class ToolsClient {
 
     private static final String API_BASE = "http://127.0.0.1:1314/api";
     private static final int TIMEOUT_MS = 15000;
-    private static final int LONG_TIMEOUT_MS = 45000;
+    private static final int LONG_TIMEOUT_MS = 90000;
 
     private static String credential = "";
 
