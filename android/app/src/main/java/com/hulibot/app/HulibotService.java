@@ -203,6 +203,7 @@ public class HulibotService extends Service {
                     ClashProxyManager.start(this);
                     RuntimeLog.append(this, "[clash] " + ClashProxyManager.status());
                 }
+                NetworkDns.sync(this, rootfs);
                 runtimeProcess = ProotLauncher.start(this, rootfs);
                 setStatus(this, "环境进程已启动，等待面板端口 " + WEBUI_PORT + "…");
                 int code = runtimeProcess.waitFor();

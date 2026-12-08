@@ -356,6 +356,29 @@ export class NTQQGroupApi {
     return member;
   }
 
+  /**
+   * 消息上报用的轻量成员查询：优先读缓存；缓存缺人时只做一次本地/单成员拉取，
+   * 失败则后台补缓存并在本次返回 undefined，避免整条群消息被全量刷新拖慢。
+   */
+  async getGroupMemberFast (groupCode: string | number, memberUid: string) {
+    const groupCodeStr = groupCode.toString();
+    const members = this.groupMemberCache.get(groupCodeStr);
+    if (!members) {
+      return this.getGroupMember(groupCodeStr, memberUid);
+    }
+    const cached = members.get(memberUid);
+    if (cached) {
+      return cached;
+    }
+    const member = await this.getGroupMemberEx(groupCodeStr, memberUid, false, 0) as GroupMember | undefined;
+    if (member) {
+      members.set(memberUid, member);
+      return member;
+    }
+    this.refreshGroupMemberCachePartial(groupCodeStr, memberUid).catch(() => undefined);
+    return undefined;
+  }
+
   // 从已缓存的群成员里按 QQ 号找 uid，供 uin 转 uid 兜底
   getUidFromMemberCache (uin: string) {
     for (const members of this.groupMemberCache.values()) {

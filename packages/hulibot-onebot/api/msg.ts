@@ -1156,8 +1156,9 @@ export class OneBotMsgApi {
     resMsg.sub_type = 'normal';
     resMsg.group_id = parseInt(msg.peerUin);
     resMsg.group_name = msg.peerName;
-    // getGroupMember 找不到成员时内部已经刷新过一次缓存，这里不用再查第二遍
-    const member = await this.core.apis.GroupApi.getGroupMember(msg.peerUin, msg.senderUin);
+    const member = msg.senderUid
+      ? await this.core.apis.GroupApi.getGroupMemberFast(msg.peerUin, msg.senderUid)
+      : await this.core.apis.GroupApi.getGroupMember(msg.peerUin, msg.senderUin);
     if (member) {
       resMsg.sender.role = OB11Construct.groupMemberRole(member.role);
       resMsg.sender.nickname = member.nick;
@@ -1166,6 +1167,11 @@ export class OneBotMsgApi {
 
   private async handlePrivateMessage (resMsg: OB11Message, msg: RawMessage) {
     resMsg.sub_type = 'friend';
+    const nick = msg.sendNickName?.trim();
+    if (nick) {
+      resMsg.sender.nickname = nick;
+      return;
+    }
     if (await this.core.apis.FriendApi.isBuddy(msg.senderUid)) {
       const nickname = (await this.core.apis.UserApi.getCoreAndBaseInfo([msg.senderUid])).get(msg.senderUid)?.coreInfo.nick;
       if (nickname) {

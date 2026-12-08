@@ -7,6 +7,18 @@ mkdir -p "$HULIBOT_WORKDIR"/config \
          "$HULIBOT_WORKDIR"/cache \
          "$HULIBOT_WORKDIR"/plugins
 
+# DNS 兜底：App 启动前会按手机当前网络重写 resolv.conf，这里只补齐缺失项，
+# 避免镜像内置的 1.1.1.1 在部分移动网络下不可达导致解析超时。
+if ! grep -qs '^[[:space:]]*nameserver' /etc/resolv.conf 2>/dev/null; then
+  printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\n' > /etc/resolv.conf
+fi
+if ! grep -qs 'localhost' /etc/hosts 2>/dev/null; then
+  printf '127.0.0.1 localhost\n::1 localhost ip6-localhost\n' >> /etc/hosts
+fi
+if ! grep -qs '^[[:space:]]*precedence[[:space:]]*::ffff:0:0/96' /etc/gai.conf 2>/dev/null; then
+  printf 'precedence ::ffff:0:0/96  100\n' >> /etc/gai.conf
+fi
+
 # 部署默认插件（代码每次启动刷新，配置保存在 /data/config/plugins.json）
 if [ -d /opt/hulibot/default-plugins ]; then
   for src in /opt/hulibot/default-plugins/*; do
