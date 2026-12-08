@@ -42,6 +42,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.hulibot.app.ui.BlurUtil;
+import com.hulibot.app.ui.GlassBackdrop;
 import com.hulibot.app.ui.GlassNavBar;
 import com.hulibot.app.ui.Miui;
 import com.hulibot.app.ui.MiuiSwitch;
@@ -81,6 +82,7 @@ public class MainActivity extends Activity {
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
+    private static final String KEY_GLASS_MIGRATED = "glass_theme_v1";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
@@ -234,7 +236,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
         pendingUpdateApk = UpdateManager.consumePendingApk(this);
-        liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, true);
+        SharedPreferences uiPrefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        liquidGlass = uiPrefs.getBoolean(KEY_LIQUID_GLASS, true);
+        // 全局毛玻璃主题上线后一次性启用导航栏实时模糊；之后仍尊重用户在设置里的开关。
+        if (!uiPrefs.getBoolean(KEY_GLASS_MIGRATED, false)) {
+            liquidGlass = true;
+            uiPrefs.edit().putBoolean(KEY_LIQUID_GLASS, true)
+                    .putBoolean(KEY_GLASS_MIGRATED, true).apply();
+        }
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -247,7 +256,7 @@ public class MainActivity extends Activity {
         PrivilegeManager.init(this);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Miui.BACKGROUND);
+        root.setBackground(GlassBackdrop.drawable(this));
 
         content = new FrameLayout(this);
         root.addView(content, new FrameLayout.LayoutParams(
@@ -658,7 +667,7 @@ public class MainActivity extends Activity {
 
         ScrollView page = new ScrollView(this);
         page.setFillViewport(true);
-        page.setBackgroundColor(Miui.BACKGROUND);
+        page.setBackgroundColor(Color.TRANSPARENT);
         page.setClipToPadding(false);
 
         LinearLayout column = new LinearLayout(this);
@@ -825,7 +834,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     private FrameLayout buildBrowserPage() {
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(Miui.BACKGROUND);
+        frame.setBackgroundColor(Color.TRANSPARENT);
 
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
@@ -912,7 +921,7 @@ public class MainActivity extends Activity {
 
         browserChooser = new ScrollView(this);
         browserChooser.setFillViewport(true);
-        browserChooser.setBackgroundColor(Miui.BACKGROUND);
+        browserChooser.setBackgroundColor(Color.TRANSPARENT);
         browserChooser.setVisibility(View.GONE);
 
         LinearLayout chooserColumn = new LinearLayout(this);
@@ -2021,7 +2030,7 @@ public class MainActivity extends Activity {
     private ScrollView buildSettingsPage() {
         ScrollView page = new ScrollView(this);
         page.setFillViewport(true);
-        page.setBackgroundColor(Miui.BACKGROUND);
+        page.setBackgroundColor(Color.TRANSPARENT);
         page.setClipToPadding(false);
 
         LinearLayout column = new LinearLayout(this);
@@ -2038,8 +2047,8 @@ public class MainActivity extends Activity {
         // 界面
         column.addView(Miui.sectionTitle(this, "界面"));
         LinearLayout glassCard = Miui.card(this);
-        liquidGlassSwitch = addSwitchRow(glassCard, "液态玻璃导航栏",
-                "实时模糊导航栏背后的内容（Android 12+ 为 GPU 模糊）", (view, checked) -> {
+        liquidGlassSwitch = addSwitchRow(glassCard, "毛玻璃导航栏",
+                "实时模糊导航栏背后的内容，与全局毛玻璃主题保持一致", (view, checked) -> {
                     liquidGlass = checked;
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                             .putBoolean(KEY_LIQUID_GLASS, checked).apply();

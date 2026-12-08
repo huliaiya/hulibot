@@ -36,7 +36,11 @@ public final class Miui {
     public static final int TEXT_PRIMARY = 0xFF1A1A1A;
     public static final int TEXT_SECONDARY = 0xFF8C8C8C;
     public static final int TEXT_TERTIARY = 0xFFB6B6B6;
-    public static final int DIVIDER = 0xFFEDEDED;
+    public static final int DIVIDER = 0x1F000000;
+    // 毛玻璃表面：半透明白 + 细高光描边，叠在 GlassBackdrop 上呈现磨砂质感。
+    public static final int GLASS_TOP = 0xE8FFFFFF;
+    public static final int GLASS_BOTTOM = 0xB8FFFFFF;
+    public static final int GLASS_STROKE = 0x7AFFFFFF;
     public static final int TERMINAL_BG = 0xFF17181C;
     public static final int TERMINAL_TEXT = 0xFFD6E2EA;
     public static final int SUCCESS = 0xFF00A24A;
@@ -92,6 +96,29 @@ public final class Miui {
         return drawable;
     }
 
+    /** 毛玻璃表面：上亮下暗的半透明白，加一圈极细的白色高光描边。 */
+    public static GradientDrawable glassSurface(Context context, float radius) {
+        return glassSurface(context, radius, GLASS_TOP, GLASS_BOTTOM);
+    }
+
+    public static GradientDrawable glassSurface(Context context, float radius, int top, int bottom) {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom});
+        drawable.setCornerRadius(radius);
+        drawable.setStroke(Math.max(1, dp(context, 1)), GLASS_STROKE);
+        return drawable;
+    }
+
+    /** 蓝色主按钮的毛玻璃版本：保留蓝色识别度，同时透出背后底色。 */
+    public static GradientDrawable glassAccent(Context context, float radius) {
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF04F8CFF, 0xE02F6FE8});
+        drawable.setCornerRadius(radius);
+        drawable.setStroke(Math.max(1, dp(context, 1)), 0x66FFFFFF);
+        return drawable;
+    }
+
     public static RippleDrawable ripple(GradientDrawable content, int rippleColor, float radius) {
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, rounded(Color.WHITE, radius));
     }
@@ -114,9 +141,8 @@ public final class Miui {
     public static LinearLayout card(Context context) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        // 纯白卡片直接叠在浅灰背景上，靠明度差区分层次：不加投影、不加暗色描边，
-        // 也不再裁切到描边轮廓，避免圆角处出现一圈发暗的「暗角」。
-        card.setBackground(rounded(SURFACE, dp(context, CARD_RADIUS)));
+        // 毛玻璃卡片：半透明白叠在全局柔光底图上，圆角处保留细高光描边。
+        card.setBackground(glassSurface(context, dp(context, CARD_RADIUS)));
         return card;
     }
 
@@ -218,7 +244,8 @@ public final class Miui {
         input.setHint(hint);
         input.setSingleLine(true);
         input.setTypeface(typeface(context, false));
-        input.setBackground(rounded(SURFACE_ALT, dp(context, TILE_RADIUS)));
+        input.setBackground(glassSurface(context, dp(context, TILE_RADIUS),
+                0xD9FFFFFF, 0x99FFFFFF));
         input.setPadding(dp(context, 14), dp(context, 10), dp(context, 14), dp(context, 10));
         return input;
     }
@@ -232,7 +259,9 @@ public final class Miui {
         button.setTypeface(typefaceMedium(context));
         button.setGravity(Gravity.CENTER);
         float radius = dp(context, 999);
-        GradientDrawable background = rounded(primary ? ACCENT : 0xFFF0F0F0, radius);
+        GradientDrawable background = primary
+                ? glassAccent(context, radius)
+                : glassSurface(context, radius, 0xECFFFFFF, 0xA8FFFFFF);
         button.setBackground(ripple(background, primary ? 0x40FFFFFF : 0x1F000000, radius));
         button.setPadding(dp(context, 16), dp(context, 13), dp(context, 16), dp(context, 13));
         button.setOnClickListener(listener);
