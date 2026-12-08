@@ -34,6 +34,7 @@ interface StoredState {
     pid?: number;
     username: string;
     password: string;
+    desktopSecret?: string;
     installedAt: number;
   };
   'trss-yunzai'?: {
@@ -100,6 +101,24 @@ function portOpen (port: number): Promise<boolean> {
     socket.once('timeout', () => done(false));
     socket.once('error', () => done(false));
   });
+}
+
+function generateDesktopSecret () {
+  return randomBytes(24).toString('hex');
+}
+
+/** 读取或补全 AstrBot 桌面会话密钥（AstrBot 要求至少 32 字符）。 */
+function ensureDesktopSecret (state: StoredState) {
+  const current = state.astrbot?.desktopSecret;
+  if (typeof current === 'string' && current.length >= 32) {
+    return current;
+  }
+  if (!state.astrbot) {
+    state.astrbot = { username: 'astrbot', password: '', installedAt: Date.now() };
+  }
+  state.astrbot.desktopSecret = generateDesktopSecret();
+  saveState(state);
+  return state.astrbot.desktopSecret;
 }
 
 function generatePassword () {
@@ -388,6 +407,43 @@ async function attemptAstrbotLogin (
   throw lastError || new Error('AstrBot 登录失败');
 }
 
+// AstrBot 内置桌面会话鉴权：本机（loopback）持密钥即可换取 JWT，无需密码。
+// 返回 null 表示当前进程没有启用桌面模式或密钥不匹配，调用方回退到密码登录。
+async function attemptAstrbotDesktopSession (
+  credentials: { username: string; password: string }
+): Promise<{ token: string; username: string; password: string } | null> {
+  const secret = loadState().astrbot?.desktopSecret;
+  if (!secret) {
+    return null;
+  }
+  try {
+    const response = await fetch(`http://127.0.0.1:${ASTRBOT_PORT}/api/v1/auth/desktop-session`, {
+      method: 'POST',
+      headers: { 'X-AstrBot-Desktop-Session': secret },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.status === 404 || response.status === 401) {
+      return null;
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      return null;
+    }
+    const payload = JSON.parse(text) as AstrbotLoginPayload;
+    const token = payload.data?.token;
+    if (!token) {
+      return null;
+    }
+    return {
+      token,
+      username: payload.data?.username || credentials.username,
+      password: credentials.password,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function waitAstrbotPort (open: boolean, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -421,6 +477,10 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
   const credentials = getAstrBotCredentials();
   if (!credentials) {
     throw new Error('尚未安装或初始化 AstrBot');
+  }
+  const desktop = await attemptAstrbotDesktopSession(credentials);
+  if (desktop) {
+    return desktop;
   }
   try {
     return await attemptAstrbotLogin(credentials);
@@ -487,7 +547,12 @@ export async function installTool (id: ToolId) {
       after: async () => {
         patchAstrbotConfig(username, password);
         const state = loadState();
-        state.astrbot = { username, password, installedAt: Date.now() };
+        state.astrbot = {
+          username,
+          password,
+          desktopSecret: generateDesktopSecret(),
+          installedAt: Date.now(),
+        };
         saveState(state);
       },
     });
@@ -527,7 +592,11 @@ export async function installTool (id: ToolId) {
   throw new Error('未知工具');
 }
 
-async function spawnDetached (script: string, pidFile: string) {
+async function spawnDetached (
+  script: string,
+  pidFile: string,
+  extraEnv: Record<string, string> = {}
+) {
   ensureRoot();
   const home = process.env['HOME'] || '/root';
   // 让子 shell 把真实守护进程的 PID 写入文件；直接返回 bash 的 PID 在
@@ -540,6 +609,7 @@ async function spawnDetached (script: string, pidFile: string) {
       ...process.env,
       HOME: home,
       PATH: `${join(home, '.local', 'bin')}:${join(NODE_DIR, 'bin')}:${process.env['PATH'] || ''}`,
+      ...extraEnv,
     },
   });
   child.unref();
@@ -568,10 +638,14 @@ export async function startTool (id: ToolId) {
     ensureRoot();
     const logsDir = join(ASTRBOT_DIR, 'logs');
     if (!existsSync(logsDir)) mkdirSync(logsDir, { recursive: true });
+    const desktopSecret = ensureDesktopSecret(state);
     const pid = await spawnDetached([
       `cd "${ASTRBOT_DIR}"`,
       `ASTRBOT_ROOT="${ASTRBOT_DIR}" nohup "$HOME/.local/bin/astrbot" run -p ${ASTRBOT_PORT} > logs/astrbot.log 2>&1 &`,
-    ].join('\n'), join(ROOT, 'astrbot.pid'));
+    ].join('\n'), join(ROOT, 'astrbot.pid'), {
+      ASTRBOT_DESKTOP_MANAGED: '1',
+      ASTRBOT_DESKTOP_SESSION_SECRET: desktopSecret,
+    });
     state.astrbot = state.astrbot || { username: 'astrbot', password: '', installedAt: Date.now() };
     state.astrbot.pid = pid;
     saveState(state);
