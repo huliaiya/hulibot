@@ -38,6 +38,40 @@ chmod 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$HOME/.config/QQ"
 rm -rf "$HOME/.config/QQ/crash_files" 2>/dev/null || true
 
+# 应用(APK)升级后同步升级 AstrBot。
+# rootfs 采用覆盖解压，而 AstrBot 安装在 /root/.local，不在镜像内，
+# 因此必须按应用版本号触发一次单独升级，否则它会一直停留在旧版本。
+upgrade_astrbot () {
+  [ -x "$HOME/.local/bin/astrbot" ] || return 0
+  [ -r /.version ] || return 0
+  cur="$(tr -d '[:space:]' < /.version 2>/dev/null || true)"
+  [ -n "$cur" ] || return 0
+  last="$(tr -d '[:space:]' < "$HULIBOT_WORKDIR/.astrbot-env-version" 2>/dev/null || true)"
+  [ "$cur" = "$last" ] && return 0
+
+  failed="$HULIBOT_WORKDIR/.astrbot-upgrade-failed"
+  if [ -f "$failed" ]; then
+    last_fail="$(stat -c %Y "$failed" 2>/dev/null || echo 0)"
+    now="$(date +%s)"
+    if [ $((now - last_fail)) -lt 21600 ]; then
+      echo "[hulibot] AstrBot 上次升级失败，6 小时内不重试" >&2
+      return 0
+    fi
+  fi
+
+  echo "[hulibot] 应用已更新到 $cur，正在升级 AstrBot…" >&2
+  export PATH="$HOME/.local/bin:$PATH"
+  if command -v uv >/dev/null 2>&1 && timeout 300 uv tool upgrade astrbot; then
+    printf '%s\n' "$cur" > "$HULIBOT_WORKDIR/.astrbot-env-version" 2>/dev/null || true
+    rm -f "$failed" 2>/dev/null || true
+    echo "[hulibot] AstrBot 升级完成" >&2
+  else
+    touch "$failed" 2>/dev/null || true
+    echo "[hulibot] AstrBot 升级失败，继续使用现有版本" >&2
+  fi
+}
+upgrade_astrbot || true
+
 # 仅支持带原生发包偏移表的 QQ 版本；首次启动或版本不匹配时重新部署
 QQ_VERSION="3.2.34-53644"
 QQ_FAILED_MARKER="$HULIBOT_WORKDIR/.qq-provision-failed"

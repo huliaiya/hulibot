@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
+    private static final String KEY_LAST_UI_VERSION = "last_ui_version";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
@@ -232,6 +233,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
+        pendingUpdateApk = UpdateManager.consumePendingApk(this);
         liquidGlass = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIQUID_GLASS, true);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
@@ -368,6 +370,7 @@ public class MainActivity extends Activity {
             @Override
             public void onUpdateReady(File apk) {
                 pendingUpdateApk = apk;
+                UpdateManager.rememberApk(MainActivity.this, apk);
                 setUpdateStatus("下载完成，覆盖安装会保留配置与 QQ 登录状态…");
                 attemptInstallUpdate();
             }
@@ -832,6 +835,15 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        String lastUiVersion = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_LAST_UI_VERSION, "");
+        String currentUiVersion = updateManager.currentVersion();
+        if (!currentUiVersion.equals(lastUiVersion)) {
+            webView.clearCache(true);
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_LAST_UI_VERSION, currentUiVersion).apply();
+            RuntimeLog.append(this, "[webui] 版本 " + currentUiVersion + " 变化，已清理缓存");
+        }
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         webView.setBackgroundColor(Miui.BACKGROUND);

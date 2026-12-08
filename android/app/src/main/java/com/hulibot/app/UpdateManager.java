@@ -2,6 +2,7 @@ package com.hulibot.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -39,6 +40,8 @@ public final class UpdateManager {
     private static final String USER_AGENT = "Hulibot-Android-Updater";
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
+    private static final String PREFS = "hulibot_update";
+    private static final String KEY_PENDING_APK = "pending_apk";
 
     public interface Callback {
         /** 所有回调都在主线程。 */
@@ -122,13 +125,11 @@ public final class UpdateManager {
                     status(callback, "安装包已下载，准备安装…");
                 } else {
                     File part = new File(dir, target.getName() + ".part");
-                    try {
-                        download(url, part, expected, callback);
-                    } catch (Exception e) {
-                        if (part.exists()) {
-                            part.delete();
-                        }
-                        throw e;
+                    if (expected > 0 && part.length() > expected) {
+                        part.delete();
+                    }
+                    if (!(part.exists() && expected > 0 && part.length() == expected)) {
+                        downloadWithFallback(url, part, expected, callback);
                     }
                     if (target.exists() && !target.delete()) {
                         fail(callback, "无法替换旧的安装包");
@@ -159,14 +160,50 @@ public final class UpdateManager {
         }, "hulibot-update").start();
     }
 
+    /**
+     * GitHub 在部分网络下直连不稳定，下载失败时依次尝试公共加速镜像。
+     * 安装前仍会校验包名、版本与签名，镜像无法替换成其他签名的安装包。
+     */
+    private void downloadWithFallback(String url, File part, long expected, Callback callback)
+            throws Exception {
+        String[] candidates;
+        if (url.startsWith("https://github.com/")) {
+            candidates = new String[]{
+                    url,
+                    "https://gh-proxy.com/" + url,
+                    "https://ghfast.top/" + url,
+            };
+        } else {
+            candidates = new String[]{url};
+        }
+        Exception last = null;
+        for (String candidate : candidates) {
+            try {
+                download(candidate, part, expected, callback);
+                return;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last == null ? new IllegalStateException("下载失败") : last;
+    }
+
     private void download(String url, File part, long expected, Callback callback) throws Exception {
-        HttpURLConnection conn = open(url);
+        long already = part.exists() ? part.length() : 0L;
+        if (expected > 0 && already >= expected) {
+            return;
+        }
+        HttpURLConnection conn = open(url, already);
         try {
-            long total = expected > 0 ? expected : conn.getContentLengthLong();
+            boolean resumed = already > 0 && conn.getResponseCode() == HttpURLConnection.HTTP_PARTIAL;
+            if (!resumed) {
+                already = 0L;
+            }
+            long total = expected > 0 ? expected : already + conn.getContentLengthLong();
             try (InputStream in = new BufferedInputStream(conn.getInputStream());
-                 FileOutputStream out = new FileOutputStream(part)) {
+                 FileOutputStream out = new FileOutputStream(part, resumed)) {
                 byte[] buffer = new byte[64 * 1024];
-                long written = 0;
+                long written = already;
                 int lastPercent = -1;
                 int read;
                 while ((read = in.read(buffer)) != -1) {
@@ -291,12 +328,19 @@ public final class UpdateManager {
     }
 
     private static HttpURLConnection open(String url) throws Exception {
+        return open(url, 0L);
+    }
+
+    private static HttpURLConnection open(String url, long rangeStart) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", USER_AGENT);
         conn.setRequestProperty("Accept", "application/vnd.github+json");
+        if (rangeStart > 0) {
+            conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+        }
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             throw new IllegalStateException("HTTP " + code);
@@ -370,6 +414,54 @@ public final class UpdateManager {
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    /** 记录已下载好的安装包，进程被杀后下次启动仍可继续安装。 */
+    static void rememberApk(Context context, File apk) {
+        preferences(context).edit().putString(KEY_PENDING_APK, apk.getAbsolutePath()).apply();
+    }
+
+    static void clearPendingApk(Context context) {
+        preferences(context).edit().remove(KEY_PENDING_APK).apply();
+    }
+
+    /**
+     * 取出上次下载但尚未安装成功的安装包。已经安装过（版本号不再更新）或文件丢失时返回 null。
+     */
+    static File consumePendingApk(Context context) {
+        String path = preferences(context).getString(KEY_PENDING_APK, null);
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        File apk = new File(path);
+        clearPendingApk(context);
+        if (!apk.isFile() || apk.length() == 0 || !isNewerApk(context, apk)) {
+            return null;
+        }
+        return apk;
+    }
+
+    private static boolean isNewerApk(Context context, File apk) {
+        try {
+            PackageInfo next = context.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            if (next == null) {
+                return false;
+            }
+            PackageInfo current = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            long currentCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? current.getLongVersionCode()
+                    : current.versionCode;
+            long nextCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? next.getLongVersionCode()
+                    : next.versionCode;
+            return nextCode > currentCode;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     public static boolean canInstall(Context context) {
