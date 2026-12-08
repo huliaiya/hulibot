@@ -104,3 +104,12 @@ Entries discovered by the Agent during task execution should follow this format:
   - 3.2.34 arm64 安装包地址：`https://qqdl.gtimg.cn/qqfile/QQNT/9.9.36/beta/9ee04bef/linuxqq_3.2.34-53644_arm64.deb`
   - `start.sh` 启动时用 `jq` 读取 `/opt/QQ/resources/app/package.json` 的 version，不匹配则重新 provision；apt 安装需带 `--allow-downgrades`
   - 已移除第三方 rkey（ss.xingzhige.com、secret-service.bietiaop.com）与第三方音卡签名回退；音乐卡片只使用用户配置的 `musicSignUrl`
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while fixing the Android in-app updater
+- Category: Operations & Deployment
+- Instructions:
+  - 应用内更新通过匿名访问 `https://api.github.com/repos/huliaiya/hulibot/releases/latest` 检查版本，仓库必须保持 public；一旦改回 private，检查更新会返回 404，只能手动下载安装
+  - 覆盖安装依赖签名一致：所有 APK 必须使用 `android/keystore/hulibot-release.p12`（SHA-256 67:FA:51:3A:A6:8A:55:3F:17:8F:48:A0:9E:91:A6:5A:7D:F9:2C:C0:C2:4C:66:8E:B3:1F:20:04:0D:C3:6F:57），签名变化会强制用户卸载并丢数据
+  - rootfs 是覆盖解压更新，AstrBot 位于 /root/.local 不在镜像内，由 `android/rootfs/start.sh` 按 `/.version` 变化执行 `uv tool upgrade astrbot` 同步升级
