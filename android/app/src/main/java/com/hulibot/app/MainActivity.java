@@ -8,7 +8,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Rect;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -25,7 +24,6 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -41,7 +39,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.hulibot.app.ui.BlurUtil;
 import com.hulibot.app.ui.GlassBackdrop;
 import com.hulibot.app.ui.GlassNavBar;
 import com.hulibot.app.ui.Miui;
@@ -80,9 +77,7 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 1;
     private static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
-    private static final String KEY_LIQUID_GLASS = "nav_liquid_glass";
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
-    private static final String KEY_GLASS_MIGRATED = "glass_theme_v1";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
@@ -172,10 +167,6 @@ public class MainActivity extends Activity {
     private MiuiSwitch notifSwitch;
     private MiuiSwitch batterySwitch;
     private MiuiSwitch autoScrollSwitch;
-    private MiuiSwitch liquidGlassSwitch;
-    private boolean liquidGlass;
-    private int navPixelSeq;
-    private long navBackdropWarnAt;
     private TextView privilegeStatus;
 
     private TextView updateStatus;
@@ -190,25 +181,6 @@ public class MainActivity extends Activity {
     private UpdateManager updateManager;
     private File pendingUpdateApk;
     private boolean waitingInstallPermission;
-
-    private final Runnable navBackdropTask = new Runnable() {
-        @Override
-        public void run() {
-            captureNavBackdropNow();
-        }
-    };
-
-    /** 液态玻璃开启时周期刷新背景，覆盖 WebView/终端内部滚动等不会触发 content 滚动的事件。 */
-    private final Runnable navBackdropTicker = new Runnable() {
-        @Override
-        public void run() {
-            if (!liquidGlass || nav == null || destroyed) {
-                return;
-            }
-            captureNavBackdropNow();
-            handler.postDelayed(this, 900L);
-        }
-    };
 
     private final Runnable vpnWatchdog = new Runnable() {
         @Override
@@ -236,14 +208,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         updateManager = new UpdateManager(this);
         pendingUpdateApk = UpdateManager.consumePendingApk(this);
-        SharedPreferences uiPrefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        liquidGlass = uiPrefs.getBoolean(KEY_LIQUID_GLASS, true);
-        // 全局毛玻璃主题上线后一次性启用导航栏实时模糊；之后仍尊重用户在设置里的开关。
-        if (!uiPrefs.getBoolean(KEY_GLASS_MIGRATED, false)) {
-            liquidGlass = true;
-            uiPrefs.edit().putBoolean(KEY_LIQUID_GLASS, true)
-                    .putBoolean(KEY_GLASS_MIGRATED, true).apply();
-        }
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -271,7 +235,6 @@ public class MainActivity extends Activity {
         content.addView(settingsPage);
 
         nav = new GlassNavBar(this);
-        nav.setLiquidGlassEnabled(liquidGlass);
         FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         navParams.gravity = Gravity.BOTTOM;
@@ -281,17 +244,12 @@ public class MainActivity extends Activity {
         root.addView(nav, navParams);
 
         setContentView(root);
-        if (liquidGlass) {
-            handler.postDelayed(navBackdropTicker, 800L);
-        }
 
         startedAt = System.currentTimeMillis();
 
         nav.setOnTabSelectedListener(this::onTabSelected);
         nav.addOnLayoutChangeListener((view, left, top, right, bottom,
                                        oldLeft, oldTop, oldRight, oldBottom) -> nav.post(this::applyNavInsets));
-        content.getViewTreeObserver().addOnScrollChangedListener(this::refreshNavBackdrop);
-        content.getViewTreeObserver().addOnGlobalLayoutListener(this::refreshNavBackdrop);
         applyTab(0);
         nav.select(0, false);
 
@@ -352,7 +310,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
-        handler.removeCallbacks(navBackdropTicker);
         stopTerminalSession();
         clashExecutor.shutdownNow();
         toolsExecutor.shutdownNow();
@@ -493,134 +450,9 @@ public class MainActivity extends Activity {
             refreshSettings();
             tick();
         }
-        if (liquidGlass) {
-            handler.removeCallbacks(navBackdropTask);
-            handler.postDelayed(navBackdropTask, 260L);
+        if (nav != null) {
+            nav.setDarkSurface(index == 2);
         }
-    }
-
-    private void refreshNavBackdrop() {
-        if (!liquidGlass || nav == null) {
-            return;
-        }
-        handler.removeCallbacks(navBackdropTask);
-        handler.postDelayed(navBackdropTask, 90L);
-    }
-
-    /**
-     * 把导航栏上沿的页面内容截成小图，交给 GlassNavBar 做 GPU 模糊 / 放大柔化。
-     * WebView 使用硬件绘制，View.draw 截不到内容，因此优先用 PixelCopy 取窗口真实像素，
-     * 失败时再回退到软件绘制。
-     */
-    private void captureNavBackdropNow() {
-        if (destroyed || nav == null || content == null) {
-            return;
-        }
-        if (!liquidGlass) {
-            nav.setBackdrop(null);
-            return;
-        }
-        View page = currentTab == 0 ? homePage
-                : currentTab == 1 ? browserPage
-                : currentTab == 2 ? terminalPage
-                : currentTab == 3 ? settingsPage : null;
-        if (page != null && page.getAlpha() < 0.98f) {
-            handler.removeCallbacks(navBackdropTask);
-            handler.postDelayed(navBackdropTask, 120L);
-            return;
-        }
-        int width = nav.getWidth();
-        int height = nav.getHeight();
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        int[] navLocation = new int[2];
-        int[] decorLocation = new int[2];
-        nav.getLocationOnScreen(navLocation);
-        getWindow().getDecorView().getLocationOnScreen(decorLocation);
-        int x = Math.max(0, navLocation[0] - decorLocation[0]);
-        int navTop = Math.max(0, navLocation[1] - decorLocation[1]);
-        int windowWidth = getWindow().getDecorView().getWidth();
-        int windowHeight = getWindow().getDecorView().getHeight();
-        if (windowWidth > 0 && x + width > windowWidth) {
-            width = windowWidth - x;
-        }
-        int y = Math.max(0, navTop - height);
-        int cropHeight = Math.min(height, navTop - y);
-        if (windowHeight > 0 && y + cropHeight > windowHeight) {
-            cropHeight = windowHeight - y;
-        }
-        if (width <= 0 || cropHeight <= 0) {
-            applySoftwareNavBackdrop();
-            return;
-        }
-
-        final int seq = ++navPixelSeq;
-        final int captureWidth = width;
-        final int captureHeight = cropHeight;
-        final Bitmap dest;
-        try {
-            dest = Bitmap.createBitmap(captureWidth, captureHeight, Bitmap.Config.ARGB_8888);
-        } catch (Throwable t) {
-            applySoftwareNavBackdrop();
-            return;
-        }
-        try {
-            PixelCopy.request(getWindow(),
-                    new Rect(x, y, x + captureWidth, y + captureHeight), dest, result -> {
-                        if (destroyed || !liquidGlass || seq != navPixelSeq || nav == null) {
-                            dest.recycle();
-                            return;
-                        }
-                        if (result != PixelCopy.SUCCESS) {
-                            dest.recycle();
-                            if (System.currentTimeMillis() - navBackdropWarnAt > 30000L) {
-                                navBackdropWarnAt = System.currentTimeMillis();
-                                Log.w("navglass", "PixelCopy 失败: " + result);
-                            }
-                            applySoftwareNavBackdrop();
-                            return;
-                        }
-                        Bitmap small = null;
-                        try {
-                            small = Bitmap.createScaledBitmap(dest,
-                                    Math.max(1, captureWidth / 4),
-                                    Math.max(1, captureHeight / 4), true);
-                        } catch (Throwable ignored) {
-                        }
-                        dest.recycle();
-                        if (small == null) {
-                            applySoftwareNavBackdrop();
-                            return;
-                        }
-                        nav.setBackdrop(small);
-                    }, handler);
-        } catch (Throwable t) {
-            dest.recycle();
-            applySoftwareNavBackdrop();
-        }
-    }
-
-    /** PixelCopy 不可用或区域为纯色时的回退：直接软件绘制当前页内容。 */
-    private void applySoftwareNavBackdrop() {
-        if (nav == null) {
-            return;
-        }
-        int width = nav.getWidth();
-        int height = nav.getHeight();
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        int x = nav.getLeft();
-        int y = nav.getTop();
-        // 纯色区域也要作为背景：深色页面做出来的玻璃应是深色磨砂，
-        // 直接丢弃会让导航栏退回不透明浅色，看起来就不像液态玻璃了。
-        Bitmap shot = BlurUtil.captureRegion(content, x, y, width, height, 4);
-        if (shot == null) {
-            int above = Math.max(0, y - height);
-            shot = BlurUtil.captureRegion(content, x, above, width, height, 4);
-        }
-        nav.setBackdrop(shot);
     }
 
     /**
@@ -2047,23 +1879,6 @@ public class MainActivity extends Activity {
         // 界面
         column.addView(Miui.sectionTitle(this, "界面"));
         LinearLayout glassCard = Miui.card(this);
-        liquidGlassSwitch = addSwitchRow(glassCard, "毛玻璃导航栏",
-                "实时模糊导航栏背后的内容，与全局毛玻璃主题保持一致", (view, checked) -> {
-                    liquidGlass = checked;
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                            .putBoolean(KEY_LIQUID_GLASS, checked).apply();
-                    nav.setLiquidGlassEnabled(checked);
-                    if (checked) {
-                        refreshNavBackdrop();
-                        handler.postDelayed(this::captureNavBackdropNow, 220L);
-                        handler.removeCallbacks(navBackdropTicker);
-                        handler.postDelayed(navBackdropTicker, 900L);
-                    } else {
-                        handler.removeCallbacks(navBackdropTicker);
-                        nav.setBackdrop(null);
-                    }
-                });
-        glassCard.addView(Miui.divider(this));
         glassCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage,
                 0xFF3482FF, "终端配色", "调整终端背景色，报错标红、警告标黄、成功标绿",
                 true, view -> showTerminalThemePicker()));
@@ -2454,9 +2269,6 @@ public class MainActivity extends Activity {
         if (batterySwitch != null) {
             batterySwitch.setChecked(isIgnoringBatteryOptimizations(), false);
         }
-        if (liquidGlassSwitch != null) {
-            liquidGlassSwitch.setChecked(liquidGlass, false);
-        }
         if (privilegeStatus != null) {
             privilegeStatus.setText(PrivilegeManager.statusSummary(this));
         }
@@ -2826,7 +2638,6 @@ public class MainActivity extends Activity {
         }
         if (currentTab == 3) {
             refreshSettings();
-            refreshNavBackdrop();
             if (!webLoaded && !settingsProbeRunning) {
                 settingsProbeRunning = true;
                 new Thread(() -> {
@@ -2867,7 +2678,6 @@ public class MainActivity extends Activity {
                 } else if (currentTab == 2) {
                     openTerminal();
                 }
-                refreshNavBackdrop();
                 if (currentTab == 0 || currentTab == 1 || currentTab == 2) {
                     scheduleTick();
                 }
@@ -3076,7 +2886,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        handler.removeCallbacks(navBackdropTicker);
         super.onPause();
     }
 
@@ -3084,10 +2893,6 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshSettings();
-        if (liquidGlass) {
-            handler.removeCallbacks(navBackdropTicker);
-            handler.postDelayed(navBackdropTicker, 400L);
-        }
         if (pendingUpdateApk != null && UpdateManager.canInstall(this)) {
             attemptInstallUpdate();
         }

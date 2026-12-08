@@ -113,3 +113,12 @@ Entries discovered by the Agent during task execution should follow this format:
   - 应用内更新通过匿名访问 `https://api.github.com/repos/huliaiya/hulibot/releases/latest` 检查版本，仓库必须保持 public；一旦改回 private，检查更新会返回 404，只能手动下载安装
   - 覆盖安装依赖签名一致：所有 APK 必须使用 `android/keystore/hulibot-release.p12`（SHA-256 67:FA:51:3A:A6:8A:55:3F:17:8F:48:A0:9E:91:A6:5A:7D:F9:2C:C0:C2:4C:66:8E:B3:1F:20:04:0D:C3:6F:57），签名变化会强制用户卸载并丢数据
   - rootfs 是覆盖解压更新，AstrBot 位于 /root/.local 不在镜像内，由 `android/rootfs/start.sh` 按 `/.version` 变化执行 `uv tool upgrade astrbot` 同步升级
+
+[Project Knowledge Summary]
+- Date: 2026-12-08
+- Context: Discovered by Agent while fixing AstrBot installation failures (uv download 403 / GitHub timeout)
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - AstrBot 官方安装脚本的 china 源里，USTC 的 `github-release/astral-sh/uv/LatestRelease` 会返回 403，GitHub 直连又容易超时；安装前先用 `https://gh-proxy.com/https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-musl.tar.gz` 预装 uv 到 `$HOME/.local/bin`，脚本检测到 uv 后会跳过下载
+  - `ghfast.top` 当前对该 uv 包返回 403，作为备用镜像即可；PyPI 镜像 `https://mirrors.cernet.edu.cn/pypi/web/simple/` 可用
+  - AstrBot 4.30.3 要求 Python >= 3.12，rootfs 运行层没有 Python，官方脚本会用 uv 下载 python-build-standalone（USTC 该镜像可用）
