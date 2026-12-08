@@ -21,6 +21,7 @@ final class ToolsClient {
 
     private static final String API_BASE = "http://127.0.0.1:1314/api";
     private static final int TIMEOUT_MS = 15000;
+    private static final int LONG_TIMEOUT_MS = 45000;
 
     private static String credential = "";
 
@@ -36,11 +37,21 @@ final class ToolsClient {
     }
 
     static JSONObject post(String path, String plainToken) throws IOException {
-        return request("POST", path, plainToken, "{}");
+        return request("POST", path, plainToken, "{}", TIMEOUT_MS);
+    }
+
+    /** 供 AstrBot 登录这类可能等待冷启动的任务使用更长的读取超时。 */
+    static JSONObject postLong(String path, String plainToken) throws IOException {
+        return request("POST", path, plainToken, "{}", LONG_TIMEOUT_MS);
     }
 
     private static JSONObject request(String method, String path, String plainToken,
                                       String body) throws IOException {
+        return request(method, path, plainToken, body, TIMEOUT_MS);
+    }
+
+    private static JSONObject request(String method, String path, String plainToken,
+                                      String body, int timeoutMs) throws IOException {
         if (plainToken == null || plainToken.isEmpty()) {
             throw new IOException("未读取到面板令牌，请等待运行环境就绪");
         }
@@ -49,13 +60,13 @@ final class ToolsClient {
                 credential = login(plainToken);
             }
         }
-        JSONObject result = execute(method, path, body);
+        JSONObject result = execute(method, path, body, timeoutMs);
         if (result.optInt("code", -1) != 0
                 && "Unauthorized".equals(result.optString("message"))) {
             synchronized (ToolsClient.class) {
                 credential = login(plainToken);
             }
-            result = execute(method, path, body);
+            result = execute(method, path, body, timeoutMs);
         }
         if (result.optInt("code", -1) != 0) {
             throw new IOException(result.optString("message", "请求失败"));
@@ -72,7 +83,7 @@ final class ToolsClient {
         } catch (Exception e) {
             throw new IOException("登录参数无效");
         }
-        JSONObject result = execute("POST", "/auth/login", body.toString());
+        JSONObject result = execute("POST", "/auth/login", body.toString(), TIMEOUT_MS);
         if (result.optInt("code", -1) != 0) {
             throw new IOException(result.optString("message", "登录失败"));
         }
@@ -105,13 +116,13 @@ final class ToolsClient {
         }
     }
 
-    private static JSONObject execute(String method, String path, String body) throws IOException {
+    private static JSONObject execute(String method, String path, String body, int timeoutMs) throws IOException {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(API_BASE + path);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(TIMEOUT_MS);
-            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod(method);
             if (!credential.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + credential);

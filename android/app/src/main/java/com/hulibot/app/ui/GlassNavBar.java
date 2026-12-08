@@ -4,6 +4,7 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
@@ -60,6 +61,7 @@ public class GlassNavBar extends LinearLayout {
     private Bitmap backdrop;
     private Object backdropNode;
     private boolean liquidGlass;
+    private boolean backdropDark;
 
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final TextView[] labelViews = new TextView[TAB_COUNT];
@@ -134,11 +136,45 @@ public class GlassNavBar extends LinearLayout {
     public void setBackdrop(Bitmap bitmap) {
         Bitmap old = backdrop;
         backdrop = bitmap;
+        backdropDark = isDark(bitmap);
         rebuildBackdropNode();
         if (old != null && old != bitmap && !old.isRecycled()) {
             old.recycle();
         }
+        applyColors();
         invalidate();
+    }
+
+    /** 采样背景亮度，深色页面用浅色文字，避免磨砂玻璃上的深灰字看不清。 */
+    private static boolean isDark(Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            return false;
+        }
+        try {
+            int w = bitmap.getWidth();
+            int h = bitmap.getHeight();
+            if (w <= 0 || h <= 0) {
+                return false;
+            }
+            long sum = 0;
+            int count = 0;
+            for (int gy = 0; gy < 4; gy++) {
+                for (int gx = 0; gx < 4; gx++) {
+                    int x = Math.min(w - 1, (w - 1) * gx / 3);
+                    int y = Math.min(h - 1, (h - 1) * gy / 3);
+                    int color = bitmap.getPixel(x, y);
+                    if (Color.alpha(color) < 32) {
+                        continue;
+                    }
+                    sum += (Color.red(color) * 30 + Color.green(color) * 59
+                            + Color.blue(color) * 11) / 100;
+                    count++;
+                }
+            }
+            return count > 0 && sum / count < 110;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 开启后使用实时背景模糊（液态玻璃）；关闭时保持原来的柔光渐变玻璃。 */
@@ -217,8 +253,11 @@ public class GlassNavBar extends LinearLayout {
     }
 
     private void applyColors() {
+        boolean dark = liquidGlass && backdropDark;
+        int accent = dark ? 0xFF9CC7FF : Miui.ACCENT;
+        int normal = dark ? 0xFFE6EDF7 : Miui.TEXT_SECONDARY;
         for (int i = 0; i < TAB_COUNT; i++) {
-            int color = i == selected ? Miui.ACCENT : Miui.TEXT_SECONDARY;
+            int color = i == selected ? accent : normal;
             iconViews[i].setColorFilter(color);
             labelViews[i].setTextColor(color);
             labelViews[i].setTypeface(i == selected
@@ -308,13 +347,21 @@ public class GlassNavBar extends LinearLayout {
         // 液态玻璃：只铺一层很淡的染色，让背后的实时模糊透出来；
         // 普通模式继续使用接近不透明的柔光渐变，保证前景可读。
         if (drewBackdrop) {
+            // 在模糊背景上再压一层很薄的染色：浅色背景提亮通透感，
+            // 深色背景压暗并保留纹理，同时保证前景文字可读。
+            glassPaint.setShader(null);
+            glassPaint.setStyle(Paint.Style.FILL);
+            glassPaint.setColor(backdropDark ? 0x4A000000 : 0x3DFFFFFF);
+            canvas.drawRoundRect(rect, radius, radius, glassPaint);
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{0x2EFFFFFF, 0x12EAF2FF}, null, Shader.TileMode.CLAMP));
+                    backdropDark
+                            ? new int[]{0x1FFFFFFF, 0x12EAF2FF}
+                            : new int[]{0x2EFFFFFF, 0x12EAF2FF},
+                    null, Shader.TileMode.CLAMP));
         } else if (liquidGlass) {
-            // 背后是留白/纯色，模糊没有内容可显示，退回到带冷色调的液态玻璃底，
-            // 避免看起来和普通白色玻璃完全一样。
+            // 截图不可用时仍保留一点透光，让页面内容能隐约透出来。
             glassPaint.setShader(new LinearGradient(0, 0, w, h,
-                    new int[]{0xF2EDF3FF, 0xEEF1F8F2, 0xF2EDF3FF}, null,
+                    new int[]{0xE6EDF3FF, 0xE2F1F8F2, 0xE6EDF3FF}, null,
                     Shader.TileMode.CLAMP));
         } else {
             glassPaint.setShader(new LinearGradient(0, 0, 0, h,
@@ -382,7 +429,8 @@ public class GlassNavBar extends LinearLayout {
             RectF block = new RectF(indicatorCenter - blockW / 2f, iconCenterY - blockH / 2f,
                     indicatorCenter + blockW / 2f, iconCenterY + blockH / 2f);
             indicatorPaint.setStyle(Paint.Style.FILL);
-            indicatorPaint.setColor(0x1F3482FF);
+            indicatorPaint.setColor(drewBackdrop && backdropDark
+                    ? 0x3DFFFFFF : 0x1F3482FF);
             canvas.drawRoundRect(block, corner, corner, indicatorPaint);
         }
     }

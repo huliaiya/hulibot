@@ -23,6 +23,7 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.PixelCopy;
 import android.view.View;
@@ -171,6 +172,7 @@ public class MainActivity extends Activity {
     private MiuiSwitch liquidGlassSwitch;
     private boolean liquidGlass;
     private int navPixelSeq;
+    private long navBackdropWarnAt;
     private TextView privilegeStatus;
 
     private TextView updateStatus;
@@ -520,15 +522,22 @@ public class MainActivity extends Activity {
         if (width <= 0 || height <= 0) {
             return;
         }
-        int[] location = new int[2];
-        nav.getLocationInWindow(location);
-        int x = Math.max(0, location[0]);
-        int y = Math.max(0, location[1] - height);
+        int[] navLocation = new int[2];
+        int[] decorLocation = new int[2];
+        nav.getLocationOnScreen(navLocation);
+        getWindow().getDecorView().getLocationOnScreen(decorLocation);
+        int x = Math.max(0, navLocation[0] - decorLocation[0]);
+        int navTop = Math.max(0, navLocation[1] - decorLocation[1]);
         int windowWidth = getWindow().getDecorView().getWidth();
+        int windowHeight = getWindow().getDecorView().getHeight();
         if (windowWidth > 0 && x + width > windowWidth) {
             width = windowWidth - x;
         }
-        int cropHeight = Math.min(height, location[1] - y);
+        int y = Math.max(0, navTop - height);
+        int cropHeight = Math.min(height, navTop - y);
+        if (windowHeight > 0 && y + cropHeight > windowHeight) {
+            cropHeight = windowHeight - y;
+        }
         if (width <= 0 || cropHeight <= 0) {
             applySoftwareNavBackdrop();
             return;
@@ -553,6 +562,10 @@ public class MainActivity extends Activity {
                         }
                         if (result != PixelCopy.SUCCESS) {
                             dest.recycle();
+                            if (System.currentTimeMillis() - navBackdropWarnAt > 30000L) {
+                                navBackdropWarnAt = System.currentTimeMillis();
+                                Log.w("navglass", "PixelCopy 失败: " + result);
+                            }
                             applySoftwareNavBackdrop();
                             return;
                         }
@@ -564,10 +577,7 @@ public class MainActivity extends Activity {
                         } catch (Throwable ignored) {
                         }
                         dest.recycle();
-                        if (small == null || BlurUtil.isMostlyUniform(small)) {
-                            if (small != null) {
-                                small.recycle();
-                            }
+                        if (small == null) {
                             applySoftwareNavBackdrop();
                             return;
                         }
@@ -591,21 +601,12 @@ public class MainActivity extends Activity {
         }
         int x = nav.getLeft();
         int y = nav.getTop();
+        // 纯色区域也要作为背景：深色页面做出来的玻璃应是深色磨砂，
+        // 直接丢弃会让导航栏退回不透明浅色，看起来就不像液态玻璃了。
         Bitmap shot = BlurUtil.captureRegion(content, x, y, width, height, 4);
-        if (shot == null || BlurUtil.isMostlyUniform(shot)) {
-            if (shot != null) {
-                shot.recycle();
-            }
+        if (shot == null) {
             int above = Math.max(0, y - height);
-            Bitmap fallback = BlurUtil.captureRegion(content, x, above, width, height, 4);
-            if (fallback != null && !BlurUtil.isMostlyUniform(fallback)) {
-                shot = fallback;
-            } else {
-                if (fallback != null) {
-                    fallback.recycle();
-                }
-                shot = null;
-            }
+            shot = BlurUtil.captureRegion(content, x, above, width, height, 4);
         }
         nav.setBackdrop(shot);
     }
@@ -1771,7 +1772,7 @@ public class MainActivity extends Activity {
         webView.setVisibility(View.GONE);
         toolsExecutor.execute(() -> {
             try {
-                JSONObject data = ToolsClient.post("/Tools/AstrBot/open", resolveWebuiToken());
+                JSONObject data = ToolsClient.postLong("/Tools/AstrBot/open", resolveWebuiToken());
                 final String session = data.optString("session", "");
                 final String token = data.optString("token", "");
                 final String username = data.optString("username", "");
@@ -1779,13 +1780,19 @@ public class MainActivity extends Activity {
                     pendingAstrbotToken = token;
                     pendingAstrbotUser = username;
                     astrbotTokenInjected = false;
+                    CookieManager manager = CookieManager.getInstance();
+                    manager.setAcceptCookie(true);
                     if (!session.isEmpty()) {
-                        CookieManager manager = CookieManager.getInstance();
-                        manager.setAcceptCookie(true);
                         manager.setCookie(ASTRBOT_URL,
                                 "hb_astrbot=" + session + "; path=/astrbot");
-                        manager.flush();
                     }
+                    if (!token.isEmpty()) {
+                        // AstrBot 4.30 的 API 鉴权优先使用 astrbot_dashboard_jwt Cookie，
+                        // 直连 6185 时用它兜底，避免前端 token 键位变化导致未登录。
+                        manager.setCookie(ASTRBOT_DIRECT_URL, "astrbot_dashboard_jwt=" + token
+                                + "; path=/; Max-Age=604800");
+                    }
+                    manager.flush();
                     if (browserPlaceholder != null) {
                         browserPlaceholder.setVisibility(View.GONE);
                     }
@@ -1800,8 +1807,10 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (astrbotRunning) {
-                        Toast.makeText(this, "自动登录失败，已打开登录页",
-                                Toast.LENGTH_SHORT).show();
+                        String detail = shortMessage(e);
+                        Log.w("astrbot", "自动登录失败: " + detail);
+                        Toast.makeText(this, "自动登录失败：" + detail + "，已打开登录页",
+                                Toast.LENGTH_LONG).show();
                         if (browserPlaceholder != null) {
                             browserPlaceholder.setVisibility(View.GONE);
                         }

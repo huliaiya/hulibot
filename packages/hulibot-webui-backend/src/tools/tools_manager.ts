@@ -275,35 +275,89 @@ export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChu
   }
 }
 
+interface AstrbotLoginPayload {
+  status?: string;
+  message?: string;
+  data?: { token?: string; username?: string };
+}
+
+async function postAstrbotLogin (
+  path: string,
+  body: string
+): Promise<{ status: number; text: string }> {
+  const response = await fetch(`http://127.0.0.1:${ASTRBOT_PORT}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15000),
+  });
+  return { status: response.status, text: await response.text() };
+}
+
+function parseAstrbotLogin (status: number, text: string): AstrbotLoginPayload {
+  try {
+    return JSON.parse(text) as AstrbotLoginPayload;
+  } catch {
+    const snippet = text.replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(`AstrBot 登录接口返回非 JSON (HTTP ${status})${snippet ? `: ${snippet}` : ''}`);
+  }
+}
+
+// AstrBot 4.30 使用 /api/v1/auth/login，旧版本只有 /api/auth/login。
+// 冷启动时 AstrBot 可能还没完全就绪，因此对超时/5xx 再重试一轮。
 export async function loginAstrBot (): Promise<{ token: string; username: string; password: string }> {
   const credentials = getAstrBotCredentials();
   if (!credentials) {
     throw new Error('尚未安装或初始化 AstrBot');
   }
-  const response = await fetch(`http://127.0.0.1:${ASTRBOT_PORT}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      username: credentials.username,
-      password: credentials.password,
-      trust_device_flag: true,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
-  const payload = await response.json() as {
-    status?: string;
-    message?: string;
-    data?: { token?: string; username?: string };
-  };
-  const token = payload.data?.token;
-  if (!response.ok || payload.status !== 'ok' || !token) {
-    throw new Error(payload.message || `AstrBot 登录失败 (${response.status})`);
-  }
-  return {
-    token,
-    username: payload.data?.username || credentials.username,
+  const body = JSON.stringify({
+    username: credentials.username,
     password: credentials.password,
-  };
+    trust_device_flag: true,
+  });
+  let lastError: Error | null = null;
+  for (let round = 0; round < 2; round += 1) {
+    if (round > 0) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+    for (const path of ['/api/v1/auth/login', '/api/auth/login']) {
+      try {
+        const { status, text } = await postAstrbotLogin(path, body);
+        if (status === 404 || status === 405) {
+          lastError = new Error(`AstrBot 登录接口不可用 (HTTP ${status})`);
+          continue;
+        }
+        const payload = parseAstrbotLogin(status, text);
+        const token = payload.data?.token;
+        if (status >= 500) {
+          lastError = new Error(payload.message || `AstrBot 登录失败 (HTTP ${status})`);
+          break;
+        }
+        if (status === 429) {
+          throw new Error('AstrBot 登录尝试过于频繁，请稍后重试');
+        }
+        if (!token || payload.status === 'error') {
+          throw new Error(payload.message || `AstrBot 登录失败 (HTTP ${status})`);
+        }
+        return {
+          token,
+          username: payload.data?.username || credentials.username,
+          password: credentials.password,
+        };
+      } catch (e) {
+        const message = (e as Error).message;
+        if ((e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError') {
+          lastError = new Error('AstrBot 登录超时，可能仍在启动中');
+          break;
+        }
+        lastError = e as Error;
+        if (!/非 JSON|HTTP 5\d\d|超时/.test(message)) {
+          throw e;
+        }
+      }
+    }
+  }
+  throw lastError || new Error('AstrBot 登录失败');
 }
 
 export async function getToolsStatus (): Promise<ToolStatus[]> {
