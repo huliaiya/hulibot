@@ -19,6 +19,7 @@ import com.hulibot.app.ui.MiuiSwitch;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -61,6 +62,15 @@ final class NativePanel {
 
     private int currentTab = TAB_OVERVIEW;
     private boolean loading;
+    /**
+     * 加载进行中时又收到了一次渲染请求。
+     * 当前加载结束后需要补一次，否则那次请求会被丢弃。
+     */
+    private boolean pendingRender;
+    /**
+     * Activity 已销毁时置位：后台线程的回调不再更新界面。
+     */
+    private volatile boolean released;
 
     /** 缓存的实例列表，供插件/日志等段落复用当前实例信息。 */
     private final List<JSONObject> instanceCache = new ArrayList<>();
@@ -72,6 +82,16 @@ final class NativePanel {
 
     void setWebPanelOpener(WebPanelOpener opener) {
         this.webPanelOpener = opener;
+    }
+
+    /**
+     * 释放面板：Activity 销毁后调用。
+     *
+     * 后台加载线程仍然会回调主线程，这里置位后回调直接丢弃，
+     * 避免操作已经销毁的视图树。
+     */
+    void release() {
+        released = true;
     }
 
     /**
@@ -108,8 +128,16 @@ final class NativePanel {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         renderSegmentTabs();
-        render();
+        // 不在这里触发首次加载：此时 Activity 刚创建，运行环境还没就绪，
+        // 接口必然失败。等面板真正显示时再刷新。
         return root;
+    }
+
+    /**
+     * 面板变为可见时调用：触发一次数据加载。
+     */
+    void onVisible() {
+        render();
     }
 
     private void buildHeader() {
@@ -177,38 +205,91 @@ final class NativePanel {
      */
     private void render() {
         if (loading) {
+            // 已有加载在进行：记下这次请求，等当前加载结束后补一次。
+            // 否则切换分段的请求会被静默丢弃，界面停在“正在读取面板数据…”。
+            pendingRender = true;
             return;
         }
         loading = true;
+        pendingRender = false;
         body.removeAllViews();
         body.addView(loadingCard("正在读取面板数据…"));
 
         final int tab = currentTab;
         new Thread(() -> {
-            Object result;
+            LoadResult outcome;
             try {
-                result = load(tab);
+                outcome = LoadResult.success(load(tab));
             } catch (Exception e) {
-                result = e.getMessage() == null ? "读取失败" : e.getMessage();
+                outcome = LoadResult.failure(e);
             }
-            final Object payload = result;
+            final LoadResult result = outcome;
             post(() -> {
                 loading = false;
                 if (tab != currentTab) {
+                    // 加载期间用户切了分段：这次结果作废，重新按当前分段加载。
+                    if (pendingRender || tab != currentTab) {
+                        render();
+                    }
                     return;
                 }
                 body.removeAllViews();
-                if (payload instanceof Throwable) {
-                    body.addView(errorCard(String.valueOf(((Throwable) payload).getMessage())));
+                if (!result.ok) {
+                    body.addView(errorCard(result.message));
                 } else {
-                    renderTab(tab, payload);
+                    try {
+                        renderTab(tab, result.data);
+                    } catch (Exception e) {
+                        // 渲染阶段出错也不能让界面崩掉，改成展示错误卡片。
+                        body.removeAllViews();
+                        body.addView(errorCard("页面渲染失败：",
+                                e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    }
+                }
+                if (pendingRender) {
+                    pendingRender = false;
+                    render();
                 }
             });
         }).start();
     }
 
+    /**
+     * 加载结果。成功时带数据，失败时带可展示的错误信息。
+     * 不用异常对象本身做分支判断，避免强转失误。
+     */
+    private static final class LoadResult {
+        final boolean ok;
+        final Object data;
+        final String message;
+
+        private LoadResult(boolean ok, Object data, String message) {
+            this.ok = ok;
+            this.data = data;
+            this.message = message;
+        }
+
+        static LoadResult success(Object data) {
+            return new LoadResult(true, data, "");
+        }
+
+        static LoadResult failure(Exception e) {
+            String message = e.getMessage();
+            if (message == null || message.trim().isEmpty()) {
+                message = e.getClass().getSimpleName();
+            }
+            return new LoadResult(false, null, message);
+        }
+    }
+
     private Object load(int tab) throws Exception {
         String token = tokenProvider.token();
+        if (token == null || token.isEmpty()) {
+            // 运行环境还没起来时读不到令牌，这是启动阶段的正常状态，
+            // 给一条能指导下一步的提示，而不是笼统的“读取失败”。
+            throw new IOException("运行环境尚未就绪，读取不到面板令牌。"
+                    + "请先在首页启动运行环境，等待面板启动完成后再查看。");
+        }
         switch (tab) {
             case TAB_INSTANCES:
                 return PanelClient.instances(token);
@@ -825,9 +906,18 @@ final class NativePanel {
     }
 
     private void post(Runnable action) {
+        if (released) {
+            // Activity 已销毁：不再触碰视图树。
+            return;
+        }
         android.os.Handler handler = new android.os.Handler(
                 android.os.Looper.getMainLooper());
-        handler.post(action);
+        handler.post(() -> {
+            if (released) {
+                return;
+            }
+            action.run();
+        });
     }
 
     private TextView value(JSONObject source, String key, String fallback) {
@@ -859,8 +949,18 @@ final class NativePanel {
     }
 
     private LinearLayout errorCard(String message) {
+        return errorCard("读取失败：", message);
+    }
+
+    /**
+     * 展示一条错误信息。
+     *
+     * @param message 完整文案，由调用方决定前缀，区分“读取失败”和“渲染失败”。
+     */
+    private LinearLayout errorCard(String title, String detail) {
         LinearLayout card = Miui.card(context);
-        TextView view = Miui.text(context, "读取失败：" + message, 14, Miui.DANGER, false);
+        TextView view = Miui.text(context, title + (detail == null || detail.isEmpty() ? "" : detail),
+                14, Miui.DANGER, false);
         view.setPadding(Miui.dp(context, 18), Miui.dp(context, 20),
                 Miui.dp(context, 18), Miui.dp(context, 20));
         card.addView(view);

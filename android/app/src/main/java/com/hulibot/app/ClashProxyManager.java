@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 内置 Clash（mihomo）代理管理器。
@@ -58,8 +59,8 @@ final class ClashProxyManager {
     private static volatile Process process;
     private static volatile boolean ready;
     private static volatile String status = "未启用";
-    private static ScheduledExecutorService rotateExecutor;
-    private static ScheduledExecutorService healthExecutor;
+    private static volatile ScheduledExecutorService rotateExecutor;
+    private static volatile ScheduledExecutorService healthExecutor;
     private static volatile int healthFailures = 0;
     private static final Random RANDOM = new Random();
 
@@ -111,7 +112,39 @@ final class ClashProxyManager {
         return p != null && p.isAlive() && ready;
     }
 
-    static synchronized void start(Context context) {
+    /**
+     * 启动/停止的串行化锁。
+     *
+     * 只用于保证同时刻只有一个 start 在跑，不加在 stop 上：
+     * stop 必须在 start 等待内核就绪时也能立刻把进程杀掉，
+     * 否则主线程会为了等锁而卡住二十秒（ANR）。
+     */
+    private static final Object START_LOCK = new Object();
+
+    /**
+     * 进程字段的短临界区。临界区里只做字段交换，不做任何阻塞操作。
+     */
+    private static final Object PROCESS_LOCK = new Object();
+
+    /**
+     * 启停代次计数。
+     *
+     * start() 内部会等待内核就绪（最长 20 秒），这期间 stop() 必须能把这次启动作废，
+     * 否则 stop() 刚杀掉进程，正在等待的 start() 醒来后又会写回 ready=true、
+     * 重启轮换与健康检查线程，并覆盖 stop 设置的状态文字。
+     * 每次 stop() 递增该计数，start() 在关键节点检查自己持有的代次是否仍然有效。
+     */
+    private static final AtomicInteger GENERATION = new AtomicInteger(0);
+
+    static void start(Context context) {
+        synchronized (START_LOCK) {
+            startInternal(context);
+        }
+    }
+
+    private static void startInternal(Context context) {
+        // 本次启动的代次快照：后续任何 stop() 都会让这个快照失效。
+        final int generation = GENERATION.get();
         stopProcess();
         if (!isEnabled(context)) {
             status = "未启用";
@@ -165,11 +198,22 @@ final class ClashProxyManager {
             builder.directory(dir);
             builder.redirectErrorStream(true);
             Process p = builder.start();
-            process = p;
+            synchronized (PROCESS_LOCK) {
+                process = p;
+            }
             pumpLogs(context, p);
             if (!waitReady(context, 20_000L)) {
+                if (GENERATION.get() != generation) {
+                    // 等待期间用户已经停掉了 Clash，不要覆盖状态。
+                    return;
+                }
                 status = "Clash 启动超时";
                 RuntimeLog.append(context, "[clash] 启动超时，请检查订阅是否可用");
+                stopProcess();
+                return;
+            }
+            if (GENERATION.get() != generation) {
+                // 等待期间被 stop() 作废：直接收尾，不写状态也不重启后台线程。
                 stopProcess();
                 return;
             }
@@ -177,28 +221,40 @@ final class ClashProxyManager {
             status = "运行中 · 127.0.0.1:" + MIXED_PORT;
             RuntimeLog.append(context, "[clash] 内核已就绪，本地代理端口 " + MIXED_PORT);
             applySelectedNode(context);
+            if (GENERATION.get() != generation) {
+                stopProcess();
+                return;
+            }
             startRotation(context);
             startHealthWatchdog(context);
         } catch (Throwable t) {
+            if (GENERATION.get() != generation) {
+                return;
+            }
             status = "Clash 启动失败：" + t.getMessage();
-            RuntimeLog.append(context, "[clash] 启动失败: " + t);
+            RuntimeLog.append(context, "[clash] Clash 启动失败: " + t);
             stopProcess();
         }
     }
 
-    static synchronized void stop(Context context) {
+    static void stop(Context context) {
+        // 递增代次，让正在等待内核就绪的 start() 立刻作废。
+        GENERATION.incrementAndGet();
         stopProcess();
         if (context != null) {
             status = isEnabled(context) ? "已停止" : "未启用";
         }
     }
 
-    private static synchronized void stopProcess() {
+    private static void stopProcess() {
         stopRotation();
         stopHealthWatchdog();
         ready = false;
-        Process p = process;
-        process = null;
+        Process p;
+        synchronized (PROCESS_LOCK) {
+            p = process;
+            process = null;
+        }
         if (p != null) {
             p.destroy();
             try {
@@ -212,7 +268,7 @@ final class ClashProxyManager {
         }
     }
 
-    static synchronized void restart(Context context) {
+    static void restart(Context context) {
         start(context);
     }
 
@@ -319,12 +375,15 @@ final class ClashProxyManager {
     private static void startRotation(Context context) {
         final Context app = context.getApplicationContext();
         stopRotation();
-        rotateExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "hulibot-clash-rotate");
             thread.setDaemon(true);
             return thread;
         });
-        rotateExecutor.scheduleWithFixedDelay(() -> {
+        synchronized (PROCESS_LOCK) {
+            rotateExecutor = executor;
+        }
+        executor.scheduleWithFixedDelay(() -> {
             try {
                 if (!isActive() || !isAutoRotate(app)) {
                     return;
@@ -355,8 +414,12 @@ final class ClashProxyManager {
     }
 
     private static void stopRotation() {
-        ScheduledExecutorService executor = rotateExecutor;
-        rotateExecutor = null;
+        // 原子地取出并清空，避免与 startRotation 并发时漏掉刚装上的执行器。
+        ScheduledExecutorService executor;
+        synchronized (PROCESS_LOCK) {
+            executor = rotateExecutor;
+            rotateExecutor = null;
+        }
         if (executor != null) {
             executor.shutdownNow();
         }
@@ -371,12 +434,15 @@ final class ClashProxyManager {
         final Context app = context.getApplicationContext();
         stopHealthWatchdog();
         healthFailures = 0;
-        healthExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "hulibot-clash-health");
             thread.setDaemon(true);
             return thread;
         });
-        healthExecutor.scheduleWithFixedDelay(() -> {
+        synchronized (PROCESS_LOCK) {
+            healthExecutor = executor;
+        }
+        executor.scheduleWithFixedDelay(() -> {
             try {
                 if (!isActive()) {
                     return;
@@ -412,8 +478,12 @@ final class ClashProxyManager {
     }
 
     private static void stopHealthWatchdog() {
-        ScheduledExecutorService executor = healthExecutor;
-        healthExecutor = null;
+        // 同 stopRotation：原子取出，避免漏关。
+        ScheduledExecutorService executor;
+        synchronized (PROCESS_LOCK) {
+            executor = healthExecutor;
+            healthExecutor = null;
+        }
         if (executor != null) {
             executor.shutdownNow();
         }

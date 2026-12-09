@@ -23,6 +23,9 @@ final class ProotLauncher {
 
     /** 启动 hulibot 运行环境：执行 rootfs 内的 /start.sh。 */
     static Process start(Context context, File rootfs) throws IOException {
+        // 日志泵线程是守护线程，生命周期与进程一致。这里必须用 Application 上下文，
+        // 否则会一直持有调用方（可能是 Activity），造成 Activity 泄漏。
+        final Context logContext = context.getApplicationContext();
         List<String> cmd = buildCommand(context, rootfs, "/root", "xterm-256color",
                 Arrays.asList("/bin/sh", "/start.sh"));
         Process process = startProcess(context, cmd);
@@ -32,7 +35,7 @@ final class ProotLauncher {
                     process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    RuntimeLog.append(context, line);
+                    RuntimeLog.append(logContext, line);
                 }
             } catch (Exception ignored) {
             }

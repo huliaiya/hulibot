@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -92,9 +93,19 @@ final class RootfsInstaller {
                     ensureDir(target);
                     applyMode(target, entry.getMode(), true);
                 } else if (entry.isSymbolicLink()) {
+                    String linkName = entry.getLinkName();
+                    if (linkName == null || linkName.trim().isEmpty()) {
+                        // 缺少链接目标的条目直接跳过：Paths.get(null) 会抛空指针。
+                        continue;
+                    }
+                    // 链接目标必须留在 rootfs 内部，否则容器内的写入会落到宿主目录上。
+                    if (!isSafeLinkTarget(destCanonical, target, linkName)) {
+                        RuntimeLog.append(context, "[install] 跳过指向 rootfs 外部的符号链接：" + linkName);
+                        continue;
+                    }
                     ensureParent(target);
                     Files.deleteIfExists(target.toPath());
-                    Files.createSymbolicLink(target.toPath(), Paths.get(entry.getLinkName()));
+                    Files.createSymbolicLink(target.toPath(), Paths.get(linkName));
                 } else if (entry.isLink()) {
                     Files.deleteIfExists(target.toPath());
                     hardLinks.add(entry);
@@ -159,7 +170,13 @@ final class RootfsInstaller {
         if (normalized.isEmpty()) {
             return null;
         }
-        Path relative = Paths.get(normalized).normalize();
+        Path relative;
+        try {
+            relative = Paths.get(normalized).normalize();
+        } catch (InvalidPathException e) {
+            // 路径含非法字符：直接判定为不安全条目。
+            return null;
+        }
         if (relative.toString().isEmpty() || relative.startsWith("..")) {
             return null;
         }
@@ -179,6 +196,69 @@ final class RootfsInstaller {
         if (parent != null) {
             ensureDir(parent);
         }
+    }
+
+    /**
+     * 判断符号链接的目标是否安全。
+     *
+     * 关键点：链接是在 proot 容器里解析的，语义与宿主机不同。
+     * - 相对链接（etc/ssl/certs/x.0 -> x.pem）按链接自己所在的目录解析，
+     *   指向的仍然是 rootfs 内部。
+     * - 绝对链接（var/run -> /run）在 proot 里解析为容器根目录下的 /run，
+     *   也就是 rootfs 内部的 /run。
+     *
+     * 因此这里用纯词法的方式判断“向上跳的层数”，不用宿主的 getCanonicalPath()：
+     * 宿主解析会把容器内部的绝对符号链接（如 etc/ssl/certs/*.pem -> /usr/share/...）
+     * 错误地当成宿主路径，导致大量正常条目被误判为越界。
+     *
+     * @param root     rootfs 根目录
+     * @param link     链接自身将要创建的位置
+     * @param linkName 链接目标原文
+     */
+    private static boolean isSafeLinkTarget(File root, File link, String linkName) {
+        String normalized = linkName.replace('\\', '/');
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        if (normalized.startsWith("/")) {
+            // 绝对链接：proot 解析到容器根目录，等价于 rootfs 内部，永远安全。
+            return true;
+        }
+        // 相对链接：从链接所在目录出发，逐段计算向上跳的层数。
+        // 允许跳到 rootfs 根目录为止；再往上就指向宿主目录，必须拒绝。
+        File parent = link.getParentFile();
+        if (parent == null) {
+            return false;
+        }
+        String rootPath = root.getPath();
+        String current = parent.getPath();
+        // 从链接所在目录到 rootfs 根的深度（按路径段计）。
+        int depth = 0;
+        if (current.equals(rootPath)) {
+            // 链接就放在 rootfs 根目录下：深度为 0。
+            depth = 0;
+        } else if (current.startsWith(rootPath + File.separator)) {
+            String rest = current.substring(rootPath.length() + 1);
+            depth = rest.isEmpty() ? 0 : rest.split("/").length;
+        } else {
+            // 链接所在目录不在 rootfs 内：无法保证安全。
+            return false;
+        }
+        for (String segment : normalized.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment)) {
+                continue;
+            }
+            if ("..".equals(segment)) {
+                depth--;
+                if (depth < 0) {
+                    // 跳出了 rootfs 根目录。
+                    return false;
+                }
+                continue;
+            }
+            depth++;
+        }
+        return true;
     }
 
     private static void ensureDir(File dir) throws IOException {

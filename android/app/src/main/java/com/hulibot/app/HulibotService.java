@@ -205,8 +205,11 @@ public class HulibotService extends Service {
                 }
                 NetworkDns.sync(this, rootfs);
                 runtimeProcess = ProotLauncher.start(this, rootfs);
+                // 用局部变量持有进程：shutdownNow() 会把共享字段置空，
+                // 直接用字段 waitFor() 会在竞态下抛空指针。
+                Process started = runtimeProcess;
                 setStatus(this, "环境进程已启动，等待面板端口 " + WEBUI_PORT + "…");
-                int code = runtimeProcess.waitFor();
+                int code = started.waitFor();
                 runtimeExpected = false;
                 webUiReady = false;
                 runtimeStartedAt = 0L;

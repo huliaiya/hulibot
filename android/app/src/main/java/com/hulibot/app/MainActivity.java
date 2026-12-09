@@ -56,6 +56,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 
 /**
@@ -92,6 +93,10 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private WebView webView;
+    /**
+     * WebView 是否已经释放。释放后不能再对实例做任何调用。
+     */
+    private boolean webViewReleased;
     private GlassNavBar nav;
     private FrameLayout content;
     private FrameLayout homePage;
@@ -134,7 +139,7 @@ public class MainActivity extends Activity {
     private OutputStream terminalStdin;
     private Thread terminalReader;
     private final TerminalSanitizer terminalSanitizer = new TerminalSanitizer();
-    private boolean terminalFlushScheduled;
+    private volatile boolean terminalFlushScheduled;
     private volatile boolean terminalStarting;
 
     private TextView terminalShellTab;
@@ -143,7 +148,7 @@ public class MainActivity extends Activity {
     private View terminalQuickRow;
     private boolean terminalLogMode;
     private final StringBuilder astrbotLogBuffer = new StringBuilder();
-    private int astrbotLogOffset;
+    private volatile int astrbotLogOffset;
     private String astrbotInstallJobId = "";
     private boolean astrbotLogPolling;
     private boolean astrbotJobFinished = true;
@@ -211,6 +216,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 先装全局异常处理器：后续任何初始化阶段的崩溃都要留下堆栈。
+        CrashHandler.install(this);
         updateManager = new UpdateManager(this);
         pendingUpdateApk = UpdateManager.consumePendingApk(this);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -315,12 +322,106 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // 先停掉所有自续的轮询链，避免它们在 Activity 销毁后继续向已关闭的线程池提交任务。
+        astrbotLogPolling = false;
+        astrbotJobFinished = true;
         stopTerminalSession();
         clashExecutor.shutdownNow();
         toolsExecutor.shutdownNow();
         handler.removeCallbacks(vpnWatchdog);
         handler.removeCallbacksAndMessages(null);
+        if (updateManager != null) {
+            updateManager.cancel();
+        }
+        if (nativePanel != null) {
+            nativePanel.release();
+        }
+        releaseWebView();
         super.onDestroy();
+    }
+
+    /**
+     * 安全地向线程池提交任务。
+     *
+     * Activity 销毁后线程池会被关闭，此时 submit 会抛 RejectedExecutionException，
+     * 直接把主线程带崩。这里统一吞掉并丢弃过期任务。
+     */
+    private void submitTools(Runnable task) {
+        if (destroyed || toolsExecutor.isShutdown()) {
+            return;
+        }
+        try {
+            toolsExecutor.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // 销毁竞态：线程池刚关闭，任务直接丢弃。
+        }
+    }
+
+    private void submitClash(Runnable task) {
+        if (destroyed || clashExecutor.isShutdown()) {
+            return;
+        }
+        try {
+            clashExecutor.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // 销毁竞态：线程池刚关闭，任务直接丢弃。
+        }
+    }
+
+/**
+     * 释放 WebView：先从视图树摘掉，再停止加载并销毁，避免 Activity 与渲染进程泄漏。
+ *
+     * 释放后字段仍指向已销毁的实例，只靠 null 判断挡不住"用已销毁对象"的问题：
+     * onDestroy 之后仍可能有异步回调碰到它，而已销毁的 WebView 上调用
+ * loadUrl / setVisibility / canGoBack 会抛异常或行为异常。
+ * 因此用 released 标记，所有使用点都要先判断它。
+ */
+    private void releaseWebView() {
+        if (webViewReleased) {
+            return;
+        }
+        webViewReleased = true;
+        WebView target = webView;
+        if (target == null) {
+            return;
+        }
+        try {
+            if (browserPage != null) {
+                browserPage.removeView(target);
+            }
+            target.stopLoading();
+            target.loadUrl("about:blank");
+            target.setWebChromeClient(null);
+            target.setWebViewClient(null);
+            target.destroy();
+        } catch (Throwable ignored) {
+            // 销毁过程中的异常不影响退出流程。
+        }
+    }
+
+    /**
+     * 取一个可用的 WebView。已释放时返回 null，调用方需要自己处理。
+     */
+    private WebView usableWebView() {
+        return webViewReleased ? null : webView;
+    }
+
+    /**
+     * 安全地回到主线程执行。
+     *
+     * Activity 销毁后回调再更新界面会碰到已销毁的视图树，
+     * 这里统一丢弃过期任务。
+     */
+    private void postOnUi(Runnable action) {
+        if (destroyed) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (destroyed) {
+                return;
+            }
+            action.run();
+        });
     }
 
     private void checkForUpdates() {
@@ -473,11 +574,14 @@ public class MainActivity extends Activity {
             return;
         }
         int inset = navHeight + Miui.dp(this, 16);
-        if (webView != null) {
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) webView.getLayoutParams();
+        // 布局变化监听在 Activity 销毁后仍可能触发，这里必须用 usableWebView()，
+        // 否则会碰到已销毁的 WebView 实例。
+        WebView web = usableWebView();
+        if (web != null) {
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) web.getLayoutParams();
             if (params.bottomMargin != inset) {
                 params.bottomMargin = inset;
-                webView.setLayoutParams(params);
+                web.setLayoutParams(params);
             }
         }
         if (terminalMain != null && terminalMain.getPaddingBottom() != inset) {
@@ -1170,7 +1274,7 @@ public class MainActivity extends Activity {
                 astrbotLogPolling = false;
                 return;
             }
-            toolsExecutor.execute(() -> {
+            submitTools(() -> {
                 try {
                     if (!astrbotJobFinished && !astrbotInstallJobId.isEmpty()) {
                         JSONObject job = ToolsClient.get(
@@ -1179,7 +1283,7 @@ public class MainActivity extends Activity {
                         final String status = job.optString("status", "");
                         final String error = job.optString("error", "");
                         final boolean done = !"running".equals(status);
-                        runOnUiThread(() -> {
+                        postOnUi(() -> {
                             astrbotLogBuffer.setLength(0);
                             appendAstrbotLog(log);
                             if (status.isEmpty()) {
@@ -1203,7 +1307,7 @@ public class MainActivity extends Activity {
                         final int next = data.optInt("next", astrbotLogOffset);
                         final boolean exists = data.optInt("size", 0) > 0;
                         astrbotLogOffset = next;
-                        runOnUiThread(() -> {
+                        postOnUi(() -> {
                             if (!text.isEmpty()) {
                                 appendAstrbotLog(text);
                                 renderAstrbotLog();
@@ -1217,7 +1321,7 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                     // 网络抖动时静默重试，避免刷屏
                 }
-                if (astrbotLogPolling) {
+                if (astrbotLogPolling && !destroyed) {
                     handler.postDelayed(this, 1200L);
                 }
             });
@@ -1281,7 +1385,7 @@ public class MainActivity extends Activity {
                 }
                 final Process active = process;
                 OutputStream stdin = active.getOutputStream();
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     terminalProcess = active;
                     terminalStdin = stdin;
                     terminalStarting = false;
@@ -1302,7 +1406,7 @@ public class MainActivity extends Activity {
                 terminalReader.setDaemon(true);
                 terminalReader.start();
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     terminalStarting = false;
                     if (terminalStatusView != null) {
                         terminalStatusView.setText("连接失败");
@@ -1330,6 +1434,9 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         handler.post(() -> {
+            if (destroyed) {
+                return;
+            }
             if (terminalProcess == process) {
                 terminalProcess = null;
                 terminalStdin = null;
@@ -1449,7 +1556,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (!webLoaded) {
-            webView.setVisibility(View.GONE);
+            WebView web = usableWebView();
+            if (web != null) {
+                web.setVisibility(View.GONE);
+            }
             if (nativePanelView != null) {
                 nativePanelView.setVisibility(View.GONE);
             }
@@ -1512,13 +1622,17 @@ public class MainActivity extends Activity {
             browserReload.setVisibility(View.GONE);
         }
         if ("astrbot".equals(currentWebUi)) {
-            webView.setVisibility(View.VISIBLE);
+            WebView web = usableWebView();
+            if (web != null) {
+                web.setVisibility(View.VISIBLE);
+            }
             if (nativePanelView != null) {
                 nativePanelView.setVisibility(View.GONE);
             }
         } else {
             currentWebUi = "panel";
-            showNativePanel();
+            // 周期性的 openBrowser 不重新拉数据：面板数据由 onVisible 的可见性判断控制。
+            showNativePanel(false);
         }
         if (browserSwitchButton != null) {
             browserSwitchButton.setVisibility(View.VISIBLE);
@@ -1545,8 +1659,9 @@ public class MainActivity extends Activity {
                             "请先在设置页安装并启动 AstrBot", Toast.LENGTH_SHORT).show()),
                     webUiCardParams());
         }
-        if (webView != null) {
-            webView.setVisibility(View.GONE);
+        WebView web = usableWebView();
+        if (web != null) {
+            web.setVisibility(View.GONE);
         }
         if (nativePanelView != null) {
             nativePanelView.setVisibility(View.GONE);
@@ -1621,14 +1736,17 @@ public class MainActivity extends Activity {
         } else {
             // hulibot 面板走原生界面，不再加载网页。
             currentWebUi = "panel";
-            showNativePanel();
+            showNativePanel(true);
         }
     }
 
     /**
      * 显示原生面板：隐藏 WebView 与占位层，把原生面板露出来。
+     *
+     * @param reload 是否重新拉取数据。周期性的 openBrowser 调用传 false，
+     *               避免每 1.5 秒都打一轮接口。
      */
-    private void showNativePanel() {
+    private void showNativePanel(boolean reload) {
         if (browserPlaceholder != null) {
             browserPlaceholder.setVisibility(View.GONE);
         }
@@ -1638,10 +1756,18 @@ public class MainActivity extends Activity {
         if (browserReload != null) {
             browserReload.setVisibility(View.GONE);
         }
+        boolean wasHidden = nativePanelView != null
+                && nativePanelView.getVisibility() != View.VISIBLE;
         if (nativePanelView != null) {
             nativePanelView.setVisibility(View.VISIBLE);
         }
-        webView.setVisibility(View.GONE);
+        if (nativePanel != null && (reload || wasHidden)) {
+            nativePanel.onVisible();
+        }
+        WebView web = usableWebView();
+        if (web != null) {
+            web.setVisibility(View.GONE);
+        }
     }
 
     private void openAstrbotWebUi() {
@@ -1661,14 +1787,17 @@ public class MainActivity extends Activity {
         if (browserReload != null) {
             browserReload.setVisibility(View.GONE);
         }
-        webView.setVisibility(View.GONE);
-        toolsExecutor.execute(() -> {
+        WebView web = usableWebView();
+        if (web != null) {
+            web.setVisibility(View.GONE);
+        }
+        submitTools(() -> {
             try {
                 JSONObject data = ToolsClient.postLong("/Tools/AstrBot/open", resolveWebuiToken());
                 final String session = data.optString("session", "");
                 final String token = data.optString("token", "");
                 final String username = data.optString("username", "");
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     pendingAstrbotToken = token;
                     pendingAstrbotUser = username;
                     astrbotTokenInjected = false;
@@ -1691,13 +1820,16 @@ public class MainActivity extends Activity {
                     if (browserHint != null) {
                         browserHint.setVisibility(View.GONE);
                     }
-                    webView.setVisibility(View.VISIBLE);
-                    // 直接打开 AstrBot 自己的端口，避免 /astrbot/ 反向代理的路径前缀
-                    // 把前端路由带回到 hulibot 面板。AstrBot 由本应用配置为仅监听 127.0.0.1。
-                    webView.loadUrl(ASTRBOT_DIRECT_URL);
+                    WebView astrbotWeb = usableWebView();
+                    if (astrbotWeb != null) {
+                        astrbotWeb.setVisibility(View.VISIBLE);
+                        // 直接打开 AstrBot 自己的端口，避免 /astrbot/ 反向代理的路径前缀
+                        // 把前端路由带回到 hulibot 面板。AstrBot 由本应用配置为仅监听 127.0.0.1。
+                        astrbotWeb.loadUrl(ASTRBOT_DIRECT_URL);
+                    }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     if (astrbotRunning) {
                         String detail = shortMessage(e);
                         Log.w("astrbot", "自动登录失败: " + detail);
@@ -1709,11 +1841,17 @@ public class MainActivity extends Activity {
                         if (browserHint != null) {
                             browserHint.setVisibility(View.GONE);
                         }
-                        webView.setVisibility(View.VISIBLE);
-                        webView.loadUrl(ASTRBOT_DIRECT_URL);
+                        WebView loginWeb = usableWebView();
+                        if (loginWeb != null) {
+                            loginWeb.setVisibility(View.VISIBLE);
+                            loginWeb.loadUrl(ASTRBOT_DIRECT_URL);
+                        }
                         return;
                     }
-                    webView.setVisibility(View.GONE);
+                    WebView failedWeb = usableWebView();
+                    if (failedWeb != null) {
+                        failedWeb.setVisibility(View.GONE);
+                    }
                     if (browserPlaceholder != null) {
                         browserPlaceholder.setVisibility(View.VISIBLE);
                     }
@@ -1731,7 +1869,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshBrowserToolsStatus(Runnable after) {
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             boolean ok = false;
             boolean installed = false;
             boolean running = false;
@@ -1754,7 +1892,7 @@ public class MainActivity extends Activity {
             final boolean finalOk = ok;
             final boolean finalInstalled = installed;
             final boolean finalRunning = running;
-            runOnUiThread(() -> {
+            postOnUi(() -> {
                 if (finalOk) {
                     astrbotInstalled = finalInstalled;
                     astrbotRunning = finalRunning;
@@ -2055,9 +2193,9 @@ public class MainActivity extends Activity {
                     ClashProxyManager.setEnabled(this, checked);
                     if (checked) {
                         setClashStatus("正在启动内置代理…");
-                        clashExecutor.execute(() -> {
+                        submitClash(() -> {
                             ClashProxyManager.restart(this);
-                            runOnUiThread(() -> {
+                            postOnUi(() -> {
                                 refreshClashUi();
                                 if (!wasEnabled) {
                                     restartRuntime();
@@ -2065,9 +2203,9 @@ public class MainActivity extends Activity {
                             });
                         });
                     } else {
-                        clashExecutor.execute(() -> {
+                        submitClash(() -> {
                             ClashProxyManager.stop(this);
-                            runOnUiThread(() -> {
+                            postOnUi(() -> {
                                 refreshClashUi();
                                 if (wasEnabled) {
                                     restartRuntime();
@@ -2176,7 +2314,7 @@ public class MainActivity extends Activity {
         clashBusy = true;
         final boolean wasEnabled = ClashProxyManager.isEnabled(this);
         setClashStatus("正在下载并校验 Clash 订阅…");
-        clashExecutor.execute(() -> {
+        submitClash(() -> {
             try {
                 ClashProxyManager.updateSubscription(this, url);
                 ClashProxyManager.setSubscription(this, url);
@@ -2184,7 +2322,7 @@ public class MainActivity extends Activity {
                 ClashProxyManager.restart(this);
                 String result = ClashProxyManager.status();
                 List<String> nodes = ClashProxyManager.listNodes(this);
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     clashBusy = false;
                     refreshClashUi();
                     setClashStatus(result + (nodes.isEmpty() ? " · 未读取到节点" : " · 节点 " + nodes.size() + " 个"));
@@ -2194,7 +2332,7 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     clashBusy = false;
                     setClashStatus("订阅失败：" + e.getMessage());
                     Toast.makeText(this, "订阅失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -2213,10 +2351,10 @@ public class MainActivity extends Activity {
         }
         clashBusy = true;
         setClashStatus("正在读取订阅节点…");
-        clashExecutor.execute(() -> {
+        submitClash(() -> {
             List<String> nodes = ClashProxyManager.listNodes(this);
             String current = ClashProxyManager.currentNode(this);
-            runOnUiThread(() -> {
+            postOnUi(() -> {
                 clashBusy = false;
                 if (nodes.isEmpty()) {
                     setClashStatus("未读取到节点，请检查订阅或稍后重试");
@@ -2237,9 +2375,9 @@ public class MainActivity extends Activity {
                             String node = items[which];
                             dialog.dismiss();
                             setClashStatus("正在切换到 " + node + "…");
-                            clashExecutor.execute(() -> {
+                            submitClash(() -> {
                                 boolean ok = ClashProxyManager.selectNode(this, node);
-                                runOnUiThread(() -> {
+                                postOnUi(() -> {
                                     refreshClashUi();
                                     setClashStatus(ok ? "已切换节点：" + node : "切换节点失败，请重试");
                                 });
@@ -2321,7 +2459,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshAstrbotStatus() {
-        if (astrbotStatusView == null) {
+        if (destroyed || astrbotStatusView == null) {
             return;
         }
         if (toolsBusy) {
@@ -2340,7 +2478,7 @@ public class MainActivity extends Activity {
             return;
         }
         lastToolsRefresh = now;
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             try {
                 JSONObject data = ToolsClient.get("/Tools", resolveWebuiToken());
                 JSONArray tools = data.optJSONArray("tools");
@@ -2358,9 +2496,9 @@ public class MainActivity extends Activity {
                 }
                 final boolean finalInstalled = installed;
                 final boolean finalRunning = running;
-                runOnUiThread(() -> applyAstrbotStatus(finalInstalled, finalRunning));
+                postOnUi(() -> applyAstrbotStatus(finalInstalled, finalRunning));
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("检测失败：" + shortMessage(e));
                     }
@@ -2414,19 +2552,19 @@ public class MainActivity extends Activity {
             astrbotStatusView.setText("准备安装…");
         }
         showAstrbotLog("正在下载并运行 AstrBot 官方安装脚本，首次安装可能需要数分钟…");
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             try {
                 JSONObject data = ToolsClient.post("/Tools/astrbot/install", resolveWebuiToken());
                 String jobId = data.optString("jobId", "");
                 if (jobId.isEmpty()) {
                     throw new IllegalStateException("安装接口未返回任务 ID");
                 }
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     beginAstrbotInstallLog(jobId);
                     pollAstrbotJob(jobId);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("安装失败");
@@ -2439,13 +2577,16 @@ public class MainActivity extends Activity {
     }
 
     private void pollAstrbotJob(String jobId) {
-        toolsExecutor.execute(() -> {
+        if (destroyed) {
+            return;
+        }
+        submitTools(() -> {
             try {
                 JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
                 String status = job.optString("status", "");
                 String log = job.optString("log", "");
                 String error = job.optString("error", "");
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     showAstrbotLog(lastLines(log, 6));
                     if ("running".equals(status)) {
                         if (astrbotStatusView != null) {
@@ -2476,7 +2617,7 @@ public class MainActivity extends Activity {
                     refreshAstrbotStatus();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("安装状态读取失败");
@@ -2501,11 +2642,11 @@ public class MainActivity extends Activity {
         if (astrbotStatusView != null) {
             astrbotStatusView.setText("启动中…");
         }
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             try {
                 JSONObject data = ToolsClient.post("/Tools/astrbot/start", resolveWebuiToken());
                 String message = data.optString("message", "已发送启动命令");
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     lastToolsRefresh = 0;
                     if (astrbotStatusView != null) {
@@ -2516,7 +2657,7 @@ public class MainActivity extends Activity {
                     handler.postDelayed(this::refreshAstrbotStatus, 1500L);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("启动失败");
@@ -2539,11 +2680,11 @@ public class MainActivity extends Activity {
         if (astrbotStatusView != null) {
             astrbotStatusView.setText("正在停止…");
         }
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             try {
                 JSONObject data = ToolsClient.post("/Tools/astrbot/stop", resolveWebuiToken());
                 String message = data.optString("message", "AstrBot 已停止");
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     lastToolsRefresh = 0;
                     if (astrbotStatusView != null) {
@@ -2554,7 +2695,7 @@ public class MainActivity extends Activity {
                     handler.postDelayed(this::refreshAstrbotStatus, 1200L);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                postOnUi(() -> {
                     toolsBusy = false;
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("停止失败");
@@ -2571,7 +2712,7 @@ public class MainActivity extends Activity {
             return;
         }
         astrbotAutoStarted = true;
-        toolsExecutor.execute(() -> {
+        submitTools(() -> {
             try {
                 String token = resolveWebuiToken();
                 JSONObject data = ToolsClient.get("/Tools", token);
@@ -2639,7 +2780,7 @@ public class MainActivity extends Activity {
     }
 
     private void clearLogs() {
-        RuntimeLog.clear(this);
+        RuntimeLog.clearAsync(this);
         lastLog = "";
         tick();
         Toast.makeText(this, "日志已清空", Toast.LENGTH_SHORT).show();
@@ -2702,6 +2843,10 @@ public class MainActivity extends Activity {
             String log = onHome ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
             handler.post(() -> {
                 ticking = false;
+                if (destroyed) {
+                    // Activity 已销毁：不再更新界面，也不再续期轮询。
+                    return;
+                }
                 if (onHome) {
                     applyLog(log);
                 }
@@ -2840,7 +2985,7 @@ public class MainActivity extends Activity {
     }
 
     private void restartRuntime() {
-        RuntimeLog.append(this, "[app] 用户请求重启运行环境");
+        RuntimeLog.appendAsync(this, "[app] 用户请求重启运行环境");
         stopService(new Intent(this, HulibotService.class));
         stopTerminalSession();
         webLoaded = false;
@@ -2851,8 +2996,11 @@ public class MainActivity extends Activity {
         ToolsClient.resetCredential();
         webuiToken = "";
         startedAt = System.currentTimeMillis();
-        webView.loadUrl("about:blank");
-        webView.setVisibility(View.GONE);
+        WebView web = usableWebView();
+        if (web != null) {
+            web.loadUrl("about:blank");
+            web.setVisibility(View.GONE);
+        }
         if (terminalStatusView != null) {
             terminalStatusView.setText("等待连接");
         }
@@ -2964,8 +3112,8 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         // 只有 AstrBot 这类网页面板才有后退栈；原生面板由分段切换自行管理。
         if (currentTab == 1 && "astrbot".equals(currentWebUi)
-                && webView != null && webView.canGoBack()) {
-            webView.goBack();
+                && usableWebView() != null && usableWebView().canGoBack()) {
+            usableWebView().goBack();
             return;
         }
         if (currentTab != 0) {

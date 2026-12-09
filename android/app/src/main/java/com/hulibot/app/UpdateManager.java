@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 
 import androidx.core.content.FileProvider;
 
@@ -20,6 +21,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -59,6 +61,7 @@ public final class UpdateManager {
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean running;
+    private volatile boolean cancelled;
 
     public UpdateManager(Context context) {
         this.context = context.getApplicationContext();
@@ -75,6 +78,24 @@ public final class UpdateManager {
 
     public boolean isRunning() {
         return running;
+    }
+
+    /**
+     * 取消当前更新流程。
+     *
+     * Activity 销毁后必须调用：回调持有 Activity 的强引用，
+     * 下载线程会一直持有直到下载结束，导致 Activity 泄漏；
+     * 同时回调里对已销毁的界面写状态会抛异常。
+     *
+     * 这里不清 running：下载线程会自行退出，running 由它结束时复位。
+     * 提前置 false 会让新的检查与仍在写的下载线程并发操作同一个缓存目录。
+     */
+    public void cancel() {
+        cancelled = true;
+    }
+
+    private boolean isCancelled() {
+        return cancelled;
     }
 
     public void checkAndUpdate(final Callback callback) {
@@ -100,6 +121,9 @@ public final class UpdateManager {
                     final String latestCopy = latest;
                     mainHandler.post(() -> {
                         running = false;
+                        if (isCancelled()) {
+                            return;
+                        }
                         callback.onNoUpdate(currentCopy, latestCopy);
                     });
                     return;
@@ -151,6 +175,9 @@ public final class UpdateManager {
                 final File apk = target;
                 mainHandler.post(() -> {
                     running = false;
+                    if (isCancelled()) {
+                        return;
+                    }
                     callback.onStatus("下载完成，准备安装…");
                     callback.onUpdateReady(apk);
                 });
@@ -178,6 +205,10 @@ public final class UpdateManager {
         }
         Exception last = null;
         for (String candidate : candidates) {
+            if (isCancelled()) {
+                // 已取消：不再尝试其他镜像。
+                throw new IOException("更新已取消");
+            }
             try {
                 download(candidate, part, expected, callback);
                 return;
@@ -207,6 +238,10 @@ public final class UpdateManager {
                 int lastPercent = -1;
                 int read;
                 while ((read = in.read(buffer)) != -1) {
+                    if (isCancelled()) {
+                        // Activity 已销毁：停止下载，不再往缓存目录写文件。
+                        throw new IOException("更新已取消");
+                    }
                     out.write(buffer, 0, read);
                     written += read;
                     if (total > 0) {
@@ -214,7 +249,12 @@ public final class UpdateManager {
                         if (percent != lastPercent) {
                             lastPercent = percent;
                             final int p = percent;
-                            mainHandler.post(() -> callback.onProgress(p));
+                            mainHandler.post(() -> {
+                                if (isCancelled()) {
+                                    return;
+                                }
+                                callback.onProgress(p);
+                            });
                         }
                     }
                 }
@@ -364,12 +404,20 @@ public final class UpdateManager {
     }
 
     private void status(Callback callback, final String text) {
-        mainHandler.post(() -> callback.onStatus(text));
+        mainHandler.post(() -> {
+            if (isCancelled()) {
+                return;
+            }
+            callback.onStatus(text);
+        });
     }
 
     private void fail(Callback callback, final String message) {
         mainHandler.post(() -> {
             running = false;
+            if (isCancelled()) {
+                return;
+            }
             callback.onError(message);
         });
     }
@@ -488,13 +536,26 @@ public final class UpdateManager {
         if (!apk.exists() || !canInstall(context)) {
             return false;
         }
-        Uri uri = FileProvider.getUriForFile(context,
-                context.getPackageName() + ".fileprovider", apk);
-        Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(uri, "application/vnd.android.package-archive");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
+        Uri uri;
+        try {
+            uri = FileProvider.getUriForFile(context,
+                    context.getPackageName() + ".fileprovider", apk);
+        } catch (Exception e) {
+            // 路径不在 fileprovider 的声明范围内时会抛 IllegalArgumentException。
+            Log.w(TAG, "生成安装 URI 失败：" + e.getMessage());
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Exception e) {
+            // 设备上没有可处理该 Intent 的应用。
+            Log.w(TAG, "拉起安装器失败：" + e.getMessage());
+            return false;
+        }
         return true;
     }
 }

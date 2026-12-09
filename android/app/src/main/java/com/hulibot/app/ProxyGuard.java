@@ -30,11 +30,12 @@ final class ProxyGuard {
     }
 
     private static boolean hasVpnTransport(Context context) {
-        ConnectivityManager manager =
-                (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (manager == null) {
+        Object service = context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (!(service instanceof ConnectivityManager)) {
+            // 个别 ROM 返回的实现类型不同，直接按“没有 VPN”处理，不让主线程崩掉。
             return false;
         }
+        ConnectivityManager manager = (ConnectivityManager) service;
         Network active = manager.getActiveNetwork();
         if (isVpnNetwork(manager, active)) {
             return true;

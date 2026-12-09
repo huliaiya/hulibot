@@ -37,6 +37,47 @@ final class RuntimeLog {
         }
     }
 
+    /**
+     * 异步写日志用的单线程执行器。
+     *
+     * 用固定线程池而不是每次 new Thread：append() 是类级同步方法，
+     * 每次调用都新建线程会在高频调用时堆积大量等待锁的线程。
+ */
+private static final java.util.concurrent.ExecutorService ASYNC_LOG =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "hulibot-log");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /**
+     * 异步写日志：把磁盘写操作挪到后台线程，避免在主线程造成卡顿。
+     *
+     * 适合在按钮回调这类主线程路径上使用。崩溃记录这类必须保证落盘的场景
+     * 仍然使用同步的 append()。
+     */
+    static void appendAsync(Context context, String message) {
+        final Context appContext = context.getApplicationContext();
+        try {
+            ASYNC_LOG.execute(() -> append(appContext, message));
+        } catch (RuntimeException ignored) {
+            // 执行器已关闭：退化成同步写，保证日志不丢。
+            append(appContext, message);
+        }
+    }
+
+    /**
+     * 异步清空日志：删除与重写文件放到后台线程，避免主线程阻塞。
+     */
+    static void clearAsync(Context context) {
+        final Context appContext = context.getApplicationContext();
+        try {
+            ASYNC_LOG.execute(() -> clear(appContext));
+        } catch (RuntimeException ignored) {
+            clear(appContext);
+        }
+    }
+
     private static void rotateIfNeeded(File file) {
         if (file.length() <= MAX_BYTES) {
             return;

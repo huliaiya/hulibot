@@ -223,15 +223,27 @@ final class ToolsClient {
         }
     }
 
+    /**
+ * 单次响应体最大字节数。日志文件可能很大，超过上限直接报错，
+ * 避免把整个响应读进内存导致 OOM。
+ */
+    private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
     private static String read(InputStream stream) throws IOException {
         if (stream == null) {
             return "";
         }
         try (InputStream in = stream) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
+            byte[] buf = new byte[8192];
             int n;
+            int total = 0;
             while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_RESPONSE_BYTES) {
+                    throw new IOException("响应体过大（超过 " + (MAX_RESPONSE_BYTES / 1024 / 1024)
+                            + " MB），已中止读取");
+                }
                 out.write(buf, 0, n);
             }
             return out.toString(StandardCharsets.UTF_8.name());
