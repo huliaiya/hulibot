@@ -4,8 +4,9 @@ import { Static, Type } from '@sinclair/typebox';
 import { NetworkAdapterConfig } from '@/hulibot-onebot/config/config';
 import { StreamPacket, StreamStatus } from './StreamBasic';
 import fs from 'fs';
-import { join as joinPath } from 'node:path';
+import { join as joinPath, resolve as resolvePath } from 'node:path';
 import { randomUUID, createHash } from 'crypto';
+import { assertSafeStreamId, safeFileName, safeJoin, assertInsideDir, isInsideDir } from './pathGuard';
 
 import { unlink } from 'node:fs';
 
@@ -97,6 +98,8 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
   async _handle (payload: UploadFileStreamPayload, _adaptername: string, _config: NetworkAdapterConfig): Promise<StreamPacket<StreamResult>> {
     const { stream_id, reset, verify_only } = payload;
 
+    assertSafeStreamId(stream_id);
+
     if (reset) {
       this.cleanupStream(stream_id);
       throw new Error('Stream reset completed');
@@ -128,6 +131,9 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
       if (!payload.total_chunks) {
         throw new Error('total_chunks required for new stream');
       }
+      if (!Number.isInteger(payload.total_chunks) || payload.total_chunks < 1 || payload.total_chunks > 100000) {
+        throw new Error('total_chunks 非法：需为 1-100000 的整数');
+      }
       stream = this.createStream(payload);
     }
 
@@ -137,6 +143,8 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
   private createStream (payload: UploadFileStreamPayload): StreamState {
     const { stream_id, total_chunks, file_size, filename, expected_sha256 } = payload;
 
+    assertSafeStreamId(stream_id);
+
     const useMemory = this.shouldUseMemory(file_size);
     if (useMemory && file_size && (UploadFileStream.memoryUsage + file_size) > CONFIG.MEMORY_LIMIT) {
       throw new Error('Memory limit exceeded');
@@ -144,7 +152,7 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
 
     const stream: StreamState = {
       id: stream_id,
-      filename: filename || `upload_${randomUUID()}`,
+      filename: safeFileName(filename, () => `upload_${randomUUID()}`),
       totalChunks: total_chunks!,
       receivedChunks: 0,
       missingChunks: new Set(Array.from({ length: total_chunks! }, (_, i) => i)),
@@ -170,7 +178,10 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
       clearTimeout(stream.timeoutId);
       if (stream.tempDir && fs.existsSync(stream.tempDir)) {
         try {
-          fs.rmSync(stream.tempDir, { recursive: true, force: true });
+          const target = resolvePath(stream.tempDir);
+          if (isInsideDir(this.core.HulibotTempPath, target)) {
+            fs.rmSync(target, { recursive: true, force: true });
+          }
         } catch (cleanupError) {
           console.error('Failed to cleanup temp dir during creation error:', cleanupError);
         }
@@ -184,8 +195,9 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
   }
 
   private setupDiskStorage (stream: StreamState): void {
-    const tempDir = joinPath(this.core.HulibotTempPath, `upload_${stream.id}`);
-    const finalPath = joinPath(this.core.HulibotTempPath, stream.filename);
+    const base = this.core.HulibotTempPath;
+    const tempDir = safeJoin(base, `upload_${stream.id}`);
+    const finalPath = safeJoin(base, stream.filename);
 
     fs.mkdirSync(tempDir, { recursive: true });
 
@@ -202,7 +214,7 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
 
   private async processChunk (stream: StreamState, chunkData: string, chunkIndex: number): Promise<StreamPacket<StreamResult>> {
     // 验证索引
-    if (chunkIndex < 0 || chunkIndex >= stream.totalChunks) {
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= stream.totalChunks) {
       throw new Error(`Invalid chunk index: ${chunkIndex}`);
     }
 
@@ -259,8 +271,10 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
     // 验证SHA256
     const sha256 = this.validateSha256(stream, finalBuffer);
 
-    // 保存文件
-    const finalPath = stream.finalPath || joinPath(this.core.HulibotTempPath, stream.filename);
+    // 保存文件（路径必须在临时目录内）
+    const finalPath = stream.finalPath
+      ? assertInsideDir(this.core.HulibotTempPath, stream.finalPath)
+      : safeJoin(this.core.HulibotTempPath, stream.filename);
     await fs.promises.writeFile(finalPath, finalBuffer);
 
     // 清理资源但保留文件
@@ -330,12 +344,13 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
         stream.memoryChunks?.clear();
       }
 
-      // 清理临时文件夹及其所有内容
+      // 清理临时文件夹及其所有内容（仅允许删除临时目录内的目录）
       if (stream.tempDir) {
         try {
-          if (fs.existsSync(stream.tempDir)) {
-            fs.rmSync(stream.tempDir, { recursive: true, force: true });
-            console.log(`Cleaned up temp directory: ${stream.tempDir}`);
+          const target = resolvePath(stream.tempDir);
+          if (isInsideDir(this.core.HulibotTempPath, target) && fs.existsSync(target)) {
+            fs.rmSync(target, { recursive: true, force: true });
+            console.log(`Cleaned up temp directory: ${target}`);
           }
         } catch (error) {
           console.error(`Failed to cleanup temp directory ${stream.tempDir}:`, error);
@@ -345,9 +360,10 @@ export class UploadFileStream extends OneBotAction<UploadFileStreamPayload, Stre
       // 删除最终文件（如果需要）
       if (deleteFinalFile && stream.finalPath) {
         try {
-          if (fs.existsSync(stream.finalPath)) {
-            fs.unlinkSync(stream.finalPath);
-            console.log(`Deleted final file: ${stream.finalPath}`);
+          const target = resolvePath(stream.finalPath);
+          if (isInsideDir(this.core.HulibotTempPath, target) && fs.existsSync(target)) {
+            fs.unlinkSync(target);
+            console.log(`Deleted final file: ${target}`);
           }
         } catch (error) {
           console.error(`Failed to delete final file ${stream.finalPath}:`, error);

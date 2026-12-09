@@ -282,7 +282,7 @@ async function listInstances() {
       name,
       workdir: instanceDir(name),
       port: st.port,
-      token: st.cfg.token || '',
+      // 不下发实例 WebUI token：面板已能代实例签发凭证，外泄 token 会绕过实例鉴权
       autoLoginAccount: st.cfg.autoLoginAccount || '',
       autoStart: st.cfg.autoStart !== false,
       running: st.running,
@@ -931,6 +931,25 @@ function expectedPanelTokenHash () {
   return panelState().authTokenHash || hashPanelToken(PANEL_AUTH_TOKEN);
 }
 
+// 首次启动且未显式配置口令时，生成强随机口令并持久化，避免使用公开默认口令 panel-local。
+// 显式设置 PANEL_AUTH_TOKEN 或 PANEL_ALLOW_DEFAULT_TOKEN=1 时保留原有行为。
+function ensurePanelToken () {
+  if (process.env.PANEL_AUTH_TOKEN) return;
+  if (process.env.PANEL_ALLOW_DEFAULT_TOKEN === '1') return;
+  if (panelState().authTokenHash) return;
+  const token = crypto.randomBytes(24).toString('base64url');
+  savePanelState({ authTokenHash: hashPanelToken(token) });
+  const tokenFile = path.join(path.dirname(PANEL_STATE_FILE), 'panel-token.txt');
+  try {
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, token + '\n', { encoding: 'utf-8', mode: 0o600 });
+  } catch (e) {
+    console.error('[panel] 写入口令文件失败:', e);
+  }
+  console.warn('[panel] 未配置 PANEL_AUTH_TOKEN，已生成随机面板口令: ' + token);
+  console.warn('[panel] 口令同时写入 ' + tokenFile + '（权限 600），请妥善保存。');
+}
+
 function instanceConfigDir () {
   const dir = process.env.PANEL_INSTANCE_CONFIG_DIR || '/opt/hulibot/config';
   try {
@@ -1481,6 +1500,10 @@ async function serveExtConfig (req, res, id) {
     sendJson(res, 0, await pluginGetConfig(item));
     return;
   }
+  if (req.method !== 'POST') {
+    sendJson(res, -1, null, '仅支持 GET/POST');
+    return;
+  }
   try {
     const next = parseBody(await readBody(req), req.headers['content-type'] || '') || {};
     await pluginSetConfig(item, next);
@@ -1542,22 +1565,75 @@ const server = http.createServer((req, res) => {
   });
 });
 
-// 面板鉴权：所有 /api/* 路由强制校验 Bearer token 或 ?token=
-// 有效 token 由 PANEL_AUTH_TOKEN 环境变量指定，默认 'panel-local'（启动时告警）
+// 面板鉴权：敏感路由强制校验 Bearer token、?token= 或登录会话 Cookie
+// 有效 token 由 PANEL_AUTH_TOKEN 环境变量指定；未配置时首次启动自动生成随机口令
 // 同时接受 UI 修改后的持久化 token（通过 hash 比对）
+const PANEL_SESSION_COOKIE = 'hulibot_panel_session';
+
+function parseCookies (req) {
+  const raw = req.headers['cookie'];
+  const out = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(part.slice(idx + 1).trim());
+    } catch (e) {
+      out[k] = part.slice(idx + 1).trim();
+    }
+  }
+  return out;
+}
+
+function safeEqual (a, b) {
+  const bufA = Buffer.from(String(a), 'utf-8');
+  const bufB = Buffer.from(String(b), 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function panelAuthOk (req, url) {
   const auth = req.headers['authorization'] || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   const queryToken = typeof url.searchParams.get('token') === 'string' ? url.searchParams.get('token') : '';
-  const token = bearer || queryToken;
+  const cookieToken = parseCookies(req)[PANEL_SESSION_COOKIE] || '';
+  const token = bearer || queryToken || cookieToken;
   if (!token) return false;
   const expected = expectedPanelTokenHash();
   // 登录返回的凭证即当前口令哈希；同时兼容直接用明文口令作为凭证
-  if (token === expected) return true;
-  if (hashPanelToken(token) === expected) return true;
+  if (safeEqual(token, expected)) return true;
+  if (safeEqual(hashPanelToken(token), expected)) return true;
   return false;
 }
 const PANEL_PUBLIC_API = new Set(['/api/auth/login', '/api/auth/check']);
+
+// 默认拒绝：除登录页与静态资源外，所有会触达实例或读写配置的路由都必须鉴权。
+// 覆盖 /api/*、/plugin/*（含 /plugin/{id}/api 运行时接口）、/Plugin/ext/*（含无 /api 前缀写法）、/astrbot/*。
+function requiresPanelAuth (pathname) {
+  if (PANEL_PUBLIC_API.has(pathname)) return false;
+  if (pathname.startsWith('/api/')) return true;
+  if (pathname === '/Plugin' || pathname.startsWith('/Plugin/')) return true;
+  if (pathname === '/plugin' || pathname.startsWith('/plugin/')) return true;
+  if (pathname === '/astrbot' || pathname.startsWith('/astrbot/')) return true;
+  return false;
+}
+
+// 实例代理仅允许前端代管实例所需的三类接口，禁止借道访问 File/Process/Plugin/Tools 等高危接口
+const PROXY_ALLOWED_PREFIXES = ['/QQLogin/', '/OB11Config/', '/HulibotConfig/'];
+
+function proxySubPathAllowed (subPath) {
+  if (typeof subPath !== 'string' || !subPath.startsWith('/')) return false;
+  if (subPath.includes('..') || subPath.includes('//') || subPath.includes('\\')) return false;
+  return PROXY_ALLOWED_PREFIXES.some((prefix) => subPath.startsWith(prefix));
+}
+
+function sendUnauthorized (res) {
+  res.writeHead(401, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ code: -1, message: '未授权' }));
+}
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -1568,13 +1644,10 @@ async function handle(req, res) {
     return;
   }
 
-  // /api/* 路由强制鉴权（静态资源与登录接口除外）
-  if (url.pathname.startsWith('/api/') && !PANEL_PUBLIC_API.has(url.pathname)) {
-    if (!panelAuthOk(req, url)) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: -1, message: '未授权' }));
-      return;
-    }
+  // 敏感路由强制鉴权（登录接口与静态资源除外）
+  if (requiresPanelAuth(url.pathname) && !panelAuthOk(req, url)) {
+    sendUnauthorized(res);
+    return;
   }
 
 
@@ -1702,6 +1775,10 @@ async function handle(req, res) {
     const slash = rest.indexOf('/');
     const rawName = slash >= 0 ? rest.slice(0, slash) : rest;
     const subPath = slash >= 0 ? rest.slice(slash) : '/';
+    if (!proxySubPathAllowed(subPath)) {
+      sendJson(res, -1, null, '代理接口不在白名单内: ' + subPath);
+      return;
+    }
     const name = normalizeInstanceName(decodeURIComponent(rawName));
     const st = name ? instanceState(name) : null;
     if (!name || !st || !st.running || !st.port) {
@@ -1754,7 +1831,13 @@ async function handle(req, res) {
       return;
     }
     // 返回当前口令哈希作为访问凭证；改密后旧凭证自动失效
-    sendJson(res, 0, { Credential: expectedPanelTokenHash() });
+    // 同时下发会话 Cookie，供浏览器直接加载插件页面/静态资源/图标等无法携带 Authorization 头的请求
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Set-Cookie': PANEL_SESSION_COOKIE + '=' + encodeURIComponent(expectedPanelTokenHash()) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'
+    });
+    res.end(JSON.stringify({ code: 0, data: { Credential: expectedPanelTokenHash() }, message: '' }));
     return;
   }
   if (url.pathname === '/api/auth/update_token' && !instancePort()) {
@@ -2270,6 +2353,21 @@ async function handle(req, res) {
 }
 
 server.on('upgrade', (req, socket, head) => {
+  // WebSocket 升级同样需要面板鉴权（终端、调试 WS、AstrBot 反代）
+  let upgradeUrl;
+  try {
+    upgradeUrl = new URL(req.url, 'http://localhost');
+  } catch (e) {
+    socket.destroy();
+    return;
+  }
+  if (requiresPanelAuth(upgradeUrl.pathname) && !panelAuthOk(req, upgradeUrl)) {
+    try {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    } catch (e) {}
+    socket.destroy();
+    return;
+  }
   const port = instancePort();
   if (!port) {
     socket.destroy();
@@ -2291,9 +2389,10 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
+  ensurePanelToken();
   console.log('panel listening on ' + PORT);
-  if (PANEL_AUTH_TOKEN === DEFAULT_PANEL_TOKEN) {
-    console.warn('[panel] 安全告警：面板鉴权使用默认口令 panel-local，且监听 0.0.0.0。建议设置 PANEL_AUTH_TOKEN 环境变量为强随机值。');
+  if (!process.env.PANEL_AUTH_TOKEN && expectedPanelTokenHash() === hashPanelToken(DEFAULT_PANEL_TOKEN)) {
+    console.warn('[panel] 安全告警：面板鉴权使用公开默认口令 panel-local，且监听 0.0.0.0。建议设置 PANEL_AUTH_TOKEN 环境变量为强随机值。');
   }
 });
 

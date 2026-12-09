@@ -144,6 +144,30 @@ export function calculateFileMD5 (filePath: string): Promise<string> {
   });
 }
 
+const MAX_REDIRECT_HOPS = 5;
+
+/**
+ * 手动跟随重定向，每一跳都重新做公网地址校验，避免首跳合法、重定向到内网/回环的 SSRF。
+ */
+async function fetchWithSafeRedirects (url: string, headers: Record<string, string>): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    await assertPublicUrl(current);
+    const hopHeaders = { ...headers };
+    // 手动设置过 Host 时，重定向到新主机必须丢弃，否则会把请求发到错误主机
+    delete hopHeaders['Host'];
+    const res = await fetch(current, { headers: hopHeaders, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) throw new Error('重定向响应缺少 Location');
+      current = new URL(location, current).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('重定向次数过多');
+}
+
 async function tryDownload (options: string | HttpDownloadOptions, useReferer: boolean = false): Promise<Response> {
   let url: string;
   let proxy: string | undefined;
@@ -179,7 +203,7 @@ async function tryDownload (options: string | HttpDownloadOptions, useReferer: b
     }
   }
 
-  const fetchRes = await fetch(url, { headers, redirect: 'follow' }).catch((err) => {
+  const fetchRes = await fetchWithSafeRedirects(url, headers).catch((err) => {
     if (err.cause) {
       throw err.cause;
     }
@@ -191,7 +215,10 @@ async function tryDownload (options: string | HttpDownloadOptions, useReferer: b
 /**
  * 使用 HTTP/HTTPS 代理下载文件
  */
-function httpDownloadWithProxy (url: string, headers: Record<string, string>, proxy: string): Promise<Buffer> {
+async function httpDownloadWithProxy (url: string, headers: Record<string, string>, proxy: string, hops = 0): Promise<Buffer> {
+  // 代理链路同样要防 SSRF：首跳与每一跳重定向都校验目标为公网地址
+  if (hops > MAX_REDIRECT_HOPS) throw new Error('重定向次数过多');
+  await assertPublicUrl(url);
   return new Promise((resolve, reject) => {
     const targetUrl = new URL(url);
     const proxyUrl = new URL(proxy);
@@ -293,10 +320,9 @@ function httpDownloadWithProxy (url: string, headers: Record<string, string>, pr
             const redirectUrl = redirectLocation.startsWith('http')
               ? redirectLocation
               : `${targetUrl.protocol}//${targetUrl.host}${redirectLocation}`;
-            httpDownloadWithProxy(redirectUrl, headers, proxy).then(resolve).catch(reject);
+            httpDownloadWithProxy(redirectUrl, headers, proxy, hops + 1).then(resolve).catch(reject);
             return;
           }
-
           if (statusCode !== 200) {
             reject(new Error(`下载失败: ${statusCode}`));
             return;
@@ -333,7 +359,7 @@ function httpDownloadWithProxy (url: string, headers: Record<string, string>, pr
           ...proxyAuthHeader,
         },
       }, (response) => {
-        handleResponse(response, resolve, reject, url, headers, proxy);
+        handleResponse(response, resolve, reject, url, headers, proxy, hops);
       });
 
       req.on('error', (err) => {
@@ -383,11 +409,12 @@ function handleResponse (
   reject: (reason: Error) => void,
   _url: string,
   headers: Record<string, string>,
-  proxy: string
+  proxy: string,
+  hops = 0
 ): void {
-  // 处理重定向
+  // 处理重定向（下一跳由 httpDownloadWithProxy 重新做公网地址校验）
   if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-    httpDownloadWithProxy(response.headers.location, headers, proxy).then(resolve).catch(reject);
+    httpDownloadWithProxy(response.headers.location, headers, proxy, hops + 1).then(resolve).catch(reject);
     return;
   }
 
@@ -454,10 +481,33 @@ export async function checkUriType (Uri: string) {
   return { Uri, Type: FileUriType.Unknown };
 }
 
+/** 把外部传入的文件名收敛为单层 basename，并拒绝路径分隔符与点号 */
+function safeFileName (name: string): string {
+  const trimmed = String(name ?? '').trim();
+  if (!trimmed) throw new Error('文件名不能为空');
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
+    throw new Error('文件名非法：不允许包含路径分隔符');
+  }
+  const base = path.basename(trimmed);
+  if (!base || base === '.' || base === '..') throw new Error('文件名非法');
+  return base;
+}
+
+/** 断言目标路径严格位于 baseDir 内，防止拼接/符号链接逃逸 */
+function assertInsideDir (baseDir: string, target: string): string {
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(target);
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    throw new Error('路径越界: ' + target);
+  }
+  return resolved;
+}
+
 export async function uriToLocalFile (dir: string, uri: string, filename: string = randomUUID(), headers?: Record<string, string>, proxy?: string): Promise<Uri2LocalRes> {
   const { Uri: HandledUri, Type: UriType } = await checkUriType(uri);
 
-  const filePath = path.join(dir, filename);
+  // 外部可控文件名必须先收敛，避免 ../../ 越出临时目录写文件
+  const filePath = assertInsideDir(dir, path.join(dir, safeFileName(filename)));
 
   switch (UriType) {
     case FileUriType.Local: {
