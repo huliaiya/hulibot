@@ -20,9 +20,11 @@ import java.security.MessageDigest;
  */
 final class ToolsClient {
 
-    private static final String API_BASE = "http://127.0.0.1:1314/api";
-    private static final int TIMEOUT_MS = 15000;
-    private static final int LONG_TIMEOUT_MS = 90000;
+    static final String API_BASE = "http://127.0.0.1:1314/api";
+    /** 插件运行时接口与 AstrBot 反代都挂在根路径下，不带 /api 前缀。 */
+    static final String ROOT_BASE = "http://127.0.0.1:1314";
+    static final int TIMEOUT_MS = 15000;
+    static final int LONG_TIMEOUT_MS = 90000;
 
     private static String credential = "";
 
@@ -30,6 +32,26 @@ final class ToolsClient {
     }
 
     static synchronized void resetCredential() {
+        credential = "";
+    }
+
+    /**
+     * 取一个可用凭证，供 SSE 这类需要自行拼请求头的调用使用。
+     */
+    static synchronized String ensureCredential(String plainToken) throws IOException {
+        if (plainToken == null || plainToken.isEmpty()) {
+            throw new IOException("未读取到面板令牌，请等待运行环境就绪");
+        }
+        if (credential.isEmpty()) {
+            credential = login(plainToken);
+        }
+        return credential;
+    }
+
+    /**
+     * 凭证失效时由调用方主动作废，下一次请求会重新登录。
+     */
+    static synchronized void invalidateCredential() {
         credential = "";
     }
 
@@ -95,6 +117,94 @@ final class ToolsClient {
     /** 供 AstrBot 登录这类可能等待冷启动的任务使用更长的读取超时。 */
     static JSONObject postLong(String path, String plainToken) throws IOException {
         return request("POST", path, plainToken, "{}", LONG_TIMEOUT_MS);
+    }
+
+    /** 带请求体且需要长超时的 POST（实例创建、更新 hulibot 等）。 */
+    static JSONObject postJsonLong(String path, String plainToken, JSONObject body) throws IOException {
+        return request("POST", path, plainToken,
+                body == null ? "{}" : body.toString(), LONG_TIMEOUT_MS);
+    }
+
+    /**
+     * 读取 POST 接口里 data 字段本身就是字符串的返回（QQ 版本、终端列表等）。
+     */
+    static String postRawString(String path, String plainToken, JSONObject body) throws IOException {
+        Object data = requestRaw("POST", path, plainToken,
+                body == null ? "{}" : body.toString(), TIMEOUT_MS);
+        return data == null || JSONObject.NULL.equals(data) ? "" : String.valueOf(data);
+    }
+
+    /** 读取 GET 接口里 data 字段本身就是字符串的返回。 */
+    static String getRawStringFrom(String path, String plainToken) throws IOException {
+        Object data = requestRaw("GET", path, plainToken, null, TIMEOUT_MS);
+        return data == null || JSONObject.NULL.equals(data) ? "" : String.valueOf(data);
+    }
+
+    /**
+     * 取二进制响应（配置导出、错误日志导出、文件下载）。
+     * 这些接口返回的不是 JSON 包装，所以不能走 execute 的解析逻辑。
+     */
+    static byte[] getBytes(String path, String plainToken) throws IOException {
+        return requestBytes("GET", path, plainToken, null);
+    }
+
+    static byte[] postBytes(String path, String plainToken, JSONObject body) throws IOException {
+        return requestBytes("POST", path, plainToken, body == null ? "{}" : body.toString());
+    }
+
+    /**
+     * 上传单个文件字段（配置导入、自定义字体）。后端用 multer 的 single(fieldName) 接收。
+     */
+    static JSONObject upload(String path, String plainToken, String fieldName,
+                             String fileName, String contentType, byte[] content)
+            throws IOException {
+        if (plainToken == null || plainToken.isEmpty()) {
+            throw new IOException("未读取到面板令牌，请等待运行环境就绪");
+        }
+        String boundary = "----hulibot" + Long.toHexString(System.nanoTime());
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        writeAscii(buffer, "--" + boundary + "\r\n");
+        writeAscii(buffer, "Content-Disposition: form-data; name=\"" + fieldName
+                + "\"; filename=\"" + fileName + "\"\r\n");
+        writeAscii(buffer, "Content-Type: " + contentType + "\r\n\r\n");
+        buffer.write(content);
+        writeAscii(buffer, "\r\n--" + boundary + "--\r\n");
+
+        String credential = ensureCredential(plainToken);
+        JSONObject result = executeMultipart(path, credential, boundary, buffer.toByteArray());
+        if (result.optInt("code", -1) != 0
+                && "Unauthorized".equals(result.optString("message"))) {
+            invalidateCredential();
+            credential = ensureCredential(plainToken);
+            result = executeMultipart(path, credential, boundary, buffer.toByteArray());
+        }
+        if (result.optInt("code", -1) != 0) {
+            throw new IOException(result.optString("message", "上传失败"));
+        }
+        return result.optJSONObject("data") == null
+                ? new JSONObject() : result.optJSONObject("data");
+    }
+
+    private static void writeAscii(ByteArrayOutputStream out, String text) throws IOException {
+        out.write(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] requestBytes(String method, String path, String plainToken,
+                                       String body) throws IOException {
+        if (plainToken == null || plainToken.isEmpty()) {
+            throw new IOException("未读取到面板令牌，请等待运行环境就绪");
+        }
+        String credential = ensureCredential(plainToken);
+        byte[] result = executeBytes(method, path, credential, body);
+        if (result == null) {
+            invalidateCredential();
+            credential = ensureCredential(plainToken);
+            result = executeBytes(method, path, credential, body);
+        }
+        if (result == null) {
+            throw new IOException("下载失败");
+        }
+        return result;
     }
 
     private static JSONObject request(String method, String path, String plainToken,
@@ -191,14 +301,55 @@ final class ToolsClient {
     }
 
     private static JSONObject execute(String method, String path, String body, int timeoutMs) throws IOException {
+        return execute(method, API_BASE, path, body, timeoutMs);
+    }
+
+    /**
+     * 插件运行时接口走根路径（不带 /api 前缀），响应只保证有 data 字段，
+     * 不一定带 code，所以这里返回整份响应由调用方自行取用。
+     */
+    static JSONObject pluginGet(String path, String plainToken) throws IOException {
+        return pluginRequest("GET", path, plainToken, null);
+    }
+
+    static JSONObject pluginPost(String path, String plainToken, JSONObject body) throws IOException {
+        return pluginRequest("POST", path, plainToken, body == null ? "{}" : body.toString());
+    }
+
+    private static JSONObject pluginRequest(String method, String path, String plainToken,
+                                           String body) throws IOException {
+        if (plainToken == null || plainToken.isEmpty()) {
+            throw new IOException("未读取到面板令牌，请等待运行环境就绪");
+        }
+        String credential = ensureCredential(plainToken);
+        JSONObject result = execute(method, ROOT_BASE, path, body, LONG_TIMEOUT_MS, credential);
+        if (result.optInt("code", 0) != 0
+                && "Unauthorized".equals(result.optString("message"))) {
+            invalidateCredential();
+            credential = ensureCredential(plainToken);
+            result = execute(method, ROOT_BASE, path, body, LONG_TIMEOUT_MS, credential);
+        }
+        if (result.optInt("code", 0) != 0) {
+            throw new IOException(result.optString("message", "请求失败"));
+        }
+        return result;
+    }
+
+    private static JSONObject execute(String method, String base, String path, String body,
+                                      int timeoutMs) throws IOException {
+        return execute(method, base, path, body, timeoutMs, credential);
+    }
+
+    private static JSONObject execute(String method, String base, String path, String body,
+                                      int timeoutMs, String credential) throws IOException {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(API_BASE + path);
+            URL url = new URL(base + path);
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(TIMEOUT_MS);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod(method);
-            if (!credential.isEmpty()) {
+            if (credential != null && !credential.isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + credential);
             }
             if (body != null) {
@@ -223,15 +374,106 @@ final class ToolsClient {
         }
     }
 
+    private static JSONObject executeMultipart(String path, String credential, String boundary,
+                                               byte[] payload) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(API_BASE + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(LONG_TIMEOUT_MS);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Authorization", "Bearer " + credential);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setDoOutput(true);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            try {
+                return new JSONObject(read(stream));
+            } catch (Exception e) {
+                throw new IOException("接口返回格式错误 (HTTP " + code + ")");
+            }
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    /**
+     * 取二进制响应。返回 null 表示凭证失效，需要调用方重登后重试。
+     */
+    private static byte[] executeBytes(String method, String path, String credential,
+                                       String body) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(API_BASE + path);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(LONG_TIMEOUT_MS);
+            conn.setRequestMethod(method);
+            conn.setRequestProperty("Authorization", "Bearer " + credential);
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] payload = readBytes(stream, MAX_DOWNLOAD_BYTES);
+            String type = conn.getContentType();
+            if (type != null && type.toLowerCase().contains("json")) {
+                JSONObject result;
+                try {
+                    result = new JSONObject(new String(payload, StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    throw new IOException("接口返回格式错误 (HTTP " + code + ")");
+                }
+                if (result.optInt("code", -1) != 0) {
+                    if ("Unauthorized".equals(result.optString("message"))) {
+                        return null;
+                    }
+                    throw new IOException(result.optString("message", "下载失败"));
+                }
+                return payload;
+            }
+            if (code >= 400) {
+                throw new IOException("下载失败 (HTTP " + code + ")");
+            }
+            return payload;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
     /**
  * 单次响应体最大字节数。日志文件可能很大，超过上限直接报错，
  * 避免把整个响应读进内存导致 OOM。
  */
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
+    /**
+     * 下载类响应的上限。配置包和日志包都可能很大，超过上限直接报错。
+     */
+    private static final int MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
     private static String read(InputStream stream) throws IOException {
         if (stream == null) {
             return "";
+        }
+        return new String(readBytes(stream, MAX_RESPONSE_BYTES), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readBytes(InputStream stream, int limit) throws IOException {
+        if (stream == null) {
+            return new byte[0];
         }
         try (InputStream in = stream) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -240,13 +482,13 @@ final class ToolsClient {
             int total = 0;
             while ((n = in.read(buf)) > 0) {
                 total += n;
-                if (total > MAX_RESPONSE_BYTES) {
-                    throw new IOException("响应体过大（超过 " + (MAX_RESPONSE_BYTES / 1024 / 1024)
+                if (total > limit) {
+                    throw new IOException("响应体过大（超过 " + (limit / 1024 / 1024)
                             + " MB），已中止读取");
                 }
                 out.write(buf, 0, n);
             }
-            return out.toString(StandardCharsets.UTF_8.name());
+            return out.toByteArray();
         }
     }
 }

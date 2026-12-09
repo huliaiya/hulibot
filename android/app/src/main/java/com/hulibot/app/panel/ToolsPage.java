@@ -1,0 +1,220 @@
+package com.hulibot.app.panel;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.hulibot.app.PanelClient;
+import com.hulibot.app.ui.Miui;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * 内置工具页。
+ *
+ * 管理 AstrBot、TRSS-Yunzai 等随 hulibot 分发的工具：
+ * 安装走后台任务并轮询日志，启停直接调用后端。
+ */
+public final class ToolsPage implements PanelPage {
+
+    /** 安装任务轮询间隔。 */
+    private static final long POLL_INTERVAL_MS = 1500L;
+
+    @Override
+    public String title() {
+        return "工具";
+    }
+
+    @Override
+    public Object load(PanelHost host) throws Exception {
+        return PanelClient.tools(host.token());
+    }
+
+    @Override
+    public void render(PanelHost host, LinearLayout body, Object payload) {
+        JSONObject data = payload instanceof JSONObject ? (JSONObject) payload : new JSONObject();
+        Context context = host.context();
+        JSONArray list = data.optJSONArray("tools");
+        if (list == null || list.length() == 0) {
+            body.addView(PanelUi.emptyCard(context, "没有可用的内置工具"));
+            return;
+        }
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject tool = list.optJSONObject(i);
+            if (tool != null) {
+                body.addView(buildCard(host, tool));
+            }
+        }
+    }
+
+    private LinearLayout buildCard(PanelHost host, JSONObject tool) {
+        Context context = host.context();
+        String id = tool.optString("id", "");
+        String name = tool.optString("name", id);
+        boolean installed = tool.optBoolean("installed", false);
+        boolean running = tool.optBoolean("running", false);
+
+        LinearLayout card = PanelUi.card(context);
+        LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setPadding(Miui.dp(context, 18), Miui.dp(context, 16),
+                Miui.dp(context, 18), Miui.dp(context, 6));
+        LinearLayout titleColumn = new LinearLayout(context);
+        titleColumn.setOrientation(LinearLayout.VERTICAL);
+        titleColumn.addView(Miui.text(context, name, 17, Miui.TEXT_PRIMARY, true));
+        String subtitle = tool.optString("description", "");
+        if (!subtitle.isEmpty()) {
+            TextView sub = Miui.text(context, subtitle, 12, Miui.TEXT_SECONDARY, false);
+            sub.setPadding(0, Miui.dp(context, 3), 0, 0);
+            titleColumn.addView(sub);
+        }
+        header.addView(titleColumn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(PanelUi.badge(context,
+                running ? "运行中" : (installed ? "已安装" : "未安装"),
+                running ? Miui.SUCCESS : Miui.TEXT_SECONDARY,
+                running ? Miui.SUCCESS_LIGHT : Miui.ACCENT_LIGHT));
+        card.addView(header);
+        card.addView(PanelUi.divider(context));
+
+        String version = tool.optString("version", "");
+        if (!version.isEmpty()) {
+            card.addView(PanelUi.valueRow(context, "状态", version));
+            card.addView(PanelUi.divider(context));
+        }
+        card.addView(PanelUi.valueRow(context, "端口",
+                String.valueOf(tool.optInt("port", 0))));
+
+        card.addView(PanelUi.divider(context));
+        if (!installed) {
+            card.addView(PanelUi.tapRow(context, "安装 " + name,
+                    "安装过程较久，可在后台进行", v -> install(host, id, name)));
+        } else {
+            card.addView(PanelUi.tapRow(context, running ? "停止" : "启动",
+                    running ? "关闭该工具的进程" : "启动该工具",
+                    v -> toggle(host, id, name, running)));
+            if ("astrbot".equals(id)) {
+                card.addView(PanelUi.divider(context));
+                card.addView(PanelUi.actionRow(context, "打开 AstrBot 面板",
+                        "在内置浏览器中打开并自动登录", v -> host.openAstrBot()));
+                card.addView(PanelUi.divider(context));
+                card.addView(PanelUi.actionRow(context, "查看账号密码",
+                        "AstrBot 初始化时生成的登录凭据", v -> showCredentials(host)));
+            }
+        }
+        return card;
+    }
+
+    private void install(PanelHost host, String id, String name) {
+        host.runInBackground(() -> PanelClient.installTool(host.token(), id), result -> {
+            String jobId = result == null ? "" : result.optString("jobId", "");
+            if (jobId.isEmpty()) {
+                host.showError("安装任务创建失败");
+                return;
+            }
+            host.toast(name + " 安装已开始");
+            showJobProgress(host, jobId, name);
+        }, error -> host.showError("安装失败：" + error));
+    }
+
+    private void toggle(PanelHost host, String id, String name, boolean running) {
+        host.runInBackground(() -> {
+            if (running) {
+                PanelClient.stopTool(host.token(), id);
+            } else {
+                PanelClient.startTool(host.token(), id);
+            }
+            return Boolean.TRUE;
+        }, ok -> {
+            host.toast(running ? name + " 已停止" : name + " 已启动");
+            host.reload();
+        }, error -> {
+            host.showError((running ? "停止失败：" : "启动失败：") + error);
+            host.reload();
+        });
+    }
+
+    /**
+     * 轮询安装任务直到结束，实时把日志追加到对话框。
+     */
+    private void showJobProgress(PanelHost host, String jobId, String name) {
+        Context context = host.context();
+        TextView output = PanelUi.mono(context, "", 11);
+        output.setPadding(Miui.dp(context, 14), Miui.dp(context, 12),
+                Miui.dp(context, 14), Miui.dp(context, 12));
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(output, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle("正在安装 " + name)
+                .setView(scroll)
+                .setNegativeButton("后台运行", null)
+                .create();
+        dialog.show();
+
+        final StringBuilder buffer = new StringBuilder();
+        pollJob(host, jobId, dialog, output, scroll, buffer);
+    }
+
+    private void pollJob(PanelHost host, String jobId, AlertDialog dialog, TextView output,
+                         ScrollView scroll, StringBuilder buffer) {
+        host.runInBackground(() -> {
+            Thread.sleep(POLL_INTERVAL_MS);
+            return PanelClient.toolJob(host.token(), jobId);
+        }, job -> {
+            if (job == null) {
+                host.toast("安装任务已结束");
+                host.reload();
+                return;
+            }
+            String log = job.optString("log", "");
+            if (!log.isEmpty()) {
+                buffer.setLength(0);
+                buffer.append(log);
+                output.setText(log);
+                scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+            }
+            String status = job.optString("status", "running");
+            if ("running".equals(status)) {
+                pollJob(host, jobId, dialog, output, scroll, buffer);
+                return;
+            }
+            String error = job.optString("error", "");
+            if ("failed".equals(status)) {
+                host.showError(name(host, job) + " 安装失败：" + error);
+            } else {
+                host.toast("安装完成");
+            }
+            host.reload();
+        }, error -> {
+            host.showError("读取安装进度失败：" + error);
+            host.reload();
+        });
+    }
+
+    private static String name(PanelHost host, JSONObject job) {
+        return job == null ? "工具" : job.optString("tool", "工具");
+    }
+
+    private void showCredentials(PanelHost host) {
+        host.runInBackground(() -> PanelClient.astrbotCredentials(host.token()), result -> {
+            Context context = host.context();
+            LinearLayout card = PanelUi.card(context);
+            card.addView(PanelUi.valueRow(context, "用户名",
+                    result == null ? "未知" : result.optString("username", "未知")));
+            card.addView(PanelUi.divider(context));
+            card.addView(PanelUi.valueRow(context, "密码",
+                    result == null ? "未知" : result.optString("password", "未知")));
+            new AlertDialog.Builder(context)
+                    .setTitle("AstrBot 账号")
+                    .setView(card)
+                    .setPositiveButton("关闭", null)
+                    .show();
+        }, error -> host.showError("读取失败：" + error));
+    }
+}

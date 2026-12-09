@@ -52,6 +52,7 @@ import java.io.FileInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -133,6 +134,11 @@ public class MainActivity extends Activity {
     private String pendingAstrbotToken = "";
     private String pendingAstrbotUser = "";
     private boolean astrbotTokenInjected;
+    /**
+     * 原生面板跳到 WebUI 网页页时待注入的登录凭证。
+     * WebUI 前端从 localStorage 的 token 键读凭证，注入后需要重载一次页面。
+     */
+    private String pendingWebPanelCredential = "";
     private TextView terminalHint;
 
     private Process terminalProcess;
@@ -886,9 +892,26 @@ public class MainActivity extends Activity {
 
         // 原生面板：直接调用后端接口，不经过网页渲染。
         nativePanel = new NativePanel(this, this::resolveWebuiToken);
-        nativePanel.setWebPanelOpener(() -> {
-            currentWebUi = "astrbot";
-            openAstrbotWebUi();
+        nativePanel.setPanelOpener(new NativePanel.PanelOpener() {
+            @Override
+            public void openAstrBot() {
+                currentWebUi = "astrbot";
+                openAstrbotWebUi();
+            }
+
+            @Override
+            public void openWebPanel(String path) {
+                openWebPanelPage(path);
+            }
+
+            @Override
+            public void openTerminal() {
+                if (nav != null) {
+                    nav.select(2, true);
+                } else {
+                    applyTab(2);
+                }
+            }
         });
         nativePanelView = nativePanel.build();
         nativePanelView.setVisibility(View.GONE);
@@ -1629,6 +1652,15 @@ public class MainActivity extends Activity {
             if (nativePanelView != null) {
                 nativePanelView.setVisibility(View.GONE);
             }
+        } else if ("webpanel".equals(currentWebUi)) {
+            // 原生面板里跳出来的必须网页化的页面：保持 WebView 可见，不要退回原生面板。
+            WebView web = usableWebView();
+            if (web != null) {
+                web.setVisibility(View.VISIBLE);
+            }
+            if (nativePanelView != null) {
+                nativePanelView.setVisibility(View.GONE);
+            }
         } else {
             currentWebUi = "panel";
             // 周期性的 openBrowser 不重新拉数据：面板数据由 onVisible 的可见性判断控制。
@@ -1637,6 +1669,86 @@ public class MainActivity extends Activity {
         if (browserSwitchButton != null) {
             browserSwitchButton.setVisibility(View.VISIBLE);
         }
+    }
+
+    /**
+     * 在内置浏览器里打开本机 WebUI 的指定路径。
+     *
+     * 供原生面板调用：文件管理器、插件自带页面、WebSocket 调试这类只能网页化的功能
+     * 从原生面板跳到这里。令牌换成登录后的凭证，通过 query 参数带上。
+     */
+    private void openWebPanelPage(String path) {
+        if (path == null || path.isEmpty()) {
+            return;
+        }
+        // 先切到浏览器页（切换过程会重置选择卡片），再覆盖成直接打开网页。
+        if (currentTab != 1) {
+            if (nav != null) {
+                nav.select(1, true);
+            } else {
+                applyTab(1);
+            }
+        }
+        hideBrowserChooser();
+        browserUserPicked = true;
+        currentWebUi = "webpanel";
+        if (nativePanelView != null) {
+            nativePanelView.setVisibility(View.GONE);
+        }
+        if (browserSwitchButton != null) {
+            browserSwitchButton.setVisibility(View.VISIBLE);
+        }
+        if (!webLoaded) {
+            if (browserPlaceholder != null) {
+                browserPlaceholder.setVisibility(View.VISIBLE);
+            }
+            if (browserHint != null) {
+                browserHint.setVisibility(View.VISIBLE);
+                browserHint.setText("运行环境尚未就绪，请等待面板启动完成后再试");
+            }
+            if (browserReload != null) {
+                browserReload.setVisibility(View.VISIBLE);
+            }
+            return;
+        }
+        if (browserPlaceholder != null) {
+            browserPlaceholder.setVisibility(View.GONE);
+        }
+        if (browserHint != null) {
+            browserHint.setVisibility(View.GONE);
+        }
+        if (browserReload != null) {
+            browserReload.setVisibility(View.GONE);
+        }
+        final WebView web = usableWebView();
+        if (web == null) {
+            Toast.makeText(this, "浏览器组件不可用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        web.setVisibility(View.VISIBLE);
+        final String plainToken = resolveWebuiToken();
+        submitTools(() -> {
+            try {
+                String credential = ToolsClient.ensureCredential(plainToken);
+                String separator = path.contains("?") ? "&" : "?";
+                final String url = "http://127.0.0.1:" + WEBUI_PORT + path + separator
+                        + "webui_token=" + URLEncoder.encode(credential, "UTF-8");
+                postOnUi(() -> {
+                    WebView target = usableWebView();
+                    if (target == null) {
+                        return;
+                    }
+                    // 网页页加载完成后由 onBrowserPageFinished 注入凭证并重载。
+                    // 插件自带页面自带 webui_token 参数，不需要写 localStorage。
+                    pendingWebPanelCredential = path.startsWith("/webui/") ? credential : "";
+                    target.loadUrl(url);
+                });
+            } catch (Exception e) {
+                postOnUi(() -> Toast.makeText(this,
+                        "打开失败：" + (e.getMessage() == null ? e.getClass().getSimpleName()
+                                : e.getMessage()), Toast.LENGTH_SHORT).show());
+            }
+        });
     }
 
     private void showBrowserChooser() {
@@ -1726,6 +1838,7 @@ public class MainActivity extends Activity {
 
     private void selectWebUi(String id) {
         browserUserPicked = true;
+        pendingWebPanelCredential = "";
         hideBrowserChooser();
         if (browserSwitchButton != null) {
             browserSwitchButton.setVisibility(View.VISIBLE);
@@ -1773,6 +1886,7 @@ public class MainActivity extends Activity {
     private void openAstrbotWebUi() {
         pendingAstrbotToken = "";
         pendingAstrbotUser = "";
+        pendingWebPanelCredential = "";
         astrbotTokenInjected = false;
         if (nativePanelView != null) {
             nativePanelView.setVisibility(View.GONE);
@@ -1906,6 +2020,19 @@ public class MainActivity extends Activity {
 
     private void onBrowserPageFinished(WebView view, String url) {
         if (url == null) {
+            return;
+        }
+        if (url.contains("/webui/") && !pendingWebPanelCredential.isEmpty()) {
+            // WebUI 前端只认 localStorage 里的 token 键，注入凭证后重载一次让页面带上登录态。
+            String credential = pendingWebPanelCredential;
+            pendingWebPanelCredential = "";
+            view.setVisibility(View.VISIBLE);
+            String script = "(function(){try{"
+                    + "localStorage.setItem('token',JSON.stringify("
+                    + JSONObject.quote(credential) + "));"
+                    + "location.reload();"
+                    + "}catch(e){}})();";
+            view.evaluateJavascript(script, null);
             return;
         }
         boolean directAstrbot = url.contains("127.0.0.1:6185");
@@ -3110,10 +3237,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // 只有 AstrBot 这类网页面板才有后退栈；原生面板由分段切换自行管理。
-        if (currentTab == 1 && "astrbot".equals(currentWebUi)
-                && usableWebView() != null && usableWebView().canGoBack()) {
-            usableWebView().goBack();
+        // 网页面板（AstrBot 与原生面板跳出去的网页页）才有后退栈；原生面板由分段切换自行管理。
+        WebView web = usableWebView();
+        if (currentTab == 1 && web != null
+                && ("astrbot".equals(currentWebUi) || "webpanel".equals(currentWebUi))
+                && web.canGoBack()) {
+            web.goBack();
             return;
         }
         if (currentTab != 0) {
