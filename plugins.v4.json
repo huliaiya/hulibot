@@ -1,5 +1,14 @@
 {
   "version": "1",
-  "updateTime": "2026-11-16T00:00:00.000Z",
-  "plugins": []
+  "updateTime": "2026-12-09T11:58:37.740Z",
+  "plugins": [
+    {
+      "id": "hulibot-plugin-builtin",
+      "name": "内置插件",
+      "version": "1.0.0",
+      "description": "hulibot 内置插件",
+      "author": "hulibot",
+      "downloadUrl": "https://github.com/huliaiya/hulibot/releases/download/plugin-hulibot-plugin-builtin-v1.0.0/hulibot-plugin-builtin.zip"
+    }
+  ]
 }
