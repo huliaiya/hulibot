@@ -161,3 +161,15 @@ Entries discovered by the Agent during task execution should follow this format:
   - WebUI 后端所有 `/api/*` 都过鉴权中间件，token 需传 `sha256(token + ".hulibot")`；明文 token 从 `<filesDir>/rootfs/data/config/webui.json` 读，失败则解析运行日志的 `WebUi Token:` 行
   - 内置浏览器只保留 AstrBot（第三方前端，无法原生化）；插件 HTML 页面、文件管理器、xterm 终端、HTTP/WS 调试同样只能走 WebView
   - 后端接口参数名容易记错：`/Plugin/SetStatus` 用 `{id, enable}`，`/Log/GetLog` 用 query `id`（不是 `file`），`/Log/GetLogList` 返回字符串数组，`/base/QQVersion` 返回纯字符串
+
+[Project Knowledge Summary]
+- Date: 2026-12-09
+- Context: Discovered by Agent while fixing the v1.0.25 startup crash and auditing Android crash risks
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - 排查 Android 闪退时优先查“异常被转成另一种类型再强转”这类模式：v1.0.25 无法进入的根因是 `NativePanel.render()` 的 catch 把 `e.getMessage()`（String）当作 payload，回调里又用 `instanceof Throwable` 判断，随后 `renderTab()` 强转 `(JSONObject)` 抛 ClassCastException；面板在 `onCreate` 阶段就发起必然失败的请求，所以每次启动必崩
+  - 面板首次加载不要放在 `build()`/`onCreate`：此时运行环境未就绪、接口必然失败，应延迟到界面真正可见时再触发
+  - Android 侧不要用 `static synchronized` 包住含网络等待的方法：主线程调用 `stop()` 会为等锁卡住数十秒造成 ANR；应拆成短临界区的独立锁对象，阻塞等待放锁外
+  - 销毁后仍有异步回调会碰到视图与 WebView：仅判 null 挡不住“已 destroy 但引用仍在”的对象，需要单独的 released 标记配合统一的 `usableWebView()`/`postOnUi()` 入口
+  - 校验 rootfs 内的符号链接要用词法深度计数，不能用宿主 `getCanonicalPath()`：容器内部的绝对链接在宿主解析时会跳出 rootfs，导致大量正常条目被误杀
+  - 发版前用 `dexdump -d classes.dex` 检查关键类与字符串是否真的进了包（中文串是 UTF-16，`strings` 看不到）；`apksigner verify --print-certs` 确认签名与上一版一致，否则无法覆盖升级
