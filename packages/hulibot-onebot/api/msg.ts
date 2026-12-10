@@ -297,6 +297,13 @@ export class OneBotMsgApi {
       // 查找记录
       const records = msg.records.find(msgRecord => msgRecord.msgId === element?.sourceMsgIdInRecords);
 
+      // records 里已经带着被引用消息的完整信息（msgId / msgSeq / senderUid / msgTime），
+      // 直接用 records.msgId 构造 reply 即可，省掉整条跨进程查询链（原来要 1~5 次串行 IPC）。
+      // 只有 records 缺失或信息不完整时才进入查询链兜底。
+      if (records && records.msgId) {
+        return createReplyData(records.msgId);
+      }
+
       // 特定账号的特殊处理
       if (records && (records.peerUin === '284840486' || records.peerUin === '1094950020')) {
         return createReplyData(records.msgId);
@@ -654,7 +661,9 @@ export class OneBotMsgApi {
 
       if (!context.peer || !atQQ || context.peer.chatType === ChatType.KCHATTYPEC2C) return undefined; // 过滤掉空atQQ
       if (atQQ === 'all') return at(atQQ, atQQ, NTMsgAtType.ATTYPEALL, '全体成员');
-      const atMember = await this.core.apis.GroupApi.getGroupMember(context.peer.peerUid, atQQ);
+      // 发送路径上按 QQ 号查成员：先查缓存索引，未命中时用 uid 单查，
+      // 全程不触发「全量刷新群成员列表」，避免带 @ 的消息被整群成员拉取阻塞
+      const atMember = await this.core.apis.GroupApi.getGroupMemberByUinFast(context.peer.peerUid, atQQ);
       if (atMember) {
         return at(atQQ, atMember.uid, NTMsgAtType.ATTYPEONE, atMember.nick || atMember.cardName);
       }
@@ -1124,8 +1133,24 @@ export class OneBotMsgApi {
     resMsg.message = validSegments;
     resMsg.raw_message = validSegments.map(msg => encodeCQCode(msg)).join('').trim();
 
-    const stringMsg = await this.convertArrayToStringMessage(resMsg);
-    return { stringMsg, arrayMsg: resMsg };
+    // stringMsg 改为惰性构造：绝大多数适配器用 array 格式，深拷贝整份消息（含图片/转发元素）
+    // 的代价可以完全省掉，只有真的需要 string 格式时才计算一次
+    let stringMsgCache: OB11Message | undefined;
+    const toStringMsg = () => {
+      if (!stringMsgCache) {
+        const cloned = structuredClone(resMsg);
+        cloned.message_format = 'string';
+        cloned.message = cloned.raw_message;
+        stringMsgCache = cloned;
+      }
+      return stringMsgCache;
+    };
+    return {
+      get stringMsg () {
+        return toStringMsg();
+      },
+      arrayMsg: resMsg,
+    };
   }
 
   private initializeMessage (msg: RawMessage): OB11Message {
@@ -1238,13 +1263,6 @@ export class OneBotMsgApi {
         return false;
       }
     }).map((entry) => (<PromiseFulfilledResult<OB11MessageData>>entry).value).filter(value => value != null);
-  }
-
-  private async convertArrayToStringMessage (originMsg: OB11Message): Promise<OB11Message> {
-    const msg = structuredClone(originMsg);
-    msg.message_format = 'string';
-    msg.message = msg.raw_message;
-    return msg;
   }
 
   async importArrayTostringMsg (originMsg: OB11Message) {
@@ -1438,7 +1456,8 @@ export class OneBotMsgApi {
     // console.log(SysMessage.body?.msgContent);
     if (SysMessage.contentHead.type === 33 && SysMessage.body?.msgContent) {
       const groupChange = new NapProtoMsg(GroupChange).decode(SysMessage.body.msgContent);
-      await this.core.apis.GroupApi.refreshGroupMemberCache(groupChange.groupUin.toString(), true);
+      // 后台刷新成员缓存，不阻塞入群事件上报
+      this.core.apis.GroupApi.refreshGroupMemberCache(groupChange.groupUin.toString(), false);
       const operatorUid = await this.waitGroupNotify(
         groupChange.groupUin.toString(),
         groupChange.memberUid,
@@ -1492,11 +1511,12 @@ export class OneBotMsgApi {
       );
       if (groupChange.memberUid === this.core.selfInfo.uid) {
         setTimeout(() => {
-          this.core.apis.GroupApi.groupMemberCache.delete(groupChange.groupUin.toString());
+          this.core.apis.GroupApi.clearGroupMemberCache(groupChange.groupUin.toString());
         }, 5000);
         // 自己被踢了 5S后回收
       } else {
-        await this.core.apis.GroupApi.refreshGroupMemberCache(groupChange.groupUin.toString(), true);
+        // 后台刷新成员缓存，不阻塞退群事件上报
+        this.core.apis.GroupApi.refreshGroupMemberCache(groupChange.groupUin.toString(), false);
       }
       return new OB11GroupDecreaseEvent(
         this.core,
@@ -1507,7 +1527,8 @@ export class OneBotMsgApi {
       );
     } else if (SysMessage.contentHead.type === 44 && SysMessage.body?.msgContent) {
       const groupAmin = new NapProtoMsg(GroupAdmin).decode(SysMessage.body.msgContent);
-      await this.core.apis.GroupApi.refreshGroupMemberCache(groupAmin.groupUin.toString(), true);
+      // 后台刷新成员缓存，不阻塞管理员变更事件上报
+      this.core.apis.GroupApi.refreshGroupMemberCache(groupAmin.groupUin.toString(), false);
       let enabled = false;
       let uid = '';
       if (groupAmin.body.extraEnable != null) {

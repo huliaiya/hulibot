@@ -357,13 +357,14 @@ export class OneBotGroupApi {
         items: Array<{ txt: string, type: string; }>;
       } = JSON.parse(grayTipElement.jsonGrayTipElement.jsonStr);
       if (json.items.length === 1 && json.items[0]?.txt.endsWith('加入群')) {
-        const old_members = structuredClone(this.core.apis.GroupApi.groupMemberCache.get(msg.peerUid));
-        if (!old_members) return;
+        // 只需记录旧的 uid 集合做差集，避免对整个成员 Map 做深拷贝
+        const oldMembers = this.core.apis.GroupApi.groupMemberCache.get(msg.peerUid);
+        if (!oldMembers) return;
+        const oldUids = new Set(oldMembers.keys());
         const new_members_map = await this.core.apis.GroupApi.refreshGroupMemberCache(msg.peerUid, true);
         if (!new_members_map) return;
-        const new_members = Array.from(new_members_map.values());
         // 对比members查找新成员
-        const new_member = new_members.find((member) => old_members.get(member.uid) === undefined);
+        const new_member = Array.from(new_members_map.values()).find((member) => !oldUids.has(member.uid));
         if (!new_member) return;
         return new OB11GroupIncreaseEvent(
           this.core,

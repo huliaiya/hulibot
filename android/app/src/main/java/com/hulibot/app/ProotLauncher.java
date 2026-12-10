@@ -103,7 +103,9 @@ final class ProotLauncher {
         List<String> cmd = new ArrayList<>();
         cmd.add(proot.getAbsolutePath());
         cmd.add("--kill-on-exit");
-        cmd.add("--link2symlink");
+        // 不加 --link2symlink：rootfs 里的硬链接在 RootfsInstaller 解压时已经用 Files.copy
+        // 展开成独立文件，设备上不存在硬链接。该参数会让 proot 给每次路径解析加一层
+        // 符号链接翻译，纯属额外开销，去掉后 open/stat 更快。
         cmd.add("-0");
         cmd.add("-r");
         cmd.add(rootfs.getAbsolutePath());

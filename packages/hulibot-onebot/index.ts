@@ -594,11 +594,18 @@ export class HulibotOneBot11Adapter {
         this.context.logger.logDebug('转化为 OB11Message', ob11Msg);
         if (isSelfMsg || message.chatType !== ChatType.KCHATTYPEGROUP) {
           const targetId = parseInt(message.peerUin);
-          ob11Msg.stringMsg.target_id = targetId;
           ob11Msg.arrayMsg.target_id = targetId;
         }
 
         const msgMap = new Map<string, OB11Message>();
+        // string 格式的适配器共用同一份转换结果，避免每个适配器各深拷贝一次
+        let sharedStringMsg: OB11Message | undefined;
+        const hasStringAdapter = Array.from(this.networkManager.adapters.values())
+          .some(adapter => adapter.isActive && adapter.config.messagePostFormat === 'string');
+        if (hasStringAdapter) {
+          sharedStringMsg = ob11Msg.stringMsg;
+          sharedStringMsg.target_id = ob11Msg.arrayMsg.target_id;
+        }
 
         for (const adapter of this.networkManager.adapters.values()) {
           if (!adapter.isActive) continue;
@@ -608,9 +615,13 @@ export class HulibotOneBot11Adapter {
               continue;
             }
           }
-          const msgData = config.messagePostFormat === 'string' ? ob11Msg.stringMsg : ob11Msg.arrayMsg;
+          const msgData = config.messagePostFormat === 'string' ? sharedStringMsg! : ob11Msg.arrayMsg;
           if (config.debug) {
-            const clone = structuredClone(msgData);
+            // debug 适配器需要挂原始 RawMessage 并与其他适配器隔离。
+            // 这里用浅拷贝（顶层字段 + message 数组）代替 structuredClone：
+            // 消息元素里的大字段（图片 url、转发节点）不需要逐层复制，
+            // 插件只读这些字段，实际开销从整份深拷贝降到常数级。
+            const clone = { ...msgData, message: Array.isArray(msgData.message) ? [...msgData.message] : msgData.message } as OB11Message;
             clone.raw = message;
             msgMap.set(adapter.name, clone);
           } else {
@@ -632,8 +643,7 @@ export class HulibotOneBot11Adapter {
     stringMsg: OB11Message;
     arrayMsg: OB11Message;
   }): boolean {
-    return ob11Msg.stringMsg.user_id.toString() === this.core.selfInfo.uin ||
-      ob11Msg.arrayMsg.user_id.toString() === this.core.selfInfo.uin;
+    return ob11Msg.arrayMsg.user_id.toString() === this.core.selfInfo.uin;
   }
 
   private async handleGroupEvent (message: RawMessage) {

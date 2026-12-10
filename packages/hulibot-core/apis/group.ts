@@ -30,6 +30,10 @@ export class NTQQGroupApi {
   context: InstanceContext;
   core: HulibotCore;
   groupMemberCache: Map<string, Map<string, GroupMember>> = new Map<string, Map<string, GroupMember>>();
+  // uin -> uid 反向索引，避免按 QQ 号查成员时对整个群成员 Map 做线性扫描
+  private groupMemberUinIndex: Map<string, Map<string, string>> = new Map<string, Map<string, string>>();
+  // 单成员查询的并发去重表：同一条消息的多个并行分支共享同一次请求
+  private singleMemberInflight: Map<string, Promise<GroupMember | undefined>> = new Map();
   essenceLRU = new LimitedHashTable<number, string>(1000);
   // psKey 滑动缓存，TTL 60 秒，惰性删除（不主动清理，等下次访问检测到过期再刷新）
   private _qunPskeyCache: { value: string; expireAt: number; } | null = null;
@@ -294,6 +298,47 @@ export class NTQQGroupApi {
     return this.context.session.getGroupService().getAllMemberList(groupCode, forced);
   }
 
+  /** 重建指定群的 uin -> uid 反向索引 */
+  private rebuildGroupMemberUinIndex (groupCode: string, members: Map<string, GroupMember>) {
+    const index = new Map<string, string>();
+    for (const [uid, member] of members) {
+      const uin = member.uin?.toString();
+      if (uin) {
+        index.set(uin, uid);
+      }
+    }
+    this.groupMemberUinIndex.set(groupCode, index);
+  }
+
+  /** 在已缓存的群成员里按 QQ 号查成员，走反向索引（O(1)），索引缺失时回退线性扫描 */
+  private findMemberByUin (groupCode: string, members: Map<string, GroupMember>, uin: string): GroupMember | undefined {
+    const index = this.groupMemberUinIndex.get(groupCode);
+    if (index) {
+      const uid = index.get(uin);
+      return uid ? members.get(uid) : undefined;
+    }
+    return Array.from(members.values()).find(member => member.uin?.toString() === uin);
+  }
+
+  /** 往单成员缓存里写入时同步维护反向索引 */
+  private setCachedMember (groupCode: string, uid: string, member: GroupMember) {
+    let members = this.groupMemberCache.get(groupCode);
+    if (!members) {
+      members = new Map<string, GroupMember>();
+      this.groupMemberCache.set(groupCode, members);
+    }
+    members.set(uid, member);
+    const uin = member.uin?.toString();
+    if (uin) {
+      let index = this.groupMemberUinIndex.get(groupCode);
+      if (!index) {
+        index = new Map<string, string>();
+        this.groupMemberUinIndex.set(groupCode, index);
+      }
+      index.set(uin, uid);
+    }
+  }
+
   async refreshGroupMemberCache (groupCode: string, isWait = true) {
     const updateCache = async () => {
       try {
@@ -302,6 +347,7 @@ export class NTQQGroupApi {
           throw new Error(`errCode: ${members?.errCode}, errMsg: ${members?.errMsg}`);
         }
         this.groupMemberCache.set(groupCode, members.result.infos);
+        this.rebuildGroupMemberUinIndex(groupCode, members.result.infos);
       } catch (e) {
         this.context.logger.logError(`刷新群成员缓存失败, 群号: ${groupCode}, 错误: ${e}`);
       }
@@ -316,10 +362,16 @@ export class NTQQGroupApi {
     return this.groupMemberCache.get(groupCode);
   }
 
+  /** 清空指定群的成员缓存与反向索引（自己被踢出群等场景） */
+  clearGroupMemberCache (groupCode: string) {
+    this.groupMemberCache.delete(groupCode);
+    this.groupMemberUinIndex.delete(groupCode);
+  }
+
   async refreshGroupMemberCachePartial (groupCode: string, uid: string) {
     const member = await this.getGroupMemberEx(groupCode, uid, true);
     if (member) {
-      this.groupMemberCache.get(groupCode)?.set(uid, member);
+      this.setCachedMember(groupCode, uid, member);
     }
     return member;
   }
@@ -341,17 +393,23 @@ export class NTQQGroupApi {
         return undefined;
       }
       if (isNumeric(memberUinOrUidStr)) {
-        return Array.from(members.values()).find(member => member.uin?.toString() === memberUinOrUidStr);
+        return this.findMemberByUin(groupCodeStr, members, memberUinOrUidStr);
       } else {
         return members.get(memberUinOrUidStr);
       }
     };
 
     let member = getMember();
-    // 缓存里没有该成员（比如新入群），刷新一次；上面刚刷新过就不再重复拉取
+    // 缓存里没有该成员（比如新入群）：先用一次轻量的单成员查询补齐，
+    // 只有单查也拿不到时才退回全量刷新，避免在发送/上报路径上同步拉整个群成员列表
     if (!member && cached) {
-      members = (await this.refreshGroupMemberCache(groupCodeStr, true));
-      member = getMember();
+      if (!isNumeric(memberUinOrUidStr)) {
+        member = await this.getSingleMemberShared(groupCodeStr, memberUinOrUidStr);
+      }
+      if (!member) {
+        members = (await this.refreshGroupMemberCache(groupCodeStr, true));
+        member = getMember();
+      }
     }
     return member;
   }
@@ -359,6 +417,7 @@ export class NTQQGroupApi {
   /**
    * 消息上报用的成员查询：优先读缓存，缓存缺人时只补单个成员，
    * 避免整条消息被「全量刷新群成员列表」的接口调用拖慢。
+   * 同一条消息的多个并行分支会共享同一次查询结果，不重复发请求。
    */
   async getGroupMemberBySender (groupCode: string | number, senderUid: string, senderUin: string) {
     const groupCodeStr = groupCode.toString();
@@ -370,7 +429,7 @@ export class NTQQGroupApi {
         return byUid;
       }
       if (senderUin) {
-        const byUin = Array.from(members.values()).find(member => member.uin?.toString() === senderUin);
+        const byUin = this.findMemberByUin(groupCodeStr, members, senderUin);
         if (byUin) {
           return byUin;
         }
@@ -379,9 +438,8 @@ export class NTQQGroupApi {
 
     // 缓存里没有该成员：优先按 uid 单查（一次轻量请求），失败再退回按 uin 查询
     if (senderUid) {
-      const member = await this.getGroupMemberEx(groupCodeStr, senderUid, false, 0) as GroupMember | undefined;
+      const member = await this.getSingleMemberShared(groupCodeStr, senderUid);
       if (member) {
-        members?.set(senderUid, member);
         return member;
       }
       // 单查失败时后台补一次缓存，本次先返回 undefined，不阻塞消息上报
@@ -392,6 +450,53 @@ export class NTQQGroupApi {
       return this.getGroupMember(groupCodeStr, senderUin);
     }
     return undefined;
+  }
+
+  /**
+   * 按 uid 单查群成员，并对并发相同请求做去重：
+   * 同一条消息的多个处理分支会同时进来，只发一次请求、共享同一个 Promise。
+   */
+  private async getSingleMemberShared (groupCode: string, uid: string) {
+    const key = `${groupCode}:${uid}`;
+    const inflight = this.singleMemberInflight.get(key);
+    if (inflight) {
+      return inflight;
+    }
+    const task = (async () => {
+      const member = await this.getGroupMemberEx(groupCode, uid, false, 0) as GroupMember | undefined;
+      if (member) {
+        this.setCachedMember(groupCode, uid, member);
+      }
+      return member;
+    })();
+    this.singleMemberInflight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.singleMemberInflight.delete(key);
+    }
+  }
+
+  /**
+   * 按 QQ 号查群成员的轻量版本（发送 @ 转换等热路径用）：
+   * 先走 uin 反向索引命中缓存，未命中时用 uid 单查，
+   * 全程不触发全量成员列表拉取。
+   */
+  async getGroupMemberByUinFast (groupCode: string | number, uin: string | number) {
+    const groupCodeStr = groupCode.toString();
+    const uinStr = uin.toString();
+    const members = this.groupMemberCache.get(groupCodeStr);
+    if (members) {
+      const cached = this.findMemberByUin(groupCodeStr, members, uinStr);
+      if (cached) {
+        return cached;
+      }
+    }
+    const uid = await this.core.apis.UserApi.getUidByUinV2(uinStr);
+    if (!uid) {
+      return undefined;
+    }
+    return this.getSingleMemberShared(groupCodeStr, uid);
   }
 
   /**
@@ -408,9 +513,8 @@ export class NTQQGroupApi {
     if (cached) {
       return cached;
     }
-    const member = await this.getGroupMemberEx(groupCodeStr, memberUid, false, 0) as GroupMember | undefined;
+    const member = await this.getSingleMemberShared(groupCodeStr, memberUid);
     if (member) {
-      members.set(memberUid, member);
       return member;
     }
     this.refreshGroupMemberCachePartial(groupCodeStr, memberUid).catch(() => undefined);
@@ -419,10 +523,15 @@ export class NTQQGroupApi {
 
   // 从已缓存的群成员里按 QQ 号找 uid，供 uin 转 uid 兜底
   getUidFromMemberCache (uin: string) {
-    for (const members of this.groupMemberCache.values()) {
-      for (const [uid, member] of members) {
+    for (const [groupCode, members] of this.groupMemberCache) {
+      const index = this.groupMemberUinIndex.get(groupCode);
+      const uid = index?.get(uin);
+      if (uid && members.has(uid)) {
+        return uid;
+      }
+      for (const [memberUid, member] of members) {
         if (member.uin?.toString() === uin) {
-          return uid;
+          return memberUid;
         }
       }
     }

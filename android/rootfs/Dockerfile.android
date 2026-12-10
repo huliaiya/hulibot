@@ -80,6 +80,30 @@ COPY --from=builder /build/packages/hulibot-plugin-builtin/package.json /opt/hul
 COPY --from=builder /build/packages/hulibot-plugin-builtin/webui /opt/hulibot/default-plugins/hulibot-plugin-builtin/webui
 COPY docker/loader.cjs /opt/hulibot/loader.cjs
 
+# 裁剪 Android 上永远用不到的产物，减小 rootfs 体积与首次解压耗时。
+# 1) hulibot native 模块：加载器用 process.platform + '.' + process.arch 拼路径，
+#    设备上只会取 linux.arm64，其余平台（win32 / darwin / linux.x64）都是死重量。
+#    dpapi 只在 win32 下加载（isPlatformSupported 守卫），Android 上用不到。
+# 2) Mesa 硬件 GPU 驱动：Android 上没有这些 GPU 的 DRM 设备，QQ 又以 --disable-gpu
+#    无头运行，只保留软件光栅化的 swrast_dri.so（Xvfb 的 GLX 扩展依赖它，
+#    它依赖 libLLVM-15，所以 libLLVM / libz3 必须一并保留）。
+#    注意 dri 目录里 43 个文件是同一个 24MB 文件的硬链接，RootfsInstaller 解压时
+#    会各自复制成独立文件，设备上实际占用是 43 x 24MB（约 1GB），删掉硬件驱动
+#    的收益远大于 tar 里显示的体积差。
+RUN set -eux; \
+    cd /opt/hulibot/shell/native; \
+    for dir in napi2native ffmpeg packet; do \
+      find "$dir" -maxdepth 1 -type f ! -name '*.linux.arm64.node' -delete; \
+    done; \
+    rm -rf pty/linux.x64 pty/win32.x64 dpapi; \
+    find /opt/hulibot/shell -name '*.dll' -delete; \
+    cd /usr/lib/aarch64-linux-gnu/dri; \
+    for keep in swrast_dri.so kms_swrast_dri.so; do \
+      if [ -e "$keep" ]; then cp --remove-destination "$keep" "$keep.tmp" && mv "$keep.tmp" "$keep"; fi; \
+    done; \
+    find . -maxdepth 1 -type f ! -name 'swrast_dri.so' ! -name 'kms_swrast_dri.so' -delete; \
+    echo "裁剪后 rootfs 体积: $(du -sh / | awk '{print $1}')"
+
 COPY android/rootfs/start.sh /start.sh
 COPY android/rootfs/provision-qq.sh /usr/local/bin/provision-qq
 RUN chmod +x /start.sh /usr/local/bin/provision-qq \
