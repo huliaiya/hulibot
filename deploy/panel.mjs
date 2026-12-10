@@ -12,7 +12,40 @@ const WEBUI_STATIC = '/opt/QQ/resources/app/app_launcher/hulibot/static';
 const INSTANCE_ROOT = process.env.PANEL_INSTANCE_ROOT || ROOT;
 const AUTOSTART_ENABLED = process.env.PANEL_AUTOSTART !== '0';
 const INSTANCE_START_TIMEOUT = Number(process.env.PANEL_INSTANCE_START_TIMEOUT || 45000);
-const DEFAULT_WEBUI_TOKEN = process.env.PANEL_INSTANCE_WEBUI_TOKEN || 'hulibot123';
+
+// 历史公开弱口令的 SHA-256 摘要（明文曾随仓库与镜像公开，属于已知泄露值）。
+// 这里只保留摘要用于识别并轮换，避免弱口令明文再次出现在代码里。
+const WEAK_TOKEN_DIGESTS = new Set([
+  'b446ab10adfd233b307bb3088f59c735c1268613991981f803656412c5390078',
+  '5096ca0c4e66f13d9585ade27a7712ce0ee80d704759d4c0053fc697f5243f74'
+]);
+const MIN_INSTANCE_TOKEN_LENGTH = 16;
+
+// 监听地址属于「默认回环、显式放开」：实例只对本机面板提供服务，
+// 需要对外监听时由部署方显式设置 PANEL_INSTANCE_ALLOW_PUBLIC_HOST=1。
+const PUBLIC_HOSTS = new Set(['', '::', '0.0.0.0', '[::]', '*']);
+const ALLOW_PUBLIC_INSTANCE_HOST = process.env.PANEL_INSTANCE_ALLOW_PUBLIC_HOST === '1';
+
+function tokenDigest (token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function isWeakInstanceToken (token) {
+  const value = String(token || '');
+  if (value.length < MIN_INSTANCE_TOKEN_LENGTH) return true;
+  return WEAK_TOKEN_DIGESTS.has(tokenDigest(value));
+}
+
+function generateInstanceToken () {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+// 把通配监听收敛到回环地址；已显式配置为具体地址时保持原样。
+function resolveInstanceHost (host) {
+  const value = String(host || '').trim();
+  if (!PUBLIC_HOSTS.has(value)) return value;
+  return ALLOW_PUBLIC_INSTANCE_HOST ? (value || '::') : '127.0.0.1';
+}
 
 function serveStatic(urlPath, res) {
   let rel = urlPath.replace(/^\/webui\/?/, '');
@@ -62,19 +95,6 @@ function serveStatic(urlPath, res) {
       send(idx, '.html');
     });
   });
-}
-
-const DEFAULT_TOKEN = process.env.PANEL_TOKEN || 'hulibot123';
-
-function instanceToken() {
-  if (process.env.PANEL_TOKEN) return process.env.PANEL_TOKEN;
-  for (const dir of instanceDirs()) {
-    try {
-      const c = JSON.parse(fs.readFileSync(path.join(dir, 'config/webui.json'), 'utf-8'));
-      if (c && c.token) return String(c.token);
-    } catch (e) {}
-  }
-  return DEFAULT_TOKEN;
 }
 
 function sleep(ms) {
@@ -304,10 +324,6 @@ function qqPid() {
   } catch (e) {
     return 0;
   }
-}
-
-function instanceDirs() {
-  return instanceNames().map(instanceDir);
 }
 
 function instancePort() {
@@ -682,9 +698,17 @@ async function doSpawnInstance(name, qqBinary) {
   const dir = instanceDir(name);
   const st = instanceState(name);
   const cfg = st.cfg;
-  if (!cfg.token) cfg.token = DEFAULT_WEBUI_TOKEN;
+  // 缺失、长度不足或命中历史公开弱口令时轮换为每实例独立强随机 token，并落盘。
+  // 轮换后旧凭证与旧链接立即失效，攻击者无法再用公开口令接管实例。
+  if (isWeakInstanceToken(cfg.token)) {
+    cfg.token = generateInstanceToken();
+    console.warn('[panel] 实例 ' + name + ' 的 WebUI token 缺失或为已知弱口令，已轮换为随机 token');
+  }
   if (!cfg.port || !(await isPortFree(cfg.port))) cfg.port = await pickInstancePort();
   if (cfg.autoStart === undefined) cfg.autoStart = true;
+  // 面板与实例之间全部走 127.0.0.1；通配监听统一收敛到回环，
+  // 需要对外暴露时由部署方显式设置 PANEL_INSTANCE_ALLOW_PUBLIC_HOST=1。
+  cfg.host = resolveInstanceHost(cfg.host);
   writeInstanceConfig(name, cfg);
   // 所有实例都加载插件：代码共享、设置共享，状态按实例隔离
   enableInstancePlugins(name);
@@ -742,9 +766,11 @@ async function createInstance(rawName, account) {
   if (fs.existsSync(dir)) return { error: '实例 ' + short + ' 已存在' };
   fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
   const port = await pickInstancePort();
-  const token = DEFAULT_WEBUI_TOKEN;
+  // 每个实例使用独立强随机 token，互不通用
+  const token = generateInstanceToken();
   writeInstanceConfig(dirName, {
     port,
+    host: '127.0.0.1',
     token,
     autoLoginAccount: account || '',
     autoStart: true
@@ -920,23 +946,51 @@ function hookConsole () {
 
 hookConsole();
 
-const DEFAULT_PANEL_TOKEN = 'panel-local';
-const PANEL_AUTH_TOKEN = process.env.PANEL_AUTH_TOKEN || DEFAULT_PANEL_TOKEN;
+const PANEL_AUTH_TOKEN = process.env.PANEL_AUTH_TOKEN || '';
+const MIN_PANEL_TOKEN_LENGTH = 12;
+
+// 面板自身的公开弱口令摘要（sha256(token + '.hulibot')）。
+// 只保留摘要用于识别并强制轮换，避免弱口令明文继续留在代码里。
+const WEAK_PANEL_TOKEN_HASHES = new Set([
+  '9d9a33d3aa48d2d04af38fd8082fc7419faf2beab4ab9cf4f25468c38d68e162',
+  '5b9f26566dd3d16ad1d114ca606b0e0f8260a25364b1ac899a61eefc68d811a1',
+  '6dac63d6d7b94e46e4f1d34a4ff481c33ff5315c959c2597d7dae37adc1e316f'
+]);
 
 function hashPanelToken (token) {
   return crypto.createHash('sha256').update(String(token) + '.hulibot').digest('hex');
 }
 
+// 只接受「已持久化的强口令哈希」或「显式配置且非弱口令的环境变量」。
+// 两者都缺失时返回空串，鉴权一律拒绝，避免退化成公开可算的哈希。
 function expectedPanelTokenHash () {
-  return panelState().authTokenHash || hashPanelToken(PANEL_AUTH_TOKEN);
+  const stored = panelState().authTokenHash;
+  if (stored && !WEAK_PANEL_TOKEN_HASHES.has(stored)) return stored;
+  if (PANEL_AUTH_TOKEN) {
+    const hash = hashPanelToken(PANEL_AUTH_TOKEN);
+    if (!WEAK_PANEL_TOKEN_HASHES.has(hash)) return hash;
+  }
+  return '';
 }
 
-// 首次启动且未显式配置口令时，生成强随机口令并持久化，避免使用公开默认口令 panel-local。
-// 显式设置 PANEL_AUTH_TOKEN 或 PANEL_ALLOW_DEFAULT_TOKEN=1 时保留原有行为。
+// 面板鉴权必须落到一个强口令上：
+// - 显式设置 PANEL_AUTH_TOKEN 且非弱口令时直接使用；
+// - 持久化状态里的口令命中弱口令或缺失时，强制轮换为随机口令并写入口令文件；
+// - 旧部署若把 PANEL_ALLOW_DEFAULT_TOKEN=1 当作逃生口，会在这里被忽略并触发轮换。
 function ensurePanelToken () {
-  if (process.env.PANEL_AUTH_TOKEN) return;
-  if (process.env.PANEL_ALLOW_DEFAULT_TOKEN === '1') return;
-  if (panelState().authTokenHash) return;
+  const state = panelState();
+  const configured = process.env.PANEL_AUTH_TOKEN || '';
+
+  // 环境变量优先：合法时同步进持久化状态，避免状态里的旧值覆盖新配置
+  if (configured && !WEAK_PANEL_TOKEN_HASHES.has(hashPanelToken(configured))) {
+    if (state.authTokenHash !== hashPanelToken(configured)) {
+      savePanelState({ authTokenHash: hashPanelToken(configured) });
+    }
+    return;
+  }
+  // 已有强口令时沿用（明文只存在于首次生成时的口令文件里）
+  if (state.authTokenHash && !WEAK_PANEL_TOKEN_HASHES.has(state.authTokenHash)) return;
+
   const token = crypto.randomBytes(24).toString('base64url');
   savePanelState({ authTokenHash: hashPanelToken(token) });
   const tokenFile = path.join(path.dirname(PANEL_STATE_FILE), 'panel-token.txt');
@@ -946,7 +1000,7 @@ function ensurePanelToken () {
   } catch (e) {
     console.error('[panel] 写入口令文件失败:', e);
   }
-  console.warn('[panel] 未配置 PANEL_AUTH_TOKEN，已生成随机面板口令: ' + token);
+  console.warn('[panel] 面板口令缺失或为已知弱口令，已轮换为随机口令: ' + token);
   console.warn('[panel] 口令同时写入 ' + tokenFile + '（权限 600），请妥善保存。');
 }
 
@@ -1603,7 +1657,8 @@ function panelAuthOk (req, url) {
   const token = bearer || queryToken || cookieToken;
   if (!token) return false;
   const expected = expectedPanelTokenHash();
-  // 登录返回的凭证即当前口令哈希；同时兼容直接用明文口令作为凭证
+  if (!expected) return false;
+  // 登录返回的凭证即当前口令哈希；同时接受直接用明文口令作为凭证
   if (safeEqual(token, expected)) return true;
   if (safeEqual(hashPanelToken(token), expected)) return true;
   return false;
@@ -1826,7 +1881,8 @@ async function handle(req, res) {
     try {
       body = parseBody(await readBody(req), req.headers['content-type'] || '') || {};
     } catch (e) {}
-    if (typeof body.hash !== 'string' || body.hash !== expectedPanelTokenHash()) {
+    const expected = expectedPanelTokenHash();
+    if (!expected || typeof body.hash !== 'string' || !safeEqual(body.hash, expected)) {
       sendJson(res, -1, null, '密码错误');
       return;
     }
@@ -1835,9 +1891,9 @@ async function handle(req, res) {
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Set-Cookie': PANEL_SESSION_COOKIE + '=' + encodeURIComponent(expectedPanelTokenHash()) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'
+      'Set-Cookie': PANEL_SESSION_COOKIE + '=' + encodeURIComponent(expected) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'
     });
-    res.end(JSON.stringify({ code: 0, data: { Credential: expectedPanelTokenHash() }, message: '' }));
+    res.end(JSON.stringify({ code: 0, data: { Credential: expected }, message: '' }));
     return;
   }
   if (url.pathname === '/api/auth/update_token' && !instancePort()) {
@@ -1845,15 +1901,21 @@ async function handle(req, res) {
     try {
       body = parseBody(await readBody(req), req.headers['content-type'] || '') || {};
     } catch (e) {}
-    if (!body.newToken) {
+    if (!body.newToken || typeof body.newToken !== 'string') {
       sendJson(res, -1, null, '新密码不能为空');
       return;
     }
-    if (hashPanelToken(body.oldToken) !== expectedPanelTokenHash()) {
+    const expected = expectedPanelTokenHash();
+    if (!expected || !safeEqual(hashPanelToken(body.oldToken), expected)) {
       sendJson(res, -1, null, '原密码错误');
       return;
     }
-    savePanelState({ authTokenHash: hashPanelToken(body.newToken) });
+    const nextHash = hashPanelToken(body.newToken);
+    if (WEAK_PANEL_TOKEN_HASHES.has(nextHash) || String(body.newToken).length < MIN_PANEL_TOKEN_LENGTH) {
+      sendJson(res, -1, null, '新密码过弱，请使用至少 ' + MIN_PANEL_TOKEN_LENGTH + ' 位且非常见弱口令');
+      return;
+    }
+    savePanelState({ authTokenHash: nextHash });
     sendJson(res, 0, true, 'success');
     return;
   }
@@ -2388,12 +2450,20 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => upstream.destroy());
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+// 先落定面板口令再监听：口令文件写不出来时直接失败，避免面板在无有效口令的情况下对外服务。
+try {
   ensurePanelToken();
+} catch (e) {
+  console.error('[panel] 初始化面板口令失败，已拒绝启动:', e);
+  process.exit(1);
+}
+if (!expectedPanelTokenHash()) {
+  console.error('[panel] 未得到有效的面板口令，已拒绝启动');
+  process.exit(1);
+}
+
+server.listen(PORT, '0.0.0.0', () => {
   console.log('panel listening on ' + PORT);
-  if (!process.env.PANEL_AUTH_TOKEN && expectedPanelTokenHash() === hashPanelToken(DEFAULT_PANEL_TOKEN)) {
-    console.warn('[panel] 安全告警：面板鉴权使用公开默认口令 panel-local，且监听 0.0.0.0。建议设置 PANEL_AUTH_TOKEN 环境变量为强随机值。');
-  }
 });
 
 // 面板启动即加载插件，不需要等 QQ 实例

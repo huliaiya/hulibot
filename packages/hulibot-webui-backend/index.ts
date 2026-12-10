@@ -12,7 +12,7 @@ import { WebUiConfigWrapper } from '@/hulibot-webui-backend/src/helper/config';
 import { ALLRouter } from '@/hulibot-webui-backend/src/router';
 import { auth } from '@/hulibot-webui-backend/src/middleware/auth';
 import { cors, isClientIpAllowed } from '@/hulibot-webui-backend/src/middleware/cors';
-import { createUrl, getRandomToken } from '@/hulibot-webui-backend/src/utils/url';
+import { createUrl, getRandomToken, isWeakWebUiToken } from '@/hulibot-webui-backend/src/utils/url';
 import { sendError } from '@/hulibot-webui-backend/src/utils/response';
 import { join, dirname, resolve } from 'node:path';
 import { terminalManager } from '@/hulibot-webui-backend/src/terminal/terminal_manager';
@@ -127,23 +127,32 @@ export async function InitWebUi (logger: ILogWrapper, pathWrapper: HulibotPathWr
     return;
   }
 
-  // 优先使用环境变量覆盖 Token
-  if (process.env['HULIBOT_WEBUI_SECRET_KEY'] && config.token !== process.env['HULIBOT_WEBUI_SECRET_KEY']) {
-    await WebUiConfig.UpdateWebUIConfig({ token: process.env['HULIBOT_WEBUI_SECRET_KEY'] });
-    logger.log(`[hulibot] [WebUi] 检测到环境变量配置，已更新 WebUI Token 为 ${process.env['HULIBOT_WEBUI_SECRET_KEY']}`);
-    config = await WebUiConfig.GetWebUIConfig();
-  } else if (config.token === 'hulibot' || !config.token) {
-    // 只有没设置环境变量，且是默认密码时，才生成随机密码
-    const randomToken = getRandomToken(16); // 128 bit 熵，防止远程爆破
-    await WebUiConfig.UpdateWebUIConfig({ token: randomToken });
-    logger.log('[hulibot] [WebUi] 检测到默认密码，已自动更新为安全密码');
+  // 优先使用环境变量覆盖 Token；环境变量本身是弱口令时同样拒绝生效
+  const envToken = process.env['HULIBOT_WEBUI_SECRET_KEY'];
+  if (envToken && !isWeakWebUiToken(envToken)) {
+    if (config.token !== envToken) {
+      await WebUiConfig.UpdateWebUIConfig({ token: envToken });
+      logger.log('[hulibot] [WebUi] 检测到环境变量配置，已更新 WebUI Token');
+      config = await WebUiConfig.GetWebUIConfig();
+    }
+  } else {
+    if (envToken) {
+      logger.log('[hulibot] [WebUi] 环境变量中的 WebUI Token 过弱，已忽略并改用随机口令');
+    }
+    if (isWeakWebUiToken(config.token)) {
+      // 缺失、过短或命中历史公开弱口令时强制轮换。摘要命中即视为已泄露，
+      // 存量实例重启后旧口令与旧链接立即失效。
+      const randomToken = getRandomToken(32); // 128 bit 熵，防止远程爆破
+      await WebUiConfig.UpdateWebUIConfig({ token: randomToken });
+      logger.log('[hulibot] [WebUi] 检测到缺失或弱口令，已自动更新为安全随机口令');
 
-    // 存储token到全局变量，等待QQ登录成功后发送
-    setPendingTokenToSend(randomToken);
-    logger.log('[hulibot] [WebUi] 新密码将在QQ登录成功后发送给用户');
+      // 存储token到全局变量，等待QQ登录成功后发送
+      setPendingTokenToSend(randomToken);
+      logger.log('[hulibot] [WebUi] 新密码将在QQ登录成功后发送给用户');
 
-    // 重新获取更新后的配置
-    config = await WebUiConfig.GetWebUIConfig();
+      // 重新获取更新后的配置
+      config = await WebUiConfig.GetWebUIConfig();
+    }
   }
 
   // 存储启动时的初始token用于鉴权

@@ -480,9 +480,61 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode signing keystore from secrets
+        id: keystore
+        shell: bash
+        env:
+          HULIBOT_KEYSTORE_BASE64: ${{ secrets.HULIBOT_KEYSTORE_BASE64 }}
+          HULIBOT_KEYSTORE_PASSWORD: ${{ secrets.HULIBOT_KEYSTORE_PASSWORD }}
+          HULIBOT_KEY_ALIAS: ${{ secrets.HULIBOT_KEY_ALIAS }}
+          HULIBOT_KEY_PASSWORD: ${{ secrets.HULIBOT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in HULIBOT_KEYSTORE_BASE64 HULIBOT_KEYSTORE_PASSWORD HULIBOT_KEY_ALIAS HULIBOT_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "缺少签名 Secret：${name}。正式签名只接受私有 keystore，请先在仓库 Secrets 中配置。" >&2
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/hulibot-release-keystore.p12"
+          printf '%s' "$HULIBOT_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+
       - name: Build APK (release signed)
         working-directory: android
+        env:
+          HULIBOT_KEYSTORE: ${{ steps.keystore.outputs.path }}
+          HULIBOT_KEYSTORE_PASSWORD: ${{ secrets.HULIBOT_KEYSTORE_PASSWORD }}
+          HULIBOT_KEY_ALIAS: ${{ secrets.HULIBOT_KEY_ALIAS }}
+          HULIBOT_KEY_PASSWORD: ${{ secrets.HULIBOT_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "未找到构建产物：$APK" >&2
+            exit 1
+          fi
+          SIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$SIGNER" ]; then
+            echo "未找到 apksigner" >&2
+            exit 1
+          fi
+          "$SIGNER" verify --print-certs "$APK"
+
+      - name: Clean up signing keystore
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ steps.keystore.outputs.path }}" ] && [ -f "${{ steps.keystore.outputs.path }}" ]; then
+            : > "${{ steps.keystore.outputs.path }}"
+            echo "已清空临时 keystore 文件"
+          fi
 
       - name: Publish APK to release
         shell: bash

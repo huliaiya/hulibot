@@ -51,3 +51,9 @@ packages/hulibot-develop/config/.env
 /android/app/src/main/assets/rootfs.tgz
 /android/app/src/main/assets/mihomo.gz
 /android/app/src/main/jniLibs/
+
+# 签名私钥绝不入库：keystore 只能通过环境变量 / CI Secrets 注入
+/android/keystore/
+*.p12
+*.jks
+*.keystore

@@ -188,19 +188,20 @@ DISPLAY=:99 HOME=/root HULIBOT_WORKDIR=/opt/hulibot \
   ./qq --no-sandbox --disable-gpu --disable-dev-shm-usage
 ```
 
-首次启动时日志会打印：
+首次启动时日志会打印随机生成的 token 与访问地址：
 
 ```
-[WebUi] WebUi Token: hulibot123
-[WebUi] WebUi User Panel Url: http://127.0.0.1:1314/webui?token=hulibot123
+[WebUi] WebUi Token: <随机口令>
+[WebUi] WebUi User Panel Url: http://127.0.0.1:1314/webui?token=<随机口令>
 ```
 
 浏览器打开该地址，扫码登录即可。
 
-安装脚本在首次安装时会**生成 128 位随机 WebUI token**（不再使用 `hulibot123` 之类的弱口令），
-并在安装日志中提示；可用 `hulibot token` 随时查看，或在 WebUI 设置里修改。
-安装时也可用 `HULIBOT_WEBUI_SECRET_KEY=你的密码 sudo -E bash install.sh` 直接指定。
-后续启动会沿用配置里的 token，不会再随机生成。
+安装脚本在首次安装时会**生成随机 WebUI token**；配置里已存在弱口令（空值、长度不足 16、
+或命中历史公开弱口令摘要）时也会强制替换为随机值。
+安装日志会提示新口令，可用 `hulibot token` 随时查看，或在 WebUI 设置里修改。
+安装时也可用 `HULIBOT_WEBUI_SECRET_KEY=你的密码 sudo -E bash install.sh` 直接指定
+（该值本身过弱时会被忽略并改用随机口令）。后续启动会沿用配置里的强口令。
 
 ### 3.5 Docker
 
@@ -284,7 +285,9 @@ POST /api/Instances/Remove   {"name":"hulibot-b"}
 POST /api/Instances/GetInstances
 ```
 
-创建时会自动完成：建目录、为实例分配内部监听端口、写入与面板一致的固定 token（默认 `hulibot123`，可用 `PANEL_INSTANCE_WEBUI_TOKEN` 覆盖）、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。创建弹窗提交后会立即关闭，启动过程在后台完成，列表轮询显示状态。
+创建时会自动完成：建目录、为实例分配内部监听端口、生成该实例独有的随机 token、写 `webui.json`、软链共享配置、创建独立 `HOME`、拉起 QQ 进程。创建弹窗提交后会立即关闭，启动过程在后台完成，列表轮询显示状态。
+
+实例 token 相互独立且只监听 `127.0.0.1`，面板通过回环地址代管实例；存量实例若仍是历史弱口令或缺少 token，启动时会自动轮换为随机值，旧口令与旧链接立即失效。
 
 新建实例的插件代码目录也会软链到主实例，避免出现「能收消息但没有插件响应」的情况。
 

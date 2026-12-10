@@ -499,11 +499,12 @@ export const CreateInstanceHandler: RequestHandler = async (req, res) => {
       path.join(currentWorkdir, 'config', 'webui.json')
     );
     const port = await pickFreePort((Number(mainCfg?.port) || 1314) + 1);
-    const token = crypto.randomBytes(6).toString('hex');
+    // 每个实例使用独立强随机 token；长度需高于后端的弱口令阈值，避免启动时被再轮换一次
+    const token = crypto.randomBytes(24).toString('base64url');
 
     fs.writeFileSync(
       path.join(configDir, 'webui.json'),
-      JSON.stringify({ port, token, autoLoginAccount: account, autoStart: true }, null, 2),
+      JSON.stringify({ port, host: '127.0.0.1', token, autoLoginAccount: account, autoStart: true }, null, 2),
       'utf8'
     );
     // 同步建一份 hulibot_<uin>.json，让实例页能在未登录时也显示绑定账号。

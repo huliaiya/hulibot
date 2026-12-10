@@ -45,6 +45,15 @@ public final class UpdateManager {
     private static final String PREFS = "hulibot_update";
     private static final String KEY_PENDING_APK = "pending_apk";
 
+    /**
+     * 正式发布签名的证书 SHA-256 指纹（十六进制小写，无分隔符）。
+     * 必须是新生成的私有 keystore 的证书指纹；旧 keystore 已经随仓库公开泄露，
+     * 任何用它签出的安装包都必须被拒绝。
+     *
+     * 留空时 isSafeUpdate 一律拒绝，等同于关闭应用内更新——发布前必须填入真实指纹。
+     */
+    private static final String EXPECTED_SIGNATURE_SHA256 = "";
+
     public interface Callback {
         /** 所有回调都在主线程。 */
         void onStatus(String status);
@@ -271,6 +280,9 @@ public final class UpdateManager {
     /**
      * 覆盖安装会保留应用私有数据（rootfs、QQ 登录态、WebUI 配置）。
      * 这里先校验包名、版本号和签名，避免安装失败后被迫卸载重装导致数据丢失。
+     *
+     * 签名校验以 {@link #EXPECTED_SIGNATURE_SHA256} 固定指纹为准：
+     * 只接受由新私有 keystore 签出的安装包，已泄露的旧密钥与任何第三方密钥一律拒绝。
      */
     private boolean isSafeUpdate(File apk) {
         try {
@@ -292,12 +304,22 @@ public final class UpdateManager {
             if (nextCode <= currentCode) {
                 return false;
             }
-            Set<String> currentSignatures = signatureDigests(current);
-            Set<String> nextSignatures = signatureDigests(next);
-            return !currentSignatures.isEmpty() && currentSignatures.equals(nextSignatures);
+            if (!hasExpectedSignature(context, apk)) {
+                Log.w(TAG, "安装包签名指纹与固定指纹不符，已拒绝");
+                return false;
+            }
+            return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 统一成小写无分隔符的十六进制形式，容忍带冒号或空格的写法。 */
+    private static String normalizeDigest(String digest) {
+        if (digest == null) {
+            return "";
+        }
+        return digest.replaceAll("[^0-9a-fA-F]", "").toLowerCase();
     }
 
     @SuppressWarnings("deprecation")
@@ -474,7 +496,8 @@ public final class UpdateManager {
     }
 
     /**
-     * 取出上次下载但尚未安装成功的安装包。已经安装过（版本号不再更新）或文件丢失时返回 null。
+     * 取出上次下载但尚未安装成功的安装包。
+     * 已经安装过（版本号不再更新）、文件丢失或签名指纹与固定值不符时返回 null。
      */
     static File consumePendingApk(Context context) {
         String path = preferences(context).getString(KEY_PENDING_APK, null);
@@ -486,7 +509,33 @@ public final class UpdateManager {
         if (!apk.isFile() || apk.length() == 0 || !isNewerApk(context, apk)) {
             return null;
         }
+        if (!hasExpectedSignature(context, apk)) {
+            Log.w(TAG, "待安装包的签名指纹与固定指纹不符，已丢弃");
+            return null;
+        }
         return apk;
+    }
+
+    /** 校验 APK 的签名集合恰好等于固定指纹；未配置固定指纹时一律拒绝。 */
+    private static boolean hasExpectedSignature(Context context, File apk) {
+        String expected = normalizeDigest(EXPECTED_SIGNATURE_SHA256);
+        if (expected.isEmpty()) {
+            return false;
+        }
+        try {
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+            PackageInfo next = context.getPackageManager()
+                    .getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+            if (next == null || !context.getPackageName().equals(next.packageName)) {
+                return false;
+            }
+            Set<String> digests = signatureDigests(next);
+            return digests.size() == 1 && digests.contains(expected);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static boolean isNewerApk(Context context, File apk) {

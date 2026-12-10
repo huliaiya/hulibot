@@ -18,7 +18,7 @@ const MAX_ERROR_LOG_EXPORT_BYTES = 20 * 1024 * 1024;
 const WebUiConfigSchema = Type.Object({
   host: Type.String({ default: '::' }),
   port: Type.Number({ default: 1314 }),
-  token: Type.String({ default: getRandomToken(12) }),
+  token: Type.String({ default: getRandomToken(32) }),
   loginRate: Type.Number({ default: 10 }),
   autoLoginAccount: Type.String({ default: '' }),
   theme: themeType,

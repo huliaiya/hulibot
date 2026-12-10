@@ -669,15 +669,33 @@ migrate_webui_port () {
   fi
 }
 
-# WebUI token：HULIBOT_WEBUI_SECRET_KEY 优先；未配置时已存在的自定义 token 不覆盖；
-# 首次安装或仅有极弱默认 token 时生成 128bit 随机 token，避免出厂弱口令。
+# WebUI token：HULIBOT_WEBUI_SECRET_KEY 优先（本身过弱时忽略）；
+# 未配置时已存在的强 token 不覆盖；首次安装或现有 token 属于弱口令时生成随机 token。
+# 弱口令判定与后端保持一致：空值、长度不足 16 或命中历史公开弱口令摘要。
 ensure_webui_token () {
   local cfg="$INSTALL_DIR/config/webui.json"
   local token="${HULIBOT_WEBUI_SECRET_KEY:-}"
+  local weak_a="b446ab10adfd233b307bb3088f59c735c1268613991981f803656412c5390078"
+  local weak_b="5096ca0c4e66f13d9585ade27a7712ce0ee80d704759d4c0053fc697f5243f74"
   mkdir -p "$INSTALL_DIR/config"
+
+  # 判断 token 是否必须轮换
+  is_weak_token () {
+    local t="$1"
+    [ -n "$t" ] || return 0
+    [ "${#t}" -ge 16 ] || return 0
+    local digest
+    digest="$(printf '%s' "$t" | sha256sum | cut -d' ' -f1)"
+    [ "$digest" = "$weak_a" ] || [ "$digest" = "$weak_b" ]
+  }
+
+  gen_token () {
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  }
+
   if [ ! -f "$cfg" ]; then
-    if [ -z "$token" ]; then
-      token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if [ -z "$token" ] || is_weak_token "$token"; then
+      token="$(gen_token)"
       log "已生成随机 WebUI Token（请从日志或 webui.json 获取）"
     fi
     printf '{\n  "token": "%s"\n}\n' "$token" > "$cfg"
@@ -686,13 +704,22 @@ ensure_webui_token () {
   fi
   local cur
   cur="$(jq -r '.token // empty' "$cfg" 2>/dev/null || true)"
-  if [ -n "${HULIBOT_WEBUI_SECRET_KEY:-}" ]; then
+  if [ -n "$token" ] && ! is_weak_token "$token"; then
     if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
       mv "$cfg.tmp" "$cfg"
       log "已按环境变量设置 WebUI Token"
     fi
-  elif [ -z "$cur" ] || [ "$cur" = "hulibot" ] || [ "$cur" = "hulibot123" ]; then
-    token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  elif [ -n "$token" ]; then
+    log "环境变量中的 WebUI Token 过弱，已忽略"
+    if is_weak_token "$cur"; then
+      token="$(gen_token)"
+      if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
+        mv "$cfg.tmp" "$cfg"
+        log "已替换弱口令 WebUI Token 为随机值"
+      fi
+    fi
+  elif is_weak_token "$cur"; then
+    token="$(gen_token)"
     if jq --arg t "$token" '.token = $t' "$cfg" > "$cfg.tmp" 2>/dev/null; then
       mv "$cfg.tmp" "$cfg"
       log "已替换弱口令 WebUI Token 为随机值"

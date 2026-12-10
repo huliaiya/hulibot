@@ -3,7 +3,7 @@
  */
 import fs from 'node:fs';
 import { isIP } from 'node:net';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 
 type Protocol = 'http' | 'https';
 
@@ -104,4 +104,27 @@ export const createUrl = (
  */
 export const getRandomToken = (length = 8) => {
   return randomBytes(36).toString('hex').slice(0, length);
+};
+
+/** WebUI 口令的最小长度，低于此值视为弱口令。 */
+export const MIN_WEBUI_TOKEN_LENGTH = 16;
+
+/**
+ * 历史公开弱口令的 SHA-256 摘要。
+ * 只保留摘要用于识别并强制轮换，避免弱口令明文继续留在代码里。
+ */
+const WEAK_WEBUI_TOKEN_DIGESTS = new Set([
+  'b446ab10adfd233b307bb3088f59c735c1268613991981f803656412c5390078',
+  '5096ca0c4e66f13d9585ade27a7712ce0ee80d704759d4c0053fc697f5243f74',
+]);
+
+/**
+ * 判断 WebUI 口令是否属于必须轮换的弱口令：空值、过短或命中已知泄露摘要。
+ * @param token 待检查的口令
+ * @returns true 表示必须轮换
+ */
+export const isWeakWebUiToken = (token: unknown): boolean => {
+  if (typeof token !== 'string' || token.length < MIN_WEBUI_TOKEN_LENGTH) return true;
+  const digest = createHash('sha256').update(token).digest('hex');
+  return WEAK_WEBUI_TOKEN_DIGESTS.has(digest);
 };

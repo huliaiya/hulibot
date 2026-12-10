@@ -36,17 +36,25 @@ while true; do
     echo "[supervise $(date '+%F %T')] start qq" >> /opt/hulibot/qq.out
     # 每次启动随机一个空闲端口，面板靠 webui-runtime.json 自动发现
     python3 - <<'PY'
-import json, os, random, socket
+import json, os, random, secrets, socket, hashlib
 p = '/opt/hulibot/config/webui.json'
 os.makedirs(os.path.dirname(p), exist_ok=True)
 try:
     d = json.load(open(p))
 except Exception:
     d = {}
-if not d.get('token'):
-    d['token'] = 'hulibot123'
-if not d.get('host'):
-    d['host'] = '::'
+# 历史公开弱口令的 SHA-256 摘要：命中即视为已泄露，必须轮换
+WEAK = {
+    'b446ab10adfd233b307bb3088f59c735c1268613991981f803656412c5390078',
+    '5096ca0c4e66f13d9585ade27a7712ce0ee80d704759d4c0053fc697f5243f74',
+}
+token = str(d.get('token') or '')
+weak = len(token) < 16 or hashlib.sha256(token.encode()).hexdigest() in WEAK
+if weak:
+    d['token'] = secrets.token_urlsafe(24)
+# 只监听本机回环；需要对外暴露时显式设置 HULIBOT_WEBUI_ALLOW_PUBLIC_HOST=1
+if not d.get('host') or d['host'] in ('::', '0.0.0.0', '[::]', '*'):
+    d['host'] = '127.0.0.1' if os.environ.get('HULIBOT_WEBUI_ALLOW_PUBLIC_HOST') != '1' else (d.get('host') or '::')
 for _ in range(40):
     port = random.randint(20000, 29999)
     s = socket.socket()
@@ -54,7 +62,9 @@ for _ in range(40):
         s.bind(('0.0.0.0', port))
         s.close()
         d['port'] = port
-        json.dump(d, open(p, 'w'), indent=4, ensure_ascii=False)
+        with open(p, 'w') as f:
+            json.dump(d, f, indent=4, ensure_ascii=False)
+        os.chmod(p, 0o600)
         break
     except OSError:
         s.close()

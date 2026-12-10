@@ -60,26 +60,61 @@ android/
 ### 方式二：本地构建（需自备工具链）
 
 ```bash
-# 1) 构建 rootfs（需要 docker buildx + qemu 支持 linux/arm64）
-./android/scripts/build-rootfs.sh
-
-# 2) 拉取 proot / loader / libtalloc 到 jniLibs（需要 curl/xz/dpkg/patchelf）
-./android/scripts/fetch-proot.sh
-
-# 3) 拉取 arm64 mihomo 内核到 assets（需要 curl）
-./android/scripts/fetch-mihomo.sh
-
 # 4) 构建 APK（需要 Android SDK + JDK 17 + Gradle 8.7）
+#    构建前必须注入签名环境变量，缺任意一项都会直接失败
 cd android
+export HULIBOT_KEYSTORE=/path/to/your-private-release.p12
+export HULIBOT_KEYSTORE_PASSWORD='...'
+export HULIBOT_KEY_ALIAS='...'
+export HULIBOT_KEY_PASSWORD='...'
 gradle assembleRelease
 # 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
 
-签名说明：`app/build.gradle` 的 `signingConfigs.release` 默认使用仓库内置的
-`android/keystore/hulibot-release.p12`（PKCS12，别名 `hulibot`）。CI 或本地可用环境变量覆盖：
-`HULIBOT_KEYSTORE`、`HULIBOT_KEYSTORE_PASSWORD`、`HULIBOT_KEY_ALIAS`、`HULIBOT_KEY_PASSWORD`。
+## 签名说明
 
-> 内置 keystore 的口令随仓库公开，仅用于自托管/直链分发。若要上架应用商店或防止他人用同一签名伪造更新，请用上述环境变量替换为私有 keystore，并把内置文件移出仓库。
+仓库**不包含任何 keystore 或签名口令**。`app/build.gradle` 的 `signingConfigs.release`
+只接受环境变量注入的私有 keystore：
+
+| 环境变量 | 含义 |
+| --- | --- |
+| `HULIBOT_KEYSTORE` | keystore 文件路径 |
+| `HULIBOT_KEYSTORE_PASSWORD` | keystore 口令 |
+| `HULIBOT_KEY_ALIAS` | 密钥别名 |
+| `HULIBOT_KEY_PASSWORD` | 密钥口令 |
+| `HULIBOT_KEYSTORE_TYPE` | 可选，默认 `PKCS12` |
+
+任意一项缺失时构建直接失败并提示缺失变量名，不会退化为 debug 签名或跳过签名。
+
+### 生成私有 keystore
+
+```bash
+keytool -genkeypair \
+  -keystore release-keystore.p12 \
+  -storetype PKCS12 \
+  -alias hulibot \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+生成后立即取出证书 SHA-256 指纹，填入
+`app/src/main/java/com/hulibot/app/UpdateManager.java` 的 `EXPECTED_SIGNATURE_SHA256`：
+
+```bash
+keytool -list -v -keystore release-keystore.p12 -alias hulibot | grep -i 'SHA256:'
+```
+
+**keystore 与口令绝不能提交到仓库**。`.gitignore` 已忽略 `android/keystore/`、`*.p12`、
+`*.jks`、`*.keystore`；CI 通过 GitHub Secrets 注入（见 `.github/workflows/release.yml`
+的 `Decode signing keystore from secrets`），构建结束后清空临时文件。
+
+### 应用内更新的签名校验
+
+`UpdateManager` 只接受证书指纹等于 `EXPECTED_SIGNATURE_SHA256` 的安装包。
+常量留空时应用内更新会被完全关闭，发布前必须填入真实指纹。
+
+> 历史上仓库内置过一把公开 keystore，该私钥已经泄露，不能再用于发布。
+> 轮换签名后，**存量用户无法覆盖升级**，必须卸载重装（会丢失 rootfs、QQ 登录态与 WebUI 配置）。
+> 发布说明需要写明这一点，并提供一次性迁移指引。
 
 可调环境变量：
 

@@ -23,17 +23,31 @@ android {
 
     signingConfigs {
         release {
-            // 正式签名：优先用环境变量（CI 注入），否则回退到仓库内置的 release keystore。
-            // 内置 keystore 仅用于自托管分发，口令随仓库公开，非机密。
-            def keystorePath = System.getenv('HULIBOT_KEYSTORE')
-            if (keystorePath == null || keystorePath.isEmpty()) {
-                keystorePath = file('../keystore/hulibot-release.p12').absolutePath
+            // 正式签名只接受环境变量注入的私有 keystore。
+            // 仓库不再内置任何 keystore 或口令；任一变量缺失都直接让构建失败，
+            // 避免产出未签名或使用公开弱口令签名的安装包。
+            def requireEnv = { String name ->
+                def value = System.getenv(name)
+                if (value == null || value.trim().isEmpty()) {
+                    throw new GradleException(
+                        "缺少签名环境变量 ${name}。" +
+                        "请用 keytool 生成私有 keystore，并通过环境变量注入：" +
+                        "HULIBOT_KEYSTORE（keystore 文件路径）、HULIBOT_KEYSTORE_PASSWORD、" +
+                        "HULIBOT_KEY_ALIAS、HULIBOT_KEY_PASSWORD。详见 android/README.md 的签名说明。"
+                    )
+                }
+                return value
             }
-            storeFile file(keystorePath)
-            storeType 'PKCS12'
-            storePassword System.getenv('HULIBOT_KEYSTORE_PASSWORD') ?: 'hulibot-release'
-            keyAlias System.getenv('HULIBOT_KEY_ALIAS') ?: 'hulibot'
-            keyPassword System.getenv('HULIBOT_KEY_PASSWORD') ?: 'hulibot-release'
+            def keystorePath = requireEnv('HULIBOT_KEYSTORE')
+            def keystoreFile = file(keystorePath)
+            if (!keystoreFile.isFile()) {
+                throw new GradleException("HULIBOT_KEYSTORE 指向的文件不存在：${keystorePath}")
+            }
+            storeFile keystoreFile
+            storeType System.getenv('HULIBOT_KEYSTORE_TYPE') ?: 'PKCS12'
+            storePassword requireEnv('HULIBOT_KEYSTORE_PASSWORD')
+            keyAlias requireEnv('HULIBOT_KEY_ALIAS')
+            keyPassword requireEnv('HULIBOT_KEY_PASSWORD')
         }
     }
 

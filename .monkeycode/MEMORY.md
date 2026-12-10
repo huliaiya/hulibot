@@ -111,7 +111,9 @@ Entries discovered by the Agent during task execution should follow this format:
 - Category: Operations & Deployment
 - Instructions:
   - 应用内更新通过匿名访问 `https://api.github.com/repos/huliaiya/hulibot/releases/latest` 检查版本，仓库必须保持 public；一旦改回 private，检查更新会返回 404，只能手动下载安装
-  - 覆盖安装依赖签名一致：所有 APK 必须使用 `android/keystore/hulibot-release.p12`（SHA-256 67:FA:51:3A:A6:8A:55:3F:17:8F:48:A0:9E:91:A6:5A:7D:F9:2C:C0:C2:4C:66:8E:B3:1F:20:04:0D:C3:6F:57），签名变化会强制用户卸载并丢数据
+  - 覆盖安装依赖签名一致：签名密钥已轮换，仓库不再内置 keystore；APK 必须用环境变量 `HULIBOT_KEYSTORE` / `HULIBOT_KEYSTORE_PASSWORD` / `HULIBOT_KEY_ALIAS` / `HULIBOT_KEY_PASSWORD` 注入私有 keystore 构建，缺任一项构建直接失败
+  - CI 签名走 GitHub Secrets：`HULIBOT_KEYSTORE_BASE64`、`HULIBOT_KEYSTORE_PASSWORD`、`HULIBOT_KEY_ALIAS`、`HULIBOT_KEY_PASSWORD`；构建后必须配置 `UpdateManager.EXPECTED_SIGNATURE_SHA256`，留空会关闭应用内更新
+  - 签名轮换后存量用户无法覆盖升级，必须卸载重装（丢失 rootfs、QQ 登录态、WebUI 配置），发布说明需写明并给迁移指引
   - rootfs 是覆盖解压更新，AstrBot 位于 /root/.local 不在镜像内，由 `android/rootfs/start.sh` 按 `/.version` 变化执行 `uv tool upgrade astrbot` 同步升级
 
 [Project Knowledge Summary]
