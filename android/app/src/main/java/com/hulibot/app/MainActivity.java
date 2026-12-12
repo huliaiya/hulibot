@@ -175,6 +175,13 @@ public class MainActivity extends Activity {
     private boolean astrbotAutoStarted;
     private boolean astrbotInstalled;
     private boolean astrbotRunning;
+    private TextView trssStatusView;
+    private TextView trssLogView;
+    private TextView trssStartButton;
+    private TextView trssStopButton;
+    private TextView trssInstallButton;
+    private boolean trssInstalled;
+    private boolean trssRunning;
     private long lastToolsRefresh;
 
     private TextView settingsStatus;
@@ -2311,6 +2318,56 @@ public class MainActivity extends Activity {
         astrbotHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(astrbotHint);
 
+        LinearLayout trssCard = Miui.card(this);
+        trssStatusView = Miui.text(this, "运行环境就绪后自动检测", 14, Miui.TEXT_SECONDARY, false);
+        trssCard.addView(Miui.valueRow(this, "云崽 TRSS-Yunzai", trssStatusView));
+        trssCard.addView(Miui.divider(this));
+
+        trssInstallButton = Miui.pillButton(this, "安装 / 重新安装云崽", false,
+                view -> installTrss());
+        LinearLayout.LayoutParams trssInstallParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trssInstallParams.leftMargin = Miui.dp(this, 14);
+        trssInstallParams.rightMargin = Miui.dp(this, 14);
+        trssInstallParams.topMargin = Miui.dp(this, 12);
+        trssInstallParams.bottomMargin = Miui.dp(this, 10);
+        trssCard.addView(trssInstallButton, trssInstallParams);
+
+        LinearLayout trssButtons = new LinearLayout(this);
+        trssButtons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams trssButtonsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trssButtonsParams.leftMargin = Miui.dp(this, 14);
+        trssButtonsParams.rightMargin = Miui.dp(this, 14);
+        trssButtonsParams.bottomMargin = Miui.dp(this, 12);
+        trssCard.addView(trssButtons, trssButtonsParams);
+
+        trssStartButton = Miui.pillButton(this, "启动", true, view -> startTrss());
+        LinearLayout.LayoutParams trssStartParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        trssStartParams.rightMargin = Miui.dp(this, 6);
+        trssButtons.addView(trssStartButton, trssStartParams);
+
+        trssStopButton = Miui.pillButton(this, "停止", false, view -> stopTrss());
+        LinearLayout.LayoutParams trssStopParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        trssStopParams.leftMargin = Miui.dp(this, 6);
+        trssButtons.addView(trssStopButton, trssStopParams);
+
+        trssLogView = Miui.text(this, "", 11, Miui.TEXT_SECONDARY, false);
+        trssLogView.setPadding(Miui.dp(this, 18), 0, Miui.dp(this, 18), Miui.dp(this, 12));
+        trssLogView.setVisibility(View.GONE);
+        trssLogView.setMaxLines(10);
+        trssCard.addView(trssLogView);
+        column.addView(trssCard);
+
+        TextView trssHint = Miui.text(this,
+                "云崽使用时雨（TimeRainStarSky）维护的 TRSS-Yunzai 源码，安装时会自动下载便携 Node.js "
+                        + "并安装依赖；安装完成后可在 WebUI 的「内置工具」中管理。",
+                12, Miui.TEXT_SECONDARY, false);
+        trssHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
+        column.addView(trssHint);
+
         // 内置代理（Clash）
         column.addView(Miui.sectionTitle(this, "内置代理（Clash）"));
         LinearLayout clashCard = Miui.card(this);
@@ -2597,6 +2654,9 @@ public class MainActivity extends Activity {
             if (!astrbotInstalled) {
                 astrbotStatusView.setText("运行环境未就绪");
             }
+            if (trssStatusView != null && !trssInstalled) {
+                trssStatusView.setText("运行环境未就绪");
+            }
             updateAstrbotButtons();
             return;
         }
@@ -2611,23 +2671,39 @@ public class MainActivity extends Activity {
                 JSONArray tools = data.optJSONArray("tools");
                 boolean installed = false;
                 boolean running = false;
+                boolean trssInstalledNow = false;
+                boolean trssRunningNow = false;
                 if (tools != null) {
                     for (int i = 0; i < tools.length(); i++) {
                         JSONObject item = tools.optJSONObject(i);
-                        if (item != null && "astrbot".equals(item.optString("id"))) {
+                        if (item == null) {
+                            continue;
+                        }
+                        String id = item.optString("id");
+                        if ("astrbot".equals(id)) {
                             installed = item.optBoolean("installed", false);
                             running = item.optBoolean("running", false);
-                            break;
+                        } else if ("trss-yunzai".equals(id)) {
+                            trssInstalledNow = item.optBoolean("installed", false);
+                            trssRunningNow = item.optBoolean("running", false);
                         }
                     }
                 }
                 final boolean finalInstalled = installed;
                 final boolean finalRunning = running;
-                postOnUi(() -> applyAstrbotStatus(finalInstalled, finalRunning));
+                final boolean finalTrssInstalled = trssInstalledNow;
+                final boolean finalTrssRunning = trssRunningNow;
+                postOnUi(() -> {
+                    applyAstrbotStatus(finalInstalled, finalRunning);
+                    applyTrssStatus(finalTrssInstalled, finalTrssRunning);
+                });
             } catch (Exception e) {
                 postOnUi(() -> {
                     if (astrbotStatusView != null) {
                         astrbotStatusView.setText("检测失败：" + shortMessage(e));
+                    }
+                    if (trssStatusView != null) {
+                        trssStatusView.setText("检测失败：" + shortMessage(e));
                     }
                     updateAstrbotButtons();
                 });
@@ -2655,6 +2731,29 @@ public class MainActivity extends Activity {
         setToolButtonState(astrbotInstallButton, idle);
         setToolButtonState(astrbotStartButton, idle && astrbotInstalled && !astrbotRunning);
         setToolButtonState(astrbotStopButton, idle && astrbotRunning);
+        updateTrssButtons();
+    }
+
+    private void applyTrssStatus(boolean installed, boolean running) {
+        trssInstalled = installed;
+        trssRunning = running;
+        if (trssStatusView != null) {
+            if (running) {
+                trssStatusView.setText("运行中 · 端口 2536");
+            } else if (installed) {
+                trssStatusView.setText("已安装，未运行");
+            } else {
+                trssStatusView.setText("未安装");
+            }
+        }
+        updateTrssButtons();
+    }
+
+    private void updateTrssButtons() {
+        boolean idle = !toolsBusy;
+        setToolButtonState(trssInstallButton, idle);
+        setToolButtonState(trssStartButton, idle && trssInstalled && !trssRunning);
+        setToolButtonState(trssStopButton, idle && trssRunning);
     }
 
     private static void setToolButtonState(TextView button, boolean enabled) {
@@ -2876,6 +2975,180 @@ public class MainActivity extends Activity {
         }
         astrbotLogView.setVisibility(View.VISIBLE);
         astrbotLogView.setText(text);
+    }
+
+    private void installTrss() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (trssStatusView != null) {
+            trssStatusView.setText("准备安装…");
+        }
+        showTrssLog("正在下载便携 Node.js 与云崽源码并安装依赖，首次安装可能需要数分钟…");
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/trss-yunzai/install", resolveWebuiToken());
+                String jobId = data.optString("jobId", "");
+                if (jobId.isEmpty()) {
+                    throw new IllegalStateException("安装接口未返回任务 ID");
+                }
+                postOnUi(() -> pollTrssJob(jobId));
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText("安装失败");
+                    }
+                    showTrssLog("安装失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void pollTrssJob(String jobId) {
+        if (destroyed) {
+            return;
+        }
+        submitTools(() -> {
+            try {
+                JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
+                String status = job.optString("status", "");
+                String log = job.optString("log", "");
+                String error = job.optString("error", "");
+                postOnUi(() -> {
+                    showTrssLog(lastLines(log, 6));
+                    if ("running".equals(status)) {
+                        if (trssStatusView != null) {
+                            trssStatusView.setText("安装中…");
+                        }
+                        handler.postDelayed(() -> pollTrssJob(jobId), 1200L);
+                        return;
+                    }
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if ("success".equals(status)) {
+                        if (trssStatusView != null) {
+                            trssStatusView.setText("安装完成");
+                        }
+                        Toast.makeText(this, "云崽安装完成", Toast.LENGTH_SHORT).show();
+                    } else {
+                        if (trssStatusView != null) {
+                            trssStatusView.setText("安装失败");
+                        }
+                        showTrssLog("安装失败：" + (error.isEmpty() ? "未知错误" : error));
+                        Toast.makeText(this, "云崽安装失败", Toast.LENGTH_LONG).show();
+                    }
+                    updateAstrbotButtons();
+                    refreshAstrbotStatus();
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText("安装状态读取失败");
+                    }
+                    showTrssLog("安装状态读取失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void startTrss() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (trssStatusView != null) {
+            trssStatusView.setText("启动中…");
+        }
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/trss-yunzai/start", resolveWebuiToken());
+                String message = data.optString("message", "已发送启动命令");
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1500L);
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText("启动失败");
+                    }
+                    showTrssLog("启动失败：" + shortMessage(e));
+                    Toast.makeText(this, "云崽启动失败：" + shortMessage(e),
+                            Toast.LENGTH_LONG).show();
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void stopTrss() {
+        if (toolsBusy) {
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (trssStatusView != null) {
+            trssStatusView.setText("正在停止…");
+        }
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/trss-yunzai/stop", resolveWebuiToken());
+                String message = data.optString("message", "云崽已停止");
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1200L);
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (trssStatusView != null) {
+                        trssStatusView.setText("停止失败");
+                    }
+                    showTrssLog("停止失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void showTrssLog(String text) {
+        if (trssLogView == null) {
+            return;
+        }
+        if (text == null || text.trim().isEmpty()) {
+            trssLogView.setVisibility(View.GONE);
+            return;
+        }
+        trssLogView.setVisibility(View.VISIBLE);
+        trssLogView.setText(text);
     }
 
     private static String lastLines(String text, int count) {

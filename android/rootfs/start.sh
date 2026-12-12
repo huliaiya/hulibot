@@ -135,6 +135,20 @@ fi
 
 inject_shell
 
+# 云崽（TRSS-Yunzai）依赖本机 Redis/Valkey；镜像已预装 redis-server，这里拉起并仅监听回环。
+start_redis () {
+  command -v redis-server >/dev/null 2>&1 || return 0
+  if command -v redis-cli >/dev/null 2>&1 \
+    && redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+    return 0
+  fi
+  mkdir -p "$HULIBOT_WORKDIR/redis"
+  redis-server --daemonize yes --bind 127.0.0.1 --port 6379 \
+    --dir "$HULIBOT_WORKDIR/redis" --logfile "$HULIBOT_WORKDIR/logs/redis.log"
+  echo "[hulibot] 已启动本机 Redis（127.0.0.1:6379）" >&2
+}
+start_redis || true
+
 echo "[hulibot] 启动 QQ + WebUI（默认端口 1314）..."
 exec xvfb-run -a --server-args="-screen 0 1280x800x24" \
   /opt/QQ/qq --no-sandbox --disable-gpu --disable-dev-shm-usage

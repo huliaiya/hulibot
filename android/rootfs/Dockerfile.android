@@ -65,12 +65,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HULIBOT_MAIN_PATH=/opt/QQ/resources/app/app_launcher/hulibot/hulibot.mjs
 
 # QQ 运行依赖 + 无头 X + 解包 deb 所需工具（dpkg-deb / xz / curl / jq）
+# redis-server 供云崽（TRSS-Yunzai）缓存使用；git 供云崽安装插件与更新源码。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl jq xz-utils xauth xvfb procps dpkg \
       libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
       libatspi2.0-0 libuuid1 libsecret-1-0 libasound2 libgbm1 \
-      fontconfig fonts-dejavu-core \
+      fontconfig fonts-dejavu-core redis-server git \
  && rm -rf /var/lib/apt/lists/*
 
 # hulibot 产物（QQ 安装后再复制进 QQ 的 app 目录）
@@ -107,6 +108,6 @@ RUN set -eux; \
 COPY android/rootfs/start.sh /start.sh
 COPY android/rootfs/provision-qq.sh /usr/local/bin/provision-qq
 RUN chmod +x /start.sh /usr/local/bin/provision-qq \
- && mkdir -p /data/config /data/logs /data/cache /data/plugins /tmp
+ && mkdir -p /data/config /data/logs /data/cache /data/plugins /data/redis /tmp
 
 CMD ["/start.sh"]
