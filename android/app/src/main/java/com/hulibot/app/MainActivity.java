@@ -79,10 +79,13 @@ public class MainActivity extends Activity {
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
-    private static final String PREFS = "hulibot_prefs";
+    static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
+    static final String KEY_RUNTIME_AUTOSTART = "runtime_autostart";
+    private static final String KEY_HOME_LOG_MODE = "home_log_mode";
+    private static final String[] HOME_LOG_MODE_NAMES = {"全部", "应用运行日志", "机器人运行日志"};
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
     private static final int[] TERMINAL_THEME_BG = {0xFF17181C, 0xFF000000, 0xFF0D1B2A, 0xFF0F1A12};
@@ -184,6 +187,17 @@ public class MainActivity extends Activity {
     private boolean trssRunning;
     private long lastToolsRefresh;
 
+    private boolean runtimeAutoStart = true;
+    private boolean runtimeRequested;
+    private int homeLogMode;
+    private final StringBuilder botLogBuffer = new StringBuilder();
+    private SseClient.Subscription botLogSubscription;
+    private boolean botLogHistoryLoaded;
+    private String botLogToken = "";
+    private long lastBotLogSubscribeAt;
+    private MiuiSwitch runtimeAutoStartSwitch;
+    private TextView homeLogModeView;
+
     private TextView settingsStatus;
     private TextView settingsElapsed;
     private MiuiSwitch notifSwitch;
@@ -235,6 +249,13 @@ public class MainActivity extends Activity {
         pendingUpdateApk = UpdateManager.consumePendingApk(this);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
+        runtimeAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_RUNTIME_AUTOSTART, true);
+        homeLogMode = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(KEY_HOME_LOG_MODE, 0);
+        if (homeLogMode < 0 || homeLogMode >= HOME_LOG_MODE_NAMES.length) {
+            homeLogMode = 0;
+        }
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getInt(KEY_TERMINAL_THEME, 0);
         if (terminalTheme < 0 || terminalTheme >= TERMINAL_THEME_BG.length) {
@@ -282,7 +303,11 @@ public class MainActivity extends Activity {
             shutdownForExternalProxy();
             return;
         }
-        startRuntimeService();
+        if (runtimeAutoStart) {
+            startRuntimeService();
+        } else {
+            RuntimeLog.append(this, "[app] 运行环境自动启动已关闭，需要时可在设置页手动启动");
+        }
         tick();
         maybeRequestPermissionsOnFirstLaunch();
         refreshVpnBlock();
@@ -338,6 +363,7 @@ public class MainActivity extends Activity {
         // 先停掉所有自续的轮询链，避免它们在 Activity 销毁后继续向已关闭的线程池提交任务。
         astrbotLogPolling = false;
         astrbotJobFinished = true;
+        stopBotLogSubscription();
         stopTerminalSession();
         clashExecutor.shutdownNow();
         toolsExecutor.shutdownNow();
@@ -1284,6 +1310,140 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showHomeLogModePicker() {
+        new AlertDialog.Builder(this)
+                .setTitle("首页日志输出")
+                .setSingleChoiceItems(HOME_LOG_MODE_NAMES, homeLogMode, (dialog, which) -> {
+                    homeLogMode = which;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putInt(KEY_HOME_LOG_MODE, which).apply();
+                    if (homeLogModeView != null) {
+                        homeLogModeView.setText(HOME_LOG_MODE_NAMES[homeLogMode]);
+                    }
+                    if (homeLogMode == 1) {
+                        stopBotLogSubscription();
+                    }
+                    lastLog = "";
+                    tick();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /**
+     * 按首页日志模式拼接展示文本：0=全部，1=应用运行日志，2=机器人运行日志。
+     */
+    private String buildHomeLogText(String appLog) {
+        boolean appEmpty = appLog == null || appLog.trim().isEmpty();
+        if (homeLogMode == 1) {
+            return appEmpty ? "等待运行环境输出…" : appLog;
+        }
+        String bot = "";
+        synchronized (botLogBuffer) {
+            bot = botLogBuffer.toString();
+        }
+        boolean botEmpty = bot.trim().isEmpty();
+        if (homeLogMode == 2) {
+            return botEmpty ? "等待机器人输出…" : bot;
+        }
+        if (appEmpty && botEmpty) {
+            return "等待运行环境输出…";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("―― 应用日志 ――\n");
+        sb.append(appEmpty ? "（暂无）" : appLog.trim());
+        sb.append("\n\n―― 机器人日志 ――\n");
+        sb.append(botEmpty ? "（暂无）" : bot.trim());
+        return sb.toString();
+    }
+
+    private void updateBotLogSubscription() {
+        if (destroyed || botLogSubscription != null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastBotLogSubscribeAt < 5000L) {
+            return;
+        }
+        lastBotLogSubscribeAt = now;
+        String token = botLogToken;
+        if (token == null || token.isEmpty()) {
+            return;
+        }
+        if (!botLogHistoryLoaded) {
+            botLogHistoryLoaded = true;
+            loadBotLogHistory(token);
+        }
+        botLogSubscription = SseClient.subscribe("/Log/GetLogRealTime", token,
+                new SseClient.Listener() {
+                    @Override
+                    public void onData(String data) {
+                        if (data != null && !data.isEmpty()) {
+                            appendBotLog(data);
+                        }
+                    }
+
+                    @Override
+                    public void onClosed(String reason) {
+                        // 置空后交给下一轮 tick 重建，配合 5 秒节流避免重连风暴。
+                        botLogSubscription = null;
+                    }
+                });
+    }
+
+    private void stopBotLogSubscription() {
+        SseClient.Subscription sub = botLogSubscription;
+        botLogSubscription = null;
+        if (sub != null) {
+            sub.cancel();
+        }
+    }
+
+    private void appendBotLog(String data) {
+        synchronized (botLogBuffer) {
+            botLogBuffer.append(data).append('\n');
+            if (botLogBuffer.length() > 120000) {
+                botLogBuffer.delete(0, botLogBuffer.length() - 30000);
+            }
+        }
+    }
+
+    private void loadBotLogHistory(String token) {
+        submitTools(() -> {
+            try {
+                JSONArray names = PanelClient.logList(token);
+                if (names == null || names.length() == 0) {
+                    return;
+                }
+                // 文件名形如 logger-2025-12-07-15-30-33，字典序即时序，取最新一份。
+                List<String> files = new java.util.ArrayList<>();
+                for (int i = 0; i < names.length(); i++) {
+                    String name = names.optString(i, "");
+                    if (!name.isEmpty()) {
+                        files.add(name);
+                    }
+                }
+                if (files.isEmpty()) {
+                    return;
+                }
+                java.util.Collections.sort(files);
+                String latest = files.get(files.size() - 1);
+                String content = PanelClient.logContent(token, latest);
+                if (content == null || content.isEmpty() || destroyed) {
+                    return;
+                }
+                if (content.length() > 8000) {
+                    content = content.substring(content.length() - 8000);
+                }
+                final String history = content;
+                postOnUi(() -> appendBotLog("―― 历史日志 " + latest + " ――\n" + history));
+            } catch (Exception ignored) {
+                // 历史日志拉不到就只看实时输出，不打断首页。
+            }
+        });
+    }
+
     private void ensureAstrbotLogPolling() {
         if (astrbotLogPolling) {
             return;
@@ -2183,6 +2343,13 @@ public class MainActivity extends Activity {
         glassCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage,
                 0xFF3482FF, "终端配色", "调整终端背景色，报错标红、警告标黄、成功标绿",
                 true, view -> showTerminalThemePicker()));
+        glassCard.addView(Miui.divider(this));
+        homeLogModeView = Miui.text(this, HOME_LOG_MODE_NAMES[homeLogMode],
+                14, Miui.TEXT_SECONDARY, false);
+        LinearLayout homeLogRow = Miui.valueRow(this, "首页日志输出", homeLogModeView);
+        homeLogRow.setClickable(true);
+        homeLogRow.setOnClickListener(v -> showHomeLogModePicker());
+        glassCard.addView(homeLogRow);
         column.addView(glassCard);
 
         // 保活 / 权限
@@ -2252,6 +2419,21 @@ public class MainActivity extends Activity {
         runtimeCard.addView(Miui.divider(this));
         runtimeCard.addView(Miui.valueRow(this, "日志文件",
                 Miui.text(this, "hulibot.log", 14, Miui.TEXT_SECONDARY, false)));
+        runtimeCard.addView(Miui.divider(this));
+        runtimeAutoStartSwitch = addSwitchRow(runtimeCard, "自动启动运行环境",
+                "打开应用或开机时自动拉起运行环境；关闭后可在下方手动启动", (view, checked) -> {
+                    runtimeAutoStart = checked;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_RUNTIME_AUTOSTART, checked).apply();
+                    if (checked && !runtimeRequested) {
+                        startRuntimeService();
+                        tick();
+                    }
+                });
+        runtimeCard.addView(Miui.divider(this));
+        runtimeCard.addView(Miui.actionRow(this, android.R.drawable.ic_media_play, 0xFF3482FF,
+                "启动运行环境", "自动启动关闭时，从这里手动拉起运行环境", true,
+                v -> startRuntimeManually()));
         column.addView(runtimeCard);
 
         // 框架
@@ -2626,12 +2808,17 @@ public class MainActivity extends Activity {
         if (astrbotAutoStartSwitch != null) {
             astrbotAutoStartSwitch.setChecked(astrbotAutoStart, false);
         }
+        if (runtimeAutoStartSwitch != null) {
+            runtimeAutoStartSwitch.setChecked(runtimeAutoStart, false);
+        }
         refreshClashUi();
         refreshAstrbotStatus();
         if (settingsStatus != null) {
             String service = HulibotService.getStatus();
             if (webLoaded) {
                 settingsStatus.setText("运行中，面板已就绪");
+            } else if (!runtimeRequested) {
+                settingsStatus.setText("已停止（自动启动已关闭）");
             } else if (service == null || service.isEmpty()) {
                 settingsStatus.setText("启动中");
             } else {
@@ -3190,12 +3377,24 @@ public class MainActivity extends Activity {
     // 运行环境状态
     // ------------------------------------------------------------------
     private void startRuntimeService() {
+        runtimeRequested = true;
         Intent intent = new Intent(this, HulibotService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent);
         } else {
             startService(intent);
         }
+    }
+
+    /** 自动启动关闭时的手动拉起入口。 */
+    private void startRuntimeManually() {
+        if (runtimeRequested) {
+            Toast.makeText(this, "运行环境已在启动或运行中", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        RuntimeLog.append(this, "[app] 手动启动运行环境");
+        startRuntimeService();
+        tick();
     }
 
     private void tick() {
@@ -3240,7 +3439,11 @@ public class MainActivity extends Activity {
                 ready = true;
             }
             // 只有首页需要日志内容，其他页面不必每次读取日志文件
-            String log = onHome ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
+            if (onHome && homeLogMode != 1 && webLoaded && botLogToken.isEmpty()) {
+                // 在后台线程解析面板 token，避免主线程做文件 IO。
+                botLogToken = resolveWebuiToken();
+            }
+            String log = onHome && homeLogMode != 2 ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
             handler.post(() -> {
                 ticking = false;
                 if (destroyed) {
@@ -3248,7 +3451,14 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (onHome) {
-                    applyLog(log);
+                    if (homeLogMode != 1 && webLoaded) {
+                        updateBotLogSubscription();
+                    } else {
+                        stopBotLogSubscription();
+                    }
+                    applyLog(buildHomeLogText(log));
+                } else {
+                    stopBotLogSubscription();
                 }
                 if (!ready) {
                     // 偶发一次探测失败不立刻判定面板挂了，连续失败多次才回到未就绪状态
@@ -3328,6 +3538,9 @@ public class MainActivity extends Activity {
         } else if (service != null && (service.startsWith("启动失败") || service.startsWith("运行环境已退出"))) {
             setPill("启动失败", Miui.DANGER, Miui.DANGER_LIGHT);
             statusValue.setText(service);
+        } else if (!runtimeRequested) {
+            setPill("已停止", Miui.TEXT_SECONDARY, 0xFFE8EBF0);
+            statusValue.setText("自动启动已关闭，可在设置页手动启动运行环境");
         } else if (elapsed * 1000L > MAX_WAIT_MS) {
             setPill("启动超时", Miui.DANGER, Miui.DANGER_LIGHT);
             statusValue.setText("启动超时，请查看下方日志排查");
@@ -3405,6 +3618,11 @@ public class MainActivity extends Activity {
             terminalStatusView.setText("等待连接");
         }
         lastLog = "";
+        synchronized (botLogBuffer) {
+            botLogBuffer.setLength(0);
+        }
+        botLogHistoryLoaded = false;
+        stopBotLogSubscription();
         startRuntimeService();
         tick();
         Toast.makeText(this, "正在重启运行环境…", Toast.LENGTH_SHORT).show();

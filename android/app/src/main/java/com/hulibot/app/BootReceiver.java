@@ -19,6 +19,12 @@ public class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !replaced) {
             return;
         }
+        boolean autoStart = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(MainActivity.KEY_RUNTIME_AUTOSTART, true);
+        if (!autoStart) {
+            RuntimeLog.append(context, "[boot] 运行环境自动启动已关闭，跳过本次启动");
+            return;
+        }
         RuntimeLog.append(context, replaced
                 ? "[update] 应用已覆盖安装，重新启动运行环境"
                 : "[boot] 开机完成，启动运行环境");
