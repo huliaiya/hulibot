@@ -174,4 +174,4 @@ Entries discovered by the Agent during task execution should follow this format:
   - Android 侧不要用 `static synchronized` 包住含网络等待的方法：主线程调用 `stop()` 会为等锁卡住数十秒造成 ANR；应拆成短临界区的独立锁对象，阻塞等待放锁外
   - 销毁后仍有异步回调会碰到视图与 WebView：仅判 null 挡不住“已 destroy 但引用仍在”的对象，需要单独的 released 标记配合统一的 `usableWebView()`/`postOnUi()` 入口
   - 校验 rootfs 内的符号链接要用词法深度计数，不能用宿主 `getCanonicalPath()`：容器内部的绝对链接在宿主解析时会跳出 rootfs，导致大量正常条目被误杀
-  - 发版前用 `dexdump -d classes.dex` 检查关键类与字符串是否真的进了包（中文串是 UTF-16，`strings` 看不到）；`apksigner verify --print-certs` 确认签名与上一版一致，否则无法覆盖升级
+  - 发版前用 `dexdump -d classes.dex` 检查关键类与字符串是否真的进了包（`strings` 只提取 ASCII，中文串会被截断）；快速校验可直接 `grep -a "中文串" classes*.dex`——dex 字符串池是 MUTF-8，BMP 汉字的字节序列与 UTF-8 一致，可二进制匹配；`apksigner verify --print-certs` 确认签名与上一版一致，否则无法覆盖升级
