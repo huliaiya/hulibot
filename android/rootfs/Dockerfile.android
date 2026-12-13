@@ -80,6 +80,9 @@ COPY --from=builder /build/packages/hulibot-plugin-builtin/dist/index.mjs /opt/h
 COPY --from=builder /build/packages/hulibot-plugin-builtin/package.json /opt/hulibot/default-plugins/hulibot-plugin-builtin/package.json
 COPY --from=builder /build/packages/hulibot-plugin-builtin/webui /opt/hulibot/default-plugins/hulibot-plugin-builtin/webui
 COPY docker/loader.cjs /opt/hulibot/loader.cjs
+# 系统级 Node（与构建阶段同版本）：LinuxQQ 协议端关闭时，面板以纯 Node 方式独立运行；
+# 运行时镜像默认不带 node，必须从 builder 阶段复制。
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 
 # 裁剪 Android 上永远用不到的产物，减小 rootfs 体积与首次解压耗时。
 # 1) hulibot native 模块：加载器用 process.platform + '.' + process.arch 拼路径，

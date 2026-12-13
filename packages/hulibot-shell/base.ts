@@ -651,6 +651,26 @@ export async function NCoreInitShell () {
   handleUncaughtExceptions(logger);
   await applyPendingUpdates(pathWrapper, logger);
 
+  // LinuxQQ 协议端开关（hulibot.json qqEnabled=false 时由 start.sh 注入 HULIBOT_PANEL_ONLY=1）：
+  // 跳过 QQ 原生模块加载与登录流程，只启动管理面板。
+  // 面板本身自足：插件/工具（AstrBot、云崽）/终端/文件/日志均可正常使用，
+  // 依赖 QQ 登录态的接口（登录、消息、OneBot 网络）会返回未就绪错误。
+  if (process.env['HULIBOT_PANEL_ONLY'] === '1') {
+    logger.log('[hulibot] [Core] hulibot.Core Version: ' + hulibotVersion);
+    logger.log('[hulibot] LinuxQQ 协议端已关闭：仅启动管理面板（插件/工具/终端可用，QQ 登录与消息收发不可用）');
+    WebUiDataRuntime.setWorkingEnv(HulibotCoreWorkingEnv.Shell);
+    try {
+      await InitWebUi(logger, pathWrapper, logSubscription, statusHelperSubscription);
+    } catch (e) {
+      // 面板启动失败时保持进程存活，让上层守护（Android 服务）能看到超时并留下日志，
+      // 直接退出会触发反复重启，反而更难排查。
+      logger.logError('[hulibot] 面板启动失败:', e);
+    }
+    // express 监听本身会维持事件循环；空定时器作为兜底，避免极端情况下进程提前退出。
+    setInterval(() => {}, 1 << 30);
+    return;
+  }
+
   // 提前初始化 Native 模块（在登录前加载）
   const basicInfoWrapper = new QQBasicInfoWrapper({ logger });
   const nativePacketHandler = new NativePacketHandler({ logger });

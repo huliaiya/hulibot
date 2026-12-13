@@ -50,6 +50,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.URLEncoder;
@@ -186,6 +188,8 @@ public class MainActivity extends Activity {
     private boolean trssInstalled;
     private boolean trssRunning;
     private long lastToolsRefresh;
+    private MiuiSwitch qqProtocolSwitch;
+    private Boolean qqProtocolEnabled;
 
     private boolean runtimeAutoStart = true;
     private boolean runtimeRequested;
@@ -2431,6 +2435,14 @@ public class MainActivity extends Activity {
                     }
                 });
         runtimeCard.addView(Miui.divider(this));
+        qqProtocolSwitch = addSwitchRow(runtimeCard, "LinuxQQ 协议端",
+                "关闭后只启动管理面板，QQ 登录与消息收发停用；重启运行环境后生效", (view, checked) -> {
+                    if (qqProtocolEnabled != null && qqProtocolEnabled == checked) {
+                        return;
+                    }
+                    applyQqProtocolEnabled(checked);
+                });
+        runtimeCard.addView(Miui.divider(this));
         runtimeCard.addView(Miui.actionRow(this, android.R.drawable.ic_media_play, 0xFF3482FF,
                 "启动运行环境", "自动启动关闭时，从这里手动拉起运行环境", true,
                 v -> startRuntimeManually()));
@@ -2811,6 +2823,9 @@ public class MainActivity extends Activity {
         if (runtimeAutoStartSwitch != null) {
             runtimeAutoStartSwitch.setChecked(runtimeAutoStart, false);
         }
+        if (qqProtocolSwitch != null && qqProtocolEnabled != null) {
+            qqProtocolSwitch.setChecked(qqProtocolEnabled, false);
+        }
         refreshClashUi();
         refreshAstrbotStatus();
         if (settingsStatus != null) {
@@ -2854,7 +2869,8 @@ public class MainActivity extends Activity {
         lastToolsRefresh = now;
         submitTools(() -> {
             try {
-                JSONObject data = ToolsClient.get("/Tools", resolveWebuiToken());
+                String token = resolveWebuiToken();
+                JSONObject data = ToolsClient.get("/Tools", token);
                 JSONArray tools = data.optJSONArray("tools");
                 boolean installed = false;
                 boolean running = false;
@@ -2874,6 +2890,21 @@ public class MainActivity extends Activity {
                             trssInstalledNow = item.optBoolean("installed", false);
                             trssRunningNow = item.optBoolean("running", false);
                         }
+                    }
+                }
+                // 设置页打开时顺带同步 LinuxQQ 协议端开关（qqEnabled 存于 hulibot.json）
+                if (currentTab == 3) {
+                    try {
+                        JSONObject config = PanelClient.hulibotConfig(token);
+                        final boolean qqEnabled = config.optBoolean("qqEnabled", true);
+                        postOnUi(() -> {
+                            qqProtocolEnabled = qqEnabled;
+                            if (qqProtocolSwitch != null) {
+                                qqProtocolSwitch.setChecked(qqEnabled, false);
+                            }
+                        });
+                    } catch (Exception ignored) {
+                        // 配置读取失败时保持开关现状
                     }
                 }
                 final boolean finalInstalled = installed;
@@ -3395,6 +3426,85 @@ public class MainActivity extends Activity {
         RuntimeLog.append(this, "[app] 手动启动运行环境");
         startRuntimeService();
         tick();
+    }
+
+    /** 保存 LinuxQQ 协议端开关：面板在线走配置接口，离线直接改 hulibot.json。 */
+    private void applyQqProtocolEnabled(boolean enabled) {
+        qqProtocolEnabled = enabled;
+        final boolean online = webLoaded;
+        submitTools(() -> {
+            Exception failure = null;
+            if (online) {
+                try {
+                    PanelClient.saveHulibotConfig(resolveWebuiToken(),
+                            new JSONObject().put("qqEnabled", enabled));
+                } catch (Exception e) {
+                    failure = e;
+                }
+            } else {
+                try {
+                    writeQqEnabledOffline(enabled);
+                } catch (Exception e) {
+                    failure = e;
+                }
+            }
+            final Exception error = failure;
+            postOnUi(() -> {
+                if (error == null) {
+                    Toast.makeText(this,
+                            online ? "已保存，重启运行环境后生效" : "已保存，启动运行环境后生效",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                qqProtocolEnabled = !enabled;
+                if (qqProtocolSwitch != null) {
+                    qqProtocolSwitch.setChecked(!enabled, false);
+                }
+                Toast.makeText(this, "保存失败：" + shortMessage(error), Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    /**
+     * 运行环境未启动时直接改写 rootfs/data/config 下的 hulibot.json。
+     * 读取逻辑与面板一致：优先 hulibot.json，缺失时回退第一份 hulibot_<uin>.json。
+     * 文件含注释（json5）时 org.json 解析会失败，此时提示用户启动运行环境后再改。
+     */
+    private void writeQqEnabledOffline(boolean enabled) throws Exception {
+        File configDir = new File(new File(new File(getFilesDir(), "rootfs"), "data"), "config");
+        File target = new File(configDir, "hulibot.json");
+        if (!target.exists() && configDir.isDirectory()) {
+            File[] alts = configDir.listFiles(
+                    (dir, name) -> name.startsWith("hulibot_") && name.endsWith(".json"));
+            if (alts != null && alts.length > 0) {
+                java.util.Arrays.sort(alts, (a, b) -> a.getName().compareTo(b.getName()));
+                target = alts[0];
+            }
+        }
+        JSONObject config = new JSONObject();
+        if (target.exists()) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            try (FileInputStream in = new FileInputStream(target)) {
+                byte[] chunk = new byte[4096];
+                int n;
+                while ((n = in.read(chunk)) > 0) {
+                    buffer.write(chunk, 0, n);
+                }
+            }
+            try {
+                config = new JSONObject(buffer.toString("UTF-8"));
+            } catch (Exception e) {
+                throw new IOException("配置文件含注释，请启动运行环境后在设置中修改");
+            }
+        }
+        config.put("qqEnabled", enabled);
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(config.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        if (!tmp.renameTo(target)) {
+            throw new IOException("配置文件写入失败");
+        }
     }
 
     private void tick() {

@@ -72,6 +72,49 @@ upgrade_astrbot () {
 }
 upgrade_astrbot || true
 
+# 云崽（TRSS-Yunzai）依赖本机 Redis/Valkey；镜像已预装 redis-server，这里拉起并仅监听回环。
+# QQ 模式与面板模式都需要，因此定义提前到 QQ 分支判断之前。
+start_redis () {
+  command -v redis-server >/dev/null 2>&1 || return 0
+  if command -v redis-cli >/dev/null 2>&1 \
+    && redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+    return 0
+  fi
+  mkdir -p "$HULIBOT_WORKDIR/redis"
+  redis-server --daemonize yes --bind 127.0.0.1 --port 6379 \
+    --dir "$HULIBOT_WORKDIR/redis" --logfile "$HULIBOT_WORKDIR/logs/redis.log"
+  echo "[hulibot] 已启动本机 Redis（127.0.0.1:6379）" >&2
+}
+
+# LinuxQQ 协议端开关：hulibot.json 里 qqEnabled=false 时只启动管理面板，不启动 QQ。
+# 读取逻辑与面板 HulibotConfig API 保持一致：优先 hulibot.json，
+# 缺失时回退到第一份 hulibot_<uin>.json（多实例软链的权威配置）。
+qq_protocol_enabled () {
+  cfg="$HULIBOT_WORKDIR/config/hulibot.json"
+  if [ ! -f "$cfg" ]; then
+    alt="$(ls "$HULIBOT_WORKDIR"/config/hulibot_*.json 2>/dev/null | sort | head -n 1)"
+    if [ -n "$alt" ]; then
+      cfg="$alt"
+    fi
+  fi
+  [ -f "$cfg" ] || return 0
+  # jq 的 // 运算符会把 false 当空值，不能写 '.qqEnabled // true'；
+  # 直接取值：false 关闭，true/缺失(null)/解析失败(经 || 兜底为 true) 均保持开启。
+  flag="$(jq -r '.qqEnabled' "$cfg" 2>/dev/null || echo true)"
+  if [ "$flag" = "false" ]; then
+    return 1
+  fi
+  return 0
+}
+
+if ! qq_protocol_enabled; then
+  start_redis || true
+  echo "[hulibot] LinuxQQ 协议端已关闭，仅启动管理面板（端口 1314）..."
+  export HULIBOT_PANEL_ONLY=1
+  export HULIBOT_DISABLE_MULTI_PROCESS=1
+  exec node /opt/hulibot/shell/hulibot.mjs
+fi
+
 # 仅支持带原生发包偏移表的 QQ 版本；首次启动或版本不匹配时重新部署
 QQ_VERSION="3.2.34-53644"
 QQ_FAILED_MARKER="$HULIBOT_WORKDIR/.qq-provision-failed"
@@ -135,18 +178,6 @@ fi
 
 inject_shell
 
-# 云崽（TRSS-Yunzai）依赖本机 Redis/Valkey；镜像已预装 redis-server，这里拉起并仅监听回环。
-start_redis () {
-  command -v redis-server >/dev/null 2>&1 || return 0
-  if command -v redis-cli >/dev/null 2>&1 \
-    && redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
-    return 0
-  fi
-  mkdir -p "$HULIBOT_WORKDIR/redis"
-  redis-server --daemonize yes --bind 127.0.0.1 --port 6379 \
-    --dir "$HULIBOT_WORKDIR/redis" --logfile "$HULIBOT_WORKDIR/logs/redis.log"
-  echo "[hulibot] 已启动本机 Redis（127.0.0.1:6379）" >&2
-}
 start_redis || true
 
 echo "[hulibot] 启动 QQ + WebUI（默认端口 1314）..."
