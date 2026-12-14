@@ -190,3 +190,15 @@ Entries discovered by the Agent during task execution should follow this format:
    - v1.0.29 为首个新签名版本：tag push 自动触发 release.yml（linux+android 全量），Android/Release job 均 success；v1.0.28 的 Release 曾构建失败未发布，被 v1.0.29 取代
    - 校验：apksigner v2 签名 + 指纹等于固定值；python zipfile 比对 compress_size 合计/apk 文件大小约等于 1.0 确认无死空间
 
+[Project Knowledge Summary]
+- Date: 2026-12-14
+- Context: v1.0.30 首页日志聚合 / 云崽标签 / QQ 协议端按需安装改造
+- Category: Architecture
+- Instructions:
+   - 管理面板已从 QQ 进程解耦：`start.sh` 无条件以 Node 独立进程启动面板（端口1314，`HULIBOT_PANEL_ONLY=1`），QQ 协议端按 `qqInstalled && qqEnabled` 启动并注入 `HULIBOT_NO_WEBUI=1` 跳过其进程内 `InitWebUi`（base.ts），避免端口冲突
+   - `hulibot.json` 新增 `qqInstalled`（默认 false，schema 在 core/helper/config.ts）：首次进入只启动运行环境/面板，不装 QQ；设置页"安装/重新安装 LinuxQQ 协议端"按钮走 `POST /Tools/qq-protocol/install`，成功后写 qqInstalled=true
+   - 首页实时输出已取消三态分类（原 homeLogMode），`buildHomeLogText` 把应用日志（hulibot.log）与机器人日志（SSE botLogBuffer）合并为单一时间线，`tailLines` 截断到 MAX_LOG_LINES
+   - 终端页三个标签 Shell/AstrBot/云崽（terminalMode 三态），云崽轮询 `GET /Tools/TRSS/log?offset=` 读 `logs/trss.log`（readTrssLog 仿 readAstrbotLog）；切换标签时停掉其余轮询
+   - 本地改 rootfs 内容（start.sh 或 shell）后重打 rootfs.tgz：用解包前留存的原始 `rootfs.tar.gz` 解包到**全新干净目录**，替换后 `tar -czf` 输出到目录外再回写；切勿打包进 WORK 自身或混入旧解包残留（曾导致 215MB→762MB 暴涨）
+   - shell dist 重建顺序：先 webui-frontend `vite build`，再 hulibot-shell `vite build`（dist/hulibot.mjs 单文件 bundle，内联各 workspace 包 TS）；verify 用 grep -a 查关键字符串
+
