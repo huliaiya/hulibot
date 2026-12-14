@@ -186,5 +186,7 @@ Entries discovered by the Agent during task execution should follow this format:
    - 仓库所有者决定把发布签名 keystore 随开源仓库公开：`android/keystore/hulibot-release.p12`（别名 hulibot，PKCS12），口令见 `android/README.md`；`.gitignore` 已移除对 `/android/keystore/`、`*.p12` 等的忽略
    - 新证书 SHA-256 指纹 `c2b6893ae6f67a93867b4ecb7b6b4744bfb67388ea59d2d0720ddc8e05c71197`，已写入 `UpdateManager.EXPECTED_SIGNATURE_SHA256`；轮换后存量用户无法覆盖升级，需卸载重装
    - 本地 Release 构建：从 README 取口令注入 `HULIBOT_KEYSTORE`/`HULIBOT_KEYSTORE_PASSWORD`/`HULIBOT_KEY_ALIAS`/`HULIBOT_KEY_PASSWORD`，`cd android && ANDROID_HOME=/tmp/opencode/android-sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 GRADLE_USER_HOME=/tmp/opencode/gradle-home /tmp/opencode/gradle-8.7/bin/gradle assembleRelease --no-daemon --offline`；重建前先移走旧 apk 避免死空间
+   - CI（release.yml android job）已改为直接用仓库内 keystore 签名并新增"Verify pinned fingerprint"步骤比对 UpdateManager 固定指纹；GitHub Secrets 中的旧签名 Secret 已不再被引用
+   - v1.0.29 为首个新签名版本：tag push 自动触发 release.yml（linux+android 全量），Android/Release job 均 success；v1.0.28 的 Release 曾构建失败未发布，被 v1.0.29 取代
    - 校验：apksigner v2 签名 + 指纹等于固定值；python zipfile 比对 compress_size 合计/apk 文件大小约等于 1.0 确认无死空间
 
