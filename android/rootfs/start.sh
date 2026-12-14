@@ -108,21 +108,24 @@ qq_config_path () {
 }
 
 # jq 的 // 会把 false 当空值，故直接 jq -r 取值再比对字符串。
+# 配置缺失时输出空字符串（不要 return 1）：脚本顶层 set -e，命令替换里的非零
+# 返回会让裸赋值直接终止脚本（首次进入还没有 hulibot.json 时会 code=1 退出）。
 qq_config_flag () {
   key="$1"
   cfg="$(qq_config_path)"
-  [ -f "$cfg" ] || return 1
+  [ -f "$cfg" ] || { echo ""; return 0; }
   jq -r ".$key" "$cfg" 2>/dev/null || true
 }
 
 qq_should_start () {
-  # qqInstalled 默认 false（未安装不启动）；qqEnabled 默认 true。
+  # 两者都显式为 true 才启动 QQ；任一缺省/为 false 都不启动。
+  # 首次进入未安装、未配置时只启动运行环境与面板，不安装/启动 QQ 协议端。
   installed="$(qq_config_flag qqInstalled)"
   if [ "$installed" != "true" ]; then
     return 1
   fi
   enabled="$(qq_config_flag qqEnabled)"
-  if [ "$enabled" = "false" ]; then
+  if [ "$enabled" != "true" ]; then
     return 1
   fi
   return 0
@@ -187,13 +190,17 @@ if qq_should_start; then
     echo "[hulibot] LinuxQQ 协议端未安装，请在设置中点击安装；管理面板正常运行" >&2
   fi
 else
-  installed="$(qq_config_flag qqInstalled)"
+  installed="$(qq_config_flag qqInstalled || true)"
   if [ "$installed" != "true" ]; then
-    echo "[hulibot] LinuxQQ 协议端未安装，首次进入只启动运行环境；请在设置中点击安装" >&2
+    echo "[hulibot] LinuxQQ 协议端未安装，只启动运行环境与面板；请在设置中点击安装" >&2
   else
     echo "[hulibot] LinuxQQ 协议端已关闭（qqEnabled=false），管理面板正常运行" >&2
   fi
 fi
 
-# 保持脚本存活：任一子进程退出时 wait 返回，守护服务会按既有逻辑重启运行环境。
-wait
+# 保持脚本存活：面板（以及可选的 QQ）在后台运行时 wait 会持续等待。
+# 用循环兜底，避免 wait 被信号中断时脚本意外退出触发上层重启。
+while :; do
+  wait "$PANEL_PID" 2>/dev/null || true
+  sleep 1
+done

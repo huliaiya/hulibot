@@ -29,9 +29,9 @@ export const HulibotConfigSchema = Type.Object({
   o3HookMode: Type.Number({ default: 0 }),
   autoTimeSync: Type.Boolean({ default: true }),
   // LinuxQQ 协议端开关与安装标志：由 rootfs start.sh 在启动时读取（读原始文件，
-  // 不走本 schema）。qqEnabled 控制已安装协议端是否启动；qqInstalled 标记协议端
-  // 是否已安装，首次进入为 false、只启动运行环境，需通过设置页安装按钮触发安装。
-  qqEnabled: Type.Boolean({ default: true }),
+  // 不走本 schema）。qqEnabled 默认关闭，用户需主动打开开关才启动协议端；
+  // qqInstalled 标记是否已安装，首次进入为 false，需通过设置页安装按钮触发安装。
+  qqEnabled: Type.Boolean({ default: false }),
   qqInstalled: Type.Boolean({ default: false }),
   bypass: Type.Optional(BypassOptionsSchema),
 });

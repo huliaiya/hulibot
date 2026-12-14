@@ -309,7 +309,12 @@ public class MainActivity extends Activity {
             shutdownForExternalProxy();
             return;
         }
-        if (runtimeAutoStart) {
+        if (!runtimeInstalled()) {
+            // 首次进入：只解压安装运行环境，不拉 proot、不启动面板、不安装 QQ。
+            // 面板由用户点首页「打开面板」时按需启动。
+            RuntimeLog.append(this, "[app] 首次进入：仅安装运行环境，面板将在点击「打开面板」时启动");
+            startRuntimeInstallOnly();
+        } else if (runtimeAutoStart) {
             startRuntimeService();
         } else {
             RuntimeLog.append(this, "[app] 运行环境自动启动已关闭，需要时可在设置页手动启动");
@@ -2393,7 +2398,19 @@ public class MainActivity extends Activity {
 
     private void openPanel() {
         if (!webLoaded) {
-            Toast.makeText(this, "运行环境尚未就绪，请稍候", Toast.LENGTH_SHORT).show();
+            if (!runtimeInstalled()) {
+                Toast.makeText(this, "运行环境尚未安装完成，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // 首次安装后或面板未启动时，点「打开面板」才按需拉起运行环境。
+            if (!runtimeRequested) {
+                RuntimeLog.append(this, "[app] 点击「打开面板」：启动运行环境与管理面板");
+                startRuntimeService();
+                Toast.makeText(this, "正在启动管理面板，请稍候…", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "管理面板启动中，请稍候…", Toast.LENGTH_SHORT).show();
+            }
+            tick();
             return;
         }
         switchToBrowser();
@@ -2988,7 +3005,7 @@ public class MainActivity extends Activity {
                 if (currentTab == 3) {
                     try {
                         JSONObject config = PanelClient.hulibotConfig(token);
-                        final boolean qqEnabled = config.optBoolean("qqEnabled", true);
+                        final boolean qqEnabled = config.optBoolean("qqEnabled", false);
                         final boolean qqInst = config.optBoolean("qqInstalled", false);
                         postOnUi(() -> {
                             qqProtocolEnabled = qqEnabled;
@@ -3502,6 +3519,24 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     // 运行环境状态
     // ------------------------------------------------------------------
+    /** 运行环境是否已经解压安装完成。 */
+    private boolean runtimeInstalled() {
+        File rootfs = new File(getFilesDir(), "rootfs");
+        return new File(rootfs, ".installed").isFile();
+    }
+
+    /** 启动服务执行"仅安装运行环境"：不拉 proot、不启面板、不装 QQ。 */
+    private void startRuntimeInstallOnly() {
+        runtimeRequested = false;
+        Intent intent = new Intent(this, HulibotService.class);
+        intent.putExtra(HulibotService.EXTRA_INSTALL_ONLY, true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
+    }
+
     private void startRuntimeService() {
         runtimeRequested = true;
         Intent intent = new Intent(this, HulibotService.class);
@@ -3830,8 +3865,10 @@ public class MainActivity extends Activity {
         }
 
         elapsedValue.setText(formatDuration(elapsed));
-        openButton.setEnabled(webLoaded);
-        openButton.setAlpha(webLoaded ? 1f : 0.45f);
+        // 面板就绪时按钮用于跳转；环境已装但面板未启动时也允许点击以按需拉起面板。
+        boolean canOpenPanel = webLoaded || (!runtimeRequested && runtimeInstalled());
+        openButton.setEnabled(canOpenPanel);
+        openButton.setAlpha(canOpenPanel ? 1f : 0.45f);
 
         // 设置页不在前台时不刷新，避免隐藏页面的周期性请求与控件更新
         if (settingsStatus != null && currentTab == 3) {

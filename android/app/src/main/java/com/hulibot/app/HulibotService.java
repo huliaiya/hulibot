@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 public class HulibotService extends Service {
 
     private static final String CHANNEL_ID = "hulibot_runtime";
+    public static final String EXTRA_INSTALL_ONLY = "hulibot.install_only";
     private static final int NOTIFICATION_ID = 1001;
     private static final int WEBUI_PORT = 1314;
     private static final long STABLE_RUN_MS = 60_000L;
@@ -129,7 +130,8 @@ public class HulibotService extends Service {
         startGuardMonitor();
         startPrivilegeHardening();
         runtimePaused = false;
-        startWorker();
+        boolean installOnly = intent != null && intent.getBooleanExtra(EXTRA_INSTALL_ONLY, false);
+        startWorker(installOnly);
         return START_STICKY;
     }
 
@@ -142,15 +144,15 @@ public class HulibotService extends Service {
                 "hulibot-privilege").start();
     }
 
-    private void startWorker() {
+    private void startWorker(final boolean installOnly) {
         if (worker != null && worker.isAlive()) {
             return;
         }
-        worker = new Thread(this::bootRuntime, "hulibot-runtime");
+        worker = new Thread(() -> bootRuntime(installOnly), "hulibot-runtime");
         worker.start();
     }
 
-    private void bootRuntime() {
+    private void bootRuntime(final boolean installOnly) {
         File rootfs = new File(getFilesDir(), "rootfs");
         try {
             File marker = new File(rootfs, ".installed");
@@ -188,11 +190,21 @@ public class HulibotService extends Service {
             updateNotification("启动失败：" + t.getMessage());
         }
 
+        // 首次进入的"仅安装模式"：只解压运行环境，不拉 proot、不启动面板、
+        // 不安装 QQ 协议端。面板由用户点首页"打开面板"时按需拉起。
+        if (installOnly) {
+            setStatus(this, "运行环境已安装，可在首页点击「打开面板」启动");
+            RuntimeLog.append(this, "[service] 仅安装模式完成：运行环境已就绪，面板未启动");
+            updateNotification("运行环境已安装");
+            shutdownNow();
+            return;
+        }
+
         // 更新后完整重启依赖本循环重新拉起 proot 环境。
         int failures = 0;
         while (!stopping) {
             try {
-                setStatus(this, "正在启动 QQ 与 WebUI（首次需下载 QQ，请保持联网）…");
+                setStatus(this, "正在启动运行环境与管理面板…");
                 long startedAt = SystemClock.elapsedRealtime();
                 runtimeExpected = true;
                 webUiReady = false;
@@ -362,7 +374,7 @@ public class HulibotService extends Service {
                 runtimeExpected = false;
                 runtimeStartedAt = 0L;
                 setStatus(this, "运行环境未运行，正在重新拉起…");
-                startWorker();
+                startWorker(false);
             } else if (runtimeExpected && processAlive && uptime >= HEALTH_STARTUP_GRACE_MS) {
                 healthFailures++;
                 if (healthFailures >= HEALTH_FAIL_THRESHOLD) {
@@ -560,7 +572,7 @@ public class HulibotService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         RuntimeLog.append(this, "[service] 应用任务已从最近任务移除，前台服务继续运行");
         if (!runtimePaused) {
-            startWorker();
+            startWorker(false);
         }
         super.onTaskRemoved(rootIntent);
     }

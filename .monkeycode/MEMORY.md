@@ -202,3 +202,14 @@ Entries discovered by the Agent during task execution should follow this format:
    - 本地改 rootfs 内容（start.sh 或 shell）后重打 rootfs.tgz：用解包前留存的原始 `rootfs.tar.gz` 解包到**全新干净目录**，替换后 `tar -czf` 输出到目录外再回写；切勿打包进 WORK 自身或混入旧解包残留（曾导致 215MB→762MB 暴涨）
    - shell dist 重建顺序：先 webui-frontend `vite build`，再 hulibot-shell `vite build`（dist/hulibot.mjs 单文件 bundle，内联各 workspace 包 TS）；verify 用 grep -a 查关键字符串
 
+[Project Knowledge Summary]
+- Date: 2026-12-14
+- Context: v1.0.31 首启仅安装 + 面板按需启动 + QQ 协议端默认关
+- Category: Architecture
+- Instructions:
+   - 首次进入应用改为"仅安装模式"：`MainActivity.onCreate` 检测 `rootfs/.installed` 不存在时调 `startRuntimeInstallOnly()`（给 HulibotService 传 `EXTRA_INSTALL_ONLY` extra），`bootRuntime(boolean installOnly)` 只解压 rootfs 后 `shutdownNow()`，不拉 proot/不启面板/不装 QQ
+   - 面板改为按需启动：用户点首页「打开面板」时 `openPanel()` 若 `!webLoaded` 且环境已装则 `startRuntimeService()` 拉起面板；`updateStatus()` 在"环境已装但未启动"时也允许按钮点击
+   - `qqEnabled` 与 `qqInstalled` 全局默认 false（config.ts schema + MainActivity optBoolean），QQ 协议端默认关闭，须用户主动打开开关并安装后才启动
+   - 修复 start.sh `set -e` 致命崩溃：首次没有 hulibot.json 时 `qq_config_flag` 文件缺失必须 `echo ""; return 0`（不能 return 1），命令替换赋值加 `|| true`；否则裸赋值非零导致脚本 code=1 退出，proot `--kill-on-exit` 连带杀死面板，出现截图里的无限重启循环
+   - start.sh 末尾用 `while :; do wait "$PANEL_PID" 2>/dev/null || true; sleep 1; done` 保持存活，避免 wait 被信号中断触发上层重启
+

@@ -43,11 +43,13 @@
 - R2.5 云崽日志 SHALL 复用现有关键字着色（error/warn/success）能力。
 - R2.6 切换到云崽标签 SHALL 停止 AstrBot 日志轮询，离开时 SHALL 停止云崽轮询，避免重复请求。
 
-### Requirement 3: 管理面板从 QQ 协议端解耦，始终独立启动
+### Requirement 3: 管理面板从 QQ 协议端解耦，按需启动
 
-**User Story:** AS 用户，I want 无论 LinuxQQ 协议端开关状态，管理面板都正常运行，so that 关闭协议端后仍能使用设置页与安装功能。
+**User Story:** AS 用户，I want 管理面板与 QQ 协议端相互解耦，且首次进入只安装运行环境，so that 我可以在需要时按需启动面板。
 
-- R3.1 运行环境启动时 SHALL 无条件启动管理面板（Node 独立进程，端口 1314）。
+- R3.1 首次进入应用时 SHALL 只解压安装运行环境，SHALL NOT 启动管理面板、SHALL NOT 安装 QQ 协议端（仅安装模式）。
+- R3.1a 用户点击首页「打开面板」按钮时，系统 SHALL 按需拉起运行环境与独立面板（Node 进程，端口 1314）。
+- R3.1b 管理面板进程启动后 SHALL 在 rootfs 内以 Node 独立进程常驻，与 QQ 协议端的启停相互独立。
 - R3.2 LinuxQQ 协议端的启停 SHALL 与管理面板的启停相互独立：协议端开关 SHALL NOT 影响面板进程。
 - R3.3 Shell SHALL 保留 `HULIBOT_PANEL_ONLY` 分支供独立面板进程使用，并新增 `HULIBOT_NO_WEBUI` 分支供 QQ 协议端进程跳过其内的 WebUI。
 - R3.4 健康检查 SHALL 继续以面板端口 1314 为判据。
