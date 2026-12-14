@@ -52,7 +52,6 @@ public class HulibotService extends Service {
     private volatile long runtimeStartedAt = 0L;
     private volatile int healthFailures = 0;
     private ScheduledExecutorService healthExecutor;
-    private ScheduledExecutorService guardExecutor;
     private PowerManager.WakeLock wakeLock;
 
     static String getStatus() {
@@ -74,7 +73,7 @@ public class HulibotService extends Service {
         acquireWakeLock();
     }
 
-    /** 外部代理触发时，停止运行环境、内置代理并结束服务。 */
+    /** 停止运行环境、内置代理并结束服务（保留给需要主动关闭的场景）。 */
     static void shutdownAll(android.content.Context context) {
         HulibotService service = instance;
         if (service != null) {
@@ -108,10 +107,6 @@ public class HulibotService extends Service {
             healthExecutor.shutdownNow();
             healthExecutor = null;
         }
-        if (guardExecutor != null) {
-            guardExecutor.shutdownNow();
-            guardExecutor = null;
-        }
         status = "运行环境已停止";
         stopForeground(true);
         stopSelf();
@@ -120,14 +115,8 @@ public class HulibotService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(NOTIFICATION_ID, buildNotification("正在准备运行环境…"));
-        if (ProxyGuard.isExternalProxyActive(this)) {
-            RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，拒绝启动运行环境");
-            shutdownNow();
-            return START_NOT_STICKY;
-        }
         acquireWakeLock();
         startHealthMonitor();
-        startGuardMonitor();
         startPrivilegeHardening();
         runtimePaused = false;
         boolean installOnly = intent != null && intent.getBooleanExtra(EXTRA_INSTALL_ONLY, false);
@@ -291,30 +280,6 @@ public class HulibotService extends Service {
         }
     }
 
-    private void startGuardMonitor() {
-        if (guardExecutor != null && !guardExecutor.isShutdown()) {
-            return;
-        }
-        guardExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "hulibot-proxy-guard");
-            thread.setDaemon(true);
-            return thread;
-        });
-        guardExecutor.scheduleWithFixedDelay(() -> {
-            if (stopping) {
-                return;
-            }
-            try {
-                if (ProxyGuard.isExternalProxyActive(this)) {
-                    RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止全部进程");
-                    shutdownAll(this);
-                    android.os.Process.killProcess(android.os.Process.myPid());
-                }
-            } catch (Throwable ignored) {
-            }
-        }, 3_000L, 3_000L, TimeUnit.SECONDS);
-    }
-
     private void startHealthMonitor() {
         if (healthExecutor != null && !healthExecutor.isShutdown()) {
             return;
@@ -343,12 +308,6 @@ public class HulibotService extends Service {
     }
 
     private void doHealthCheck() {
-        if (ProxyGuard.isExternalProxyActive(this)) {
-            RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止全部进程");
-            shutdownAll(this);
-            android.os.Process.killProcess(android.os.Process.myPid());
-            return;
-        }
         Process process = runtimeProcess;
         boolean processAlive = process != null && process.isAlive();
         boolean portReady = canConnectWebUi();
@@ -538,10 +497,6 @@ public class HulibotService extends Service {
         if (healthExecutor != null) {
             healthExecutor.shutdownNow();
             healthExecutor = null;
-        }
-        if (guardExecutor != null) {
-            guardExecutor.shutdownNow();
-            guardExecutor = null;
         }
         releaseWakeLock();
         final Process p = runtimeProcess;

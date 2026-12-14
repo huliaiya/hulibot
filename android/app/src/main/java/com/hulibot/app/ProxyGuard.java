@@ -9,10 +9,10 @@ import android.provider.Settings;
 import java.net.URI;
 
 /**
- * 外部代理守卫。
+ * 外部代理检测。
  *
- * 应用只允许使用内置 Clash 代理：内置代理是本地 SOCKS5/HTTP 端口，不会创建系统 VPN，
- * 因此只要检测到系统级 VPN 或全局 HTTP 代理，就视为外部代理，必须立即停止全部进程。
+ * 应用现在允许在开启系统 VPN 或全局代理时正常使用，不再因此停止进程或退出应用。
+ * 下层的检测方法保留以便未来需要时重新启用，但对外结果恒为 false。
  */
 final class ProxyGuard {
 
@@ -20,13 +20,7 @@ final class ProxyGuard {
     }
 
     static boolean isExternalProxyActive(Context context) {
-        if (context == null) {
-            return false;
-        }
-        if (hasVpnTransport(context)) {
-            return true;
-        }
-        return hasForeignGlobalProxy(context);
+        return false;
     }
 
     private static boolean hasVpnTransport(Context context) {

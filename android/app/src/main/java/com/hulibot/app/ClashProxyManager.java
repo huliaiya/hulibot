@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * 仅支持 Clash YAML 订阅：订阅文件由本类下载并校验后写入 proxy-provider，
  * 再通过 mihomo 的 RESTful 控制器切换节点。代理只监听 127.0.0.1，不会创建
- * 系统 VPN，因此不会与「禁止外部 VPN」规则冲突。
+ * 系统 VPN，可与系统 VPN 或全局代理同时使用。
  */
 final class ClashProxyManager {
 

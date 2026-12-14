@@ -212,4 +212,5 @@ Entries discovered by the Agent during task execution should follow this format:
    - `qqEnabled` 与 `qqInstalled` 全局默认 false（config.ts schema + MainActivity optBoolean），QQ 协议端默认关闭，须用户主动打开开关并安装后才启动
    - 修复 start.sh `set -e` 致命崩溃：首次没有 hulibot.json 时 `qq_config_flag` 文件缺失必须 `echo ""; return 0`（不能 return 1），命令替换赋值加 `|| true`；否则裸赋值非零导致脚本 code=1 退出，proot `--kill-on-exit` 连带杀死面板，出现截图里的无限重启循环
    - start.sh 末尾用 `while :; do wait "$PANEL_PID" 2>/dev/null || true; sleep 1; done` 保持存活，避免 wait 被信号中断触发上层重启
+   - v1.0.32 起移除外部 VPN/代理拦截：`ProxyGuard.isExternalProxyActive()` 恒返回 false（下层检测保留以便重启用）；`MainActivity` 删除 vpnWatchdog/refreshVpnBlock/shutdownForExternalProxy 及 onCreate 拦截；`HulibotService` 删除 onStartCommand 拦截、startGuardMonitor 监控线程、doHealthCheck 里的代理检查与 guardExecutor 字段；设置页 Clash 文案改为"可与系统 VPN 同时使用"。开 VPN/全局代理时应用不再闪退或退出
 

@@ -224,18 +224,9 @@ public class MainActivity extends Activity {
     private MiuiSwitch clashRotateSwitch;
     private final ExecutorService clashExecutor = Executors.newSingleThreadExecutor();
     private volatile boolean clashBusy;
-    private boolean killedForExternalProxy;
     private UpdateManager updateManager;
     private File pendingUpdateApk;
     private boolean waitingInstallPermission;
-
-    private final Runnable vpnWatchdog = new Runnable() {
-        @Override
-        public void run() {
-            refreshVpnBlock();
-            handler.postDelayed(this, 1000L);
-        }
-    };
 
     private long startedAt;
     private volatile boolean webLoaded;
@@ -305,10 +296,6 @@ public class MainActivity extends Activity {
         applyTab(0);
         nav.select(0, false);
 
-        if (ProxyGuard.isExternalProxyActive(this)) {
-            shutdownForExternalProxy();
-            return;
-        }
         if (!runtimeInstalled()) {
             // 首次进入：只解压安装运行环境，不拉 proot、不启动面板、不安装 QQ。
             // 面板由用户点首页「打开面板」时按需启动。
@@ -321,51 +308,7 @@ public class MainActivity extends Activity {
         }
         tick();
         maybeRequestPermissionsOnFirstLaunch();
-        refreshVpnBlock();
-        handler.postDelayed(vpnWatchdog, 1000L);
         handler.postDelayed(this::checkForUpdates, 5000L);
-    }
-
-    private void refreshVpnBlock() {
-        if (killedForExternalProxy || destroyed) {
-            return;
-        }
-        if (ProxyGuard.isExternalProxyActive(this)) {
-            shutdownForExternalProxy();
-        }
-    }
-
-    /**
-     * 外部代理/VPN 一律禁止：停止运行环境、内置 Clash 与所有子进程，然后结束应用进程。
-     */
-    private void shutdownForExternalProxy() {
-        if (killedForExternalProxy) {
-            return;
-        }
-        killedForExternalProxy = true;
-        RuntimeLog.append(this, "[guard] 检测到外部代理/VPN，停止所有进程并退出应用");
-        try {
-            HulibotService.shutdownAll(this);
-            ClashProxyManager.stop(this);
-        } catch (Throwable ignored) {
-        }
-        handler.removeCallbacksAndMessages(null);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                finishAndRemoveTask();
-            } else {
-                finish();
-            }
-        } catch (Throwable ignored) {
-        }
-        new Thread(() -> {
-            try {
-                Thread.sleep(300L);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-            android.os.Process.killProcess(android.os.Process.myPid());
-        }, "hulibot-exit").start();
     }
 
     @Override
@@ -379,7 +322,6 @@ public class MainActivity extends Activity {
         stopTerminalSession();
         clashExecutor.shutdownNow();
         toolsExecutor.shutdownNow();
-        handler.removeCallbacks(vpnWatchdog);
         handler.removeCallbacksAndMessages(null);
         if (updateManager != null) {
             updateManager.cancel();
@@ -2675,7 +2617,7 @@ public class MainActivity extends Activity {
         column.addView(Miui.sectionTitle(this, "内置代理（Clash）"));
         LinearLayout clashCard = Miui.card(this);
         clashSwitch = addSwitchRow(clashCard, "启用内置代理",
-                "仅允许内置 Clash 内核，检测到外部代理会立即退出", (view, checked) -> {
+                "把运行环境流量转发到本地 Clash 内核；可与系统 VPN 同时使用", (view, checked) -> {
                     boolean wasEnabled = ClashProxyManager.isEnabled(this);
                     ClashProxyManager.setEnabled(this, checked);
                     if (checked) {
@@ -2744,7 +2686,7 @@ public class MainActivity extends Activity {
 
         TextView clashHint = Miui.text(this,
                 "内置代理只把 QQ 与运行环境流量转发到本地 Clash 内核；不会创建系统 VPN。"
-                        + "检测到外部 VPN 或全局代理时，应用会立即停止全部进程并退出。",
+                        + "开启系统 VPN 或全局代理时应用仍可正常使用。",
                 12, Miui.TEXT_SECONDARY, false);
         clashHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(clashHint);
