@@ -61,51 +61,44 @@ android/
 
 ```bash
 # 4) 构建 APK（需要 Android SDK + JDK 17 + Gradle 8.7）
-#    构建前必须注入签名环境变量，缺任意一项都会直接失败
+#    发布签名 keystore 已随仓库提供，按下面注入环境变量即可
 cd android
-export HULIBOT_KEYSTORE=/path/to/your-private-release.p12
-export HULIBOT_KEYSTORE_PASSWORD='...'
-export HULIBOT_KEY_ALIAS='...'
-export HULIBOT_KEY_PASSWORD='...'
+export HULIBOT_KEYSTORE=keystore/hulibot-release.p12
+export HULIBOT_KEYSTORE_PASSWORD='1da852f94af0d2e369d232cb8bb44d8b27c8df7b6ca99ff6'
+export HULIBOT_KEY_ALIAS=hulibot
+export HULIBOT_KEY_PASSWORD='1da852f94af0d2e369d232cb8bb44d8b27c8df7b6ca99ff6'
 gradle assembleRelease
 # 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
 
 ## 签名说明
 
-仓库**不包含任何 keystore 或签名口令**。`app/build.gradle` 的 `signingConfigs.release`
-只接受环境变量注入的私有 keystore：
+发布签名 keystore 位于 `android/keystore/hulibot-release.p12`，别名 `hulibot`，
+与仓库一同公开。这是仓库所有者的决定：仓库本身开源，签名私钥随仓库分发。
+`app/build.gradle` 的 `signingConfigs.release` 通过环境变量注入该 keystore，
+任一变量缺失都会直接失败，不会退化为 debug 签名或跳过签名：
 
-| 环境变量 | 含义 |
-| --- | --- |
-| `HULIBOT_KEYSTORE` | keystore 文件路径 |
-| `HULIBOT_KEYSTORE_PASSWORD` | keystore 口令 |
-| `HULIBOT_KEY_ALIAS` | 密钥别名 |
-| `HULIBOT_KEY_PASSWORD` | 密钥口令 |
-| `HULIBOT_KEYSTORE_TYPE` | 可选，默认 `PKCS12` |
+| 环境变量 | 含义 | 本仓库取值 |
+| --- | --- | --- |
+| `HULIBOT_KEYSTORE` | keystore 文件路径 | `android/keystore/hulibot-release.p12` |
+| `HULIBOT_KEYSTORE_PASSWORD` | keystore 口令 | 见下方口令 |
+| `HULIBOT_KEY_ALIAS` | 密钥别名 | `hulibot` |
+| `HULIBOT_KEY_PASSWORD` | 密钥口令 | 见下方口令 |
+| `HULIBOT_KEYSTORE_TYPE` | 可选，默认 `PKCS12` | `PKCS12` |
 
-任意一项缺失时构建直接失败并提示缺失变量名，不会退化为 debug 签名或跳过签名。
+证书 SHA-256 指纹：
+`c2b6893ae6f67a93867b4ecb7b6b4744bfb67388ea59d2d0720ddc8e05c71197`，
+已固定到 `app/src/main/java/com/hulibot/app/UpdateManager.java` 的
+`EXPECTED_SIGNATURE_SHA256`，应用内更新只接受该指纹签出的安装包。
 
-### 生成私有 keystore
-
-```bash
-keytool -genkeypair \
-  -keystore release-keystore.p12 \
-  -storetype PKCS12 \
-  -alias hulibot \
-  -keyalg RSA -keysize 4096 -validity 10000
-```
-
-生成后立即取出证书 SHA-256 指纹，填入
-`app/src/main/java/com/hulibot/app/UpdateManager.java` 的 `EXPECTED_SIGNATURE_SHA256`：
+取出指纹的命令：
 
 ```bash
-keytool -list -v -keystore release-keystore.p12 -alias hulibot | grep -i 'SHA256:'
+keytool -list -v -keystore android/keystore/hulibot-release.p12 -alias hulibot | grep -i 'SHA256:'
 ```
 
-**keystore 与口令绝不能提交到仓库**。`.gitignore` 已忽略 `android/keystore/`、`*.p12`、
-`*.jks`、`*.keystore`；CI 通过 GitHub Secrets 注入（见 `.github/workflows/release.yml`
-的 `Decode signing keystore from secrets`），构建结束后清空临时文件。
+安全提示：任何人都可以用这个 keystore 签出能通过应用内更新校验的安装包。
+这是公开私钥带来的固有风险，签名轮换后存量用户无法覆盖升级，需卸载重装。
 
 ### 应用内更新的签名校验
 

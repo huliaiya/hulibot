@@ -47,12 +47,12 @@ public final class UpdateManager {
 
     /**
      * 正式发布签名的证书 SHA-256 指纹（十六进制小写，无分隔符）。
-     * 必须是新生成的私有 keystore 的证书指纹；旧 keystore 已经随仓库公开泄露，
-     * 任何用它签出的安装包都必须被拒绝。
+     * 必须与仓库内 android/keystore/hulibot-release.p12 的证书指纹一致，
+     * 其他任何密钥签出的安装包都会被拒绝。
      *
      * 留空时 isSafeUpdate 一律拒绝，等同于关闭应用内更新——发布前必须填入真实指纹。
      */
-    private static final String EXPECTED_SIGNATURE_SHA256 = "";
+    private static final String EXPECTED_SIGNATURE_SHA256 = "c2b6893ae6f67a93867b4ecb7b6b4744bfb67388ea59d2d0720ddc8e05c71197";
 
     public interface Callback {
         /** 所有回调都在主线程。 */

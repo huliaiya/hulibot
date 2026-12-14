@@ -52,8 +52,6 @@ packages/hulibot-develop/config/.env
 /android/app/src/main/assets/mihomo.gz
 /android/app/src/main/jniLibs/
 
-# 签名私钥绝不入库：keystore 只能通过环境变量 / CI Secrets 注入
-/android/keystore/
-*.p12
-*.jks
-*.keystore
+# 发布签名 keystore 随仓库公开（按所有者决定），配合 UpdateManager 的固定指纹使用。
+# 旧规则曾禁止私钥入库，现已移除。
+
