@@ -2,11 +2,12 @@ import { spawn } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import json5 from 'json5';
 
 export type ToolId = 'astrbot' | 'trss-yunzai';
+export type JobTool = ToolId | 'qq-protocol';
 
 export interface ToolStatus {
   id: ToolId;
@@ -20,7 +21,7 @@ export interface ToolStatus {
 
 export interface ToolJob {
   id: string;
-  tool: ToolId;
+  tool: JobTool;
   action: string;
   status: 'running' | 'success' | 'failed';
   log: string;
@@ -135,7 +136,7 @@ function generatePassword () {
 }
 
 async function runJob (
-  tool: ToolId,
+  tool: JobTool,
   action: string,
   script: string,
   options: { env?: Record<string, string>; after?: () => Promise<void> } = {}
@@ -283,6 +284,34 @@ export interface AstrbotLogChunk {
 // offset 为上次读取到的字节位置；文件被截断或轮转时自动回到开头。
 export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
   const logPath = join(ASTRBOT_DIR, 'logs', 'astrbot.log');
+  try {
+    const size = statSync(logPath).size;
+    let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    if (start > size) start = 0;
+    const length = Math.min(maxBytes, size - start);
+    if (length <= 0) return { text: '', next: size, size, path: logPath };
+    const fd = openSync(logPath, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      const read = readSync(fd, buffer, 0, length, start);
+      return {
+        text: buffer.subarray(0, read).toString('utf8'),
+        next: start + read,
+        size,
+        path: logPath,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { text: '', next: 0, size: 0, path: logPath };
+  }
+}
+
+// 读取 TRSS-Yunzai 运行日志增量，供 App 终端"云崽"标签轮询展示。
+// 日志尚未生成（未安装或未启动）时返回空 chunk，不抛错。
+export function readTrssLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
+  const logPath = join(TRSS_DIR, 'logs', 'trss.log');
   try {
     const size = statSync(logPath).size;
     let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
@@ -732,6 +761,34 @@ export async function stopTool (id: ToolId) {
     child.unref();
   }
   return { message: '已发送停止信号' };
+}
+
+// LinuxQQ 协议端安装：调用 rootfs 内置的 provision-qq 下载并注入 Shell，
+// 成功后在 hulibot.json 写 qqInstalled=true，供 start.sh 判断是否启动 QQ。
+export async function installQqProtocol () {
+  const workdir = process.env['HULIBOT_WORKDIR'] || '/data';
+  const configPath = join(workdir, 'config', 'hulibot.json');
+  return runJob('qq-protocol', 'install', [
+    'set -e',
+    'if [ ! -x /usr/local/bin/provision-qq ]; then',
+    '  echo "[qq] 未找到 provision-qq，当前环境不支持安装 LinuxQQ 协议端" >&2',
+    '  exit 1',
+    'fi',
+    '/usr/local/bin/provision-qq',
+    'echo "[qq] LinuxQQ 协议端安装完成"',
+  ].join('\n'), {
+    after: async () => {
+      let config: Record<string, unknown> = {};
+      try {
+        config = json5.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        config = {};
+      }
+      config['qqInstalled'] = true;
+      mkdirSync(dirname(configPath), { recursive: true });
+      writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+    },
+  });
 }
 
 export function getJob (jobId: string) {

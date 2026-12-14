@@ -731,7 +731,13 @@ export async function NCoreInitShell () {
 
   logger.log('[hulibot] [Core] hulibot.Core Version: ' + hulibotVersion);
   WebUiDataRuntime.setWorkingEnv(HulibotCoreWorkingEnv.Shell);
-  InitWebUi(logger, pathWrapper, logSubscription, statusHelperSubscription).then().catch(e => logger.logError(e));
+  // 面板由 start.sh 的独立 Node 进程常驻提供；QQ 进程只做协议端。
+  // HULIBOT_NO_WEBUI=1 时跳过进程内 WebUI，避免与独立面板争用 1314 端口。
+  if (process.env['HULIBOT_NO_WEBUI'] !== '1') {
+    InitWebUi(logger, pathWrapper, logSubscription, statusHelperSubscription).then().catch(e => logger.logError(e));
+  } else {
+    logger.log('[hulibot] HULIBOT_NO_WEBUI=1：QQ 进程仅作协议端，管理面板由独立进程提供');
+  }
   const engine = wrapper.NodeIQQNTWrapperEngine.get();
   const loginService = wrapper.NodeIKernelLoginService.get();
   let session: NodeIQQNTWrapperSession;

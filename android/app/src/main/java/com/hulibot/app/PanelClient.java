@@ -833,6 +833,16 @@ public final class PanelClient {
         return ToolsClient.postLong("/Tools/" + encode(id) + "/stop", token);
     }
 
+    /** 云崽（TRSS-Yunzai）运行日志增量。 */
+    public static JSONObject trssLog(String token, long offset) throws IOException {
+        return ToolsClient.get("/Tools/TRSS/log?offset=" + offset, token);
+    }
+
+    /** 安装 LinuxQQ 协议端（下载并注入 Shell），返回任务 id 供轮询。 */
+    public static JSONObject installQqProtocol(String token) throws IOException {
+        return ToolsClient.postLong("/Tools/qq-protocol/install", token);
+    }
+
     /** 安装任务状态与日志。 */
     public static JSONObject toolJob(String token, String jobId) throws IOException {
         return ToolsClient.get("/Tools/job/" + encode(jobId), token);

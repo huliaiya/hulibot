@@ -49,7 +49,7 @@
 
 - R3.1 运行环境启动时 SHALL 无条件启动管理面板（Node 独立进程，端口 1314）。
 - R3.2 LinuxQQ 协议端的启停 SHALL 与管理面板的启停相互独立：协议端开关 SHALL NOT 影响面板进程。
-- R3.3 `HULIBOT_PANEL_ONLY` 环境变量分支 SHALL 移除；Shell 不得因该变量而切换为仅面板模式。
+- R3.3 Shell SHALL 保留 `HULIBOT_PANEL_ONLY` 分支供独立面板进程使用，并新增 `HULIBOT_NO_WEBUI` 分支供 QQ 协议端进程跳过其内的 WebUI。
 - R3.4 健康检查 SHALL 继续以面板端口 1314 为判据。
 - R3.5 协议端开启时，系统 SHALL 在面板独立运行的同时按需启动 LinuxQQ 协议端。
 - R3.6 协议端关闭或安装前，QQ 登录与消息收发相关接口 SHALL 返回"协议端未就绪"，面板其余功能 SHALL 正常。

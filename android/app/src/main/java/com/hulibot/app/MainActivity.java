@@ -86,8 +86,6 @@ public class MainActivity extends Activity {
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     static final String KEY_RUNTIME_AUTOSTART = "runtime_autostart";
-    private static final String KEY_HOME_LOG_MODE = "home_log_mode";
-    private static final String[] HOME_LOG_MODE_NAMES = {"全部", "应用运行日志", "机器人运行日志"};
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
     private static final int[] TERMINAL_THEME_BG = {0xFF17181C, 0xFF000000, 0xFF0D1B2A, 0xFF0F1A12};
@@ -153,16 +151,25 @@ public class MainActivity extends Activity {
     private volatile boolean terminalFlushScheduled;
     private volatile boolean terminalStarting;
 
+    private static final int TERM_MODE_SHELL = 0;
+    private static final int TERM_MODE_ASTRBOT = 1;
+    private static final int TERM_MODE_TRSS = 2;
+
     private TextView terminalShellTab;
     private TextView terminalAstrbotTab;
+    private TextView terminalTrssTab;
     private View terminalInputRow;
     private View terminalQuickRow;
-    private boolean terminalLogMode;
+    private int terminalMode = TERM_MODE_SHELL;
     private final StringBuilder astrbotLogBuffer = new StringBuilder();
     private volatile int astrbotLogOffset;
     private String astrbotInstallJobId = "";
     private boolean astrbotLogPolling;
     private boolean astrbotJobFinished = true;
+    private final StringBuilder trssLogBuffer = new StringBuilder();
+    private volatile int trssLogOffset;
+    private boolean trssLogPolling;
+    private int trssLastRenderedLen = -1;
     private int terminalTheme;
     private int terminalBg = Miui.TERMINAL_BG;
     private int terminalFg = Miui.TERMINAL_TEXT;
@@ -190,17 +197,17 @@ public class MainActivity extends Activity {
     private long lastToolsRefresh;
     private MiuiSwitch qqProtocolSwitch;
     private Boolean qqProtocolEnabled;
+    private boolean qqInstalled;
+    private TextView qqInstallButton;
 
     private boolean runtimeAutoStart = true;
     private boolean runtimeRequested;
-    private int homeLogMode;
     private final StringBuilder botLogBuffer = new StringBuilder();
     private SseClient.Subscription botLogSubscription;
     private boolean botLogHistoryLoaded;
     private String botLogToken = "";
     private long lastBotLogSubscribeAt;
     private MiuiSwitch runtimeAutoStartSwitch;
-    private TextView homeLogModeView;
 
     private TextView settingsStatus;
     private TextView settingsElapsed;
@@ -255,11 +262,6 @@ public class MainActivity extends Activity {
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         runtimeAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_RUNTIME_AUTOSTART, true);
-        homeLogMode = getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getInt(KEY_HOME_LOG_MODE, 0);
-        if (homeLogMode < 0 || homeLogMode >= HOME_LOG_MODE_NAMES.length) {
-            homeLogMode = 0;
-        }
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getInt(KEY_TERMINAL_THEME, 0);
         if (terminalTheme < 0 || terminalTheme >= TERMINAL_THEME_BG.length) {
@@ -366,6 +368,7 @@ public class MainActivity extends Activity {
         destroyed = true;
         // 先停掉所有自续的轮询链，避免它们在 Activity 销毁后继续向已关闭的线程池提交任务。
         astrbotLogPolling = false;
+        trssLogPolling = false;
         astrbotJobFinished = true;
         stopBotLogSubscription();
         stopTerminalSession();
@@ -992,13 +995,18 @@ public class MainActivity extends Activity {
         switchRow.setOrientation(LinearLayout.HORIZONTAL);
         switchRow.setGravity(Gravity.CENTER_VERTICAL);
         switchRow.setPadding(Miui.dp(this, 16), 0, Miui.dp(this, 16), Miui.dp(this, 10));
-        terminalShellTab = terminalSessionTab("Shell", true, view -> switchTerminalMode(false));
-        terminalAstrbotTab = terminalSessionTab("AstrBot", false, view -> switchTerminalMode(true));
+        terminalShellTab = terminalSessionTab("Shell", true, view -> switchTerminalMode(TERM_MODE_SHELL));
+        terminalAstrbotTab = terminalSessionTab("AstrBot", false, view -> switchTerminalMode(TERM_MODE_ASTRBOT));
+        terminalTrssTab = terminalSessionTab("云崽", false, view -> switchTerminalMode(TERM_MODE_TRSS));
         LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tabParams.rightMargin = Miui.dp(this, 8);
         switchRow.addView(terminalShellTab, tabParams);
-        switchRow.addView(terminalAstrbotTab, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams tabParams2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabParams2.rightMargin = Miui.dp(this, 8);
+        switchRow.addView(terminalAstrbotTab, tabParams2);
+        switchRow.addView(terminalTrssTab, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(switchRow);
 
@@ -1145,43 +1153,47 @@ public class MainActivity extends Activity {
     }
 
     private void refreshTerminalTabs() {
-        styleTerminalTab(terminalShellTab, !terminalLogMode);
-        styleTerminalTab(terminalAstrbotTab, terminalLogMode);
+        styleTerminalTab(terminalShellTab, terminalMode == TERM_MODE_SHELL);
+        styleTerminalTab(terminalAstrbotTab, terminalMode == TERM_MODE_ASTRBOT);
+        styleTerminalTab(terminalTrssTab, terminalMode == TERM_MODE_TRSS);
     }
 
-    private void switchTerminalMode(boolean logMode) {
-        if (terminalLogMode == logMode) {
-            if (logMode) {
+    private void switchTerminalMode(int mode) {
+        if (terminalMode == mode) {
+            if (mode == TERM_MODE_ASTRBOT) {
                 ensureAstrbotLogPolling();
+            } else if (mode == TERM_MODE_TRSS) {
+                ensureTrssLogPolling();
             }
             return;
         }
-        terminalLogMode = logMode;
+        terminalMode = mode;
         refreshTerminalTabs();
+        boolean logMode = mode != TERM_MODE_SHELL;
         if (terminalInputRow != null) {
             terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
         if (terminalQuickRow != null) {
             terminalQuickRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
-        if (logMode) {
-            if (terminalPlaceholder != null) {
-                terminalPlaceholder.setVisibility(View.GONE);
-            }
-            if (terminalStatusView != null) {
-                terminalStatusView.setText("AstrBot 日志");
-            }
+        // 任一时刻只保留一路日志轮询。
+        if (mode != TERM_MODE_ASTRBOT) stopAstrbotLogPolling();
+        if (mode != TERM_MODE_TRSS) stopTrssLogPolling();
+        if (mode == TERM_MODE_ASTRBOT) {
+            if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
+            if (terminalStatusView != null) terminalStatusView.setText("AstrBot 日志");
             astrbotLastRenderedLen = -1;
             renderAstrbotLog();
             ensureAstrbotLogPolling();
+        } else if (mode == TERM_MODE_TRSS) {
+            if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
+            if (terminalStatusView != null) terminalStatusView.setText("云崽日志");
+            trssLastRenderedLen = -1;
+            renderTrssLog();
+            ensureTrssLogPolling();
         } else {
-            stopAstrbotLogPolling();
-            if (terminalStatusView != null) {
-                terminalStatusView.setText("Debian · proot");
-            }
-            if (terminalOutputView != null) {
-                terminalOutputView.setText(terminalSanitizer.snapshot());
-            }
+            if (terminalStatusView != null) terminalStatusView.setText("Debian · proot");
+            if (terminalOutputView != null) terminalOutputView.setText(terminalSanitizer.snapshot());
             ensureTerminalStarted();
         }
     }
@@ -1193,7 +1205,7 @@ public class MainActivity extends Activity {
         astrbotInstallJobId = jobId;
         astrbotJobFinished = false;
         astrbotLastRenderedLen = -1;
-        switchTerminalMode(true);
+        switchTerminalMode(TERM_MODE_ASTRBOT);
         renderAstrbotLog();
         nav.select(2, true);
     }
@@ -1210,7 +1222,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderAstrbotLog() {
-        if (!terminalLogMode || terminalOutputView == null) {
+        if (terminalMode != TERM_MODE_ASTRBOT || terminalOutputView == null) {
             return;
         }
         String text = astrbotLogBuffer.length() == 0
@@ -1294,8 +1306,11 @@ public class MainActivity extends Activity {
             terminalInput.setTextColor(terminalFg);
         }
         astrbotLastRenderedLen = -1;
-        if (terminalLogMode) {
+        trssLastRenderedLen = -1;
+        if (terminalMode == TERM_MODE_ASTRBOT) {
             renderAstrbotLog();
+        } else if (terminalMode == TERM_MODE_TRSS) {
+            renderTrssLog();
         } else if (terminalOutputView != null) {
             terminalOutputView.setText(terminalSanitizer.snapshot());
         }
@@ -1314,52 +1329,50 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void showHomeLogModePicker() {
-        new AlertDialog.Builder(this)
-                .setTitle("首页日志输出")
-                .setSingleChoiceItems(HOME_LOG_MODE_NAMES, homeLogMode, (dialog, which) -> {
-                    homeLogMode = which;
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                            .putInt(KEY_HOME_LOG_MODE, which).apply();
-                    if (homeLogModeView != null) {
-                        homeLogModeView.setText(HOME_LOG_MODE_NAMES[homeLogMode]);
-                    }
-                    if (homeLogMode == 1) {
-                        stopBotLogSubscription();
-                    }
-                    lastLog = "";
-                    tick();
-                    dialog.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
     /**
-     * 按首页日志模式拼接展示文本：0=全部，1=应用运行日志，2=机器人运行日志。
+     * 首页实时输出：把应用运行日志与机器人运行日志合并为单一时间线。
+     * 应用日志由 RuntimeLog 每行带时间戳；机器人日志来自 SSE/历史日志。
+     * 合并后按行截断到 MAX_LOG_LINES，去掉来源分类标题。
      */
     private String buildHomeLogText(String appLog) {
-        boolean appEmpty = appLog == null || appLog.trim().isEmpty();
-        if (homeLogMode == 1) {
-            return appEmpty ? "等待运行环境输出…" : appLog;
-        }
-        String bot = "";
+        String bot;
         synchronized (botLogBuffer) {
             bot = botLogBuffer.toString();
         }
+        boolean appEmpty = appLog == null || appLog.trim().isEmpty();
         boolean botEmpty = bot.trim().isEmpty();
-        if (homeLogMode == 2) {
-            return botEmpty ? "等待机器人输出…" : bot;
-        }
         if (appEmpty && botEmpty) {
             return "等待运行环境输出…";
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("―― 应用日志 ――\n");
-        sb.append(appEmpty ? "（暂无）" : appLog.trim());
-        sb.append("\n\n―― 机器人日志 ――\n");
-        sb.append(botEmpty ? "（暂无）" : bot.trim());
-        return sb.toString();
+        StringBuilder merged = new StringBuilder();
+        if (!appEmpty) {
+            merged.append(appLog.trim());
+        }
+        if (!botEmpty) {
+            if (merged.length() > 0) {
+                merged.append('\n');
+            }
+            merged.append(bot.trim());
+        }
+        return tailLines(merged.toString(), MAX_LOG_LINES);
+    }
+
+    /** 取文本末尾 maxLines 行，避免首页日志无限增长。 */
+    private static String tailLines(String text, int maxLines) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        int end = text.length();
+        int lines = 0;
+        for (int i = end - 1; i >= 0; i--) {
+            if (text.charAt(i) == '\n') {
+                lines++;
+                if (lines >= maxLines) {
+                    return text.substring(i + 1);
+                }
+            }
+        }
+        return text;
     }
 
     private void updateBotLogSubscription() {
@@ -1464,7 +1477,7 @@ public class MainActivity extends Activity {
     private final Runnable astrbotLogTick = new Runnable() {
         @Override
         public void run() {
-            if (!astrbotLogPolling || !terminalLogMode) {
+            if (!astrbotLogPolling || terminalMode != TERM_MODE_ASTRBOT) {
                 astrbotLogPolling = false;
                 return;
             }
@@ -1522,16 +1535,87 @@ public class MainActivity extends Activity {
         }
     };
 
+    private void renderTrssLog() {
+        if (terminalMode != TERM_MODE_TRSS || terminalOutputView == null) {
+            return;
+        }
+        String text = trssLogBuffer.length() == 0
+                ? "云崽日志\n安装或启动云崽（TRSS-Yunzai）后，运行日志会显示在这里。\n"
+                : trssLogBuffer.toString();
+        if (text.length() == trssLastRenderedLen) {
+            return;
+        }
+        trssLastRenderedLen = text.length();
+        terminalOutputView.setText(coloredLog(text));
+        if (terminalScroll != null) {
+            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private void ensureTrssLogPolling() {
+        if (trssLogPolling) {
+            return;
+        }
+        trssLogPolling = true;
+        handler.post(trssLogTick);
+    }
+
+    private void stopTrssLogPolling() {
+        trssLogPolling = false;
+        handler.removeCallbacks(trssLogTick);
+    }
+
+    private final Runnable trssLogTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!trssLogPolling || terminalMode != TERM_MODE_TRSS) {
+                trssLogPolling = false;
+                return;
+            }
+            submitTools(() -> {
+                try {
+                    JSONObject data = PanelClient.trssLog(resolveWebuiToken(), trssLogOffset);
+                    String text = data.optString("text", "");
+                    int next = data.optInt("next", trssLogOffset);
+                    int size = data.optInt("size", 0);
+                    trssLogOffset = next;
+                    postOnUi(() -> {
+                        if (!text.isEmpty()) {
+                            if (trssLogBuffer.length() > 120000) {
+                                trssLogBuffer.delete(0, trssLogBuffer.length() - 90000);
+                            }
+                            trssLogBuffer.append(text);
+                            renderTrssLog();
+                        } else if (size == 0 && trssLogBuffer.length() == 0) {
+                            trssLogBuffer.append("云崽日志\n云崽未安装或暂无日志，请在设置中安装并启动云崽。\n");
+                            renderTrssLog();
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // 面板未就绪或网络抖动时静默重试，避免刷屏
+                }
+                if (trssLogPolling && !destroyed) {
+                    handler.postDelayed(this, 1200L);
+                }
+            });
+        }
+    };
+
     private void openTerminal() {
         if (terminalHint == null) {
             return;
         }
-        if (terminalLogMode) {
+        if (terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) {
                 terminalPlaceholder.setVisibility(View.GONE);
             }
-            renderAstrbotLog();
-            ensureAstrbotLogPolling();
+            if (terminalMode == TERM_MODE_ASTRBOT) {
+                renderAstrbotLog();
+                ensureAstrbotLogPolling();
+            } else {
+                renderTrssLog();
+                ensureTrssLogPolling();
+            }
             return;
         }
         File rootfs = new File(getFilesDir(), "rootfs");
@@ -1648,7 +1732,7 @@ public class MainActivity extends Activity {
         terminalFlushScheduled = true;
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
-            if (destroyed || terminalOutputView == null || terminalLogMode) {
+            if (destroyed || terminalOutputView == null || terminalMode != TERM_MODE_SHELL) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1700,9 +1784,15 @@ public class MainActivity extends Activity {
     }
 
     private void clearTerminal() {
-        if (terminalLogMode) {
-            astrbotLogBuffer.setLength(0);
-            astrbotLogOffset = 0;
+        if (terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_TRSS) {
+            if (terminalMode == TERM_MODE_ASTRBOT) {
+                astrbotLogBuffer.setLength(0);
+                astrbotLogOffset = 0;
+            } else {
+                trssLogBuffer.setLength(0);
+                trssLogOffset = 0;
+                trssLastRenderedLen = -1;
+            }
             if (terminalOutputView != null) {
                 terminalOutputView.setText("");
             }
@@ -2347,13 +2437,6 @@ public class MainActivity extends Activity {
         glassCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_manage,
                 0xFF3482FF, "终端配色", "调整终端背景色，报错标红、警告标黄、成功标绿",
                 true, view -> showTerminalThemePicker()));
-        glassCard.addView(Miui.divider(this));
-        homeLogModeView = Miui.text(this, HOME_LOG_MODE_NAMES[homeLogMode],
-                14, Miui.TEXT_SECONDARY, false);
-        LinearLayout homeLogRow = Miui.valueRow(this, "首页日志输出", homeLogModeView);
-        homeLogRow.setClickable(true);
-        homeLogRow.setOnClickListener(v -> showHomeLogModePicker());
-        glassCard.addView(homeLogRow);
         column.addView(glassCard);
 
         // 保活 / 权限
@@ -2436,12 +2519,21 @@ public class MainActivity extends Activity {
                 });
         runtimeCard.addView(Miui.divider(this));
         qqProtocolSwitch = addSwitchRow(runtimeCard, "LinuxQQ 协议端",
-                "关闭后只启动管理面板，QQ 登录与消息收发停用；重启运行环境后生效", (view, checked) -> {
+                "开启后启动 QQ 协议端负责登录与消息收发；需先安装，重启运行环境后生效", (view, checked) -> {
                     if (qqProtocolEnabled != null && qqProtocolEnabled == checked) {
+                        return;
+                    }
+                    if (checked && !qqInstalled) {
+                        qqProtocolSwitch.setChecked(false, false);
+                        Toast.makeText(this, "请先点击下方按钮安装 LinuxQQ 协议端", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     applyQqProtocolEnabled(checked);
                 });
+        runtimeCard.addView(Miui.divider(this));
+        qqInstallButton = Miui.pillButton(this, "安装 / 重新安装 LinuxQQ 协议端", false,
+                v -> installQqProtocol());
+        runtimeCard.addView(qqInstallButton);
         runtimeCard.addView(Miui.divider(this));
         runtimeCard.addView(Miui.actionRow(this, android.R.drawable.ic_media_play, 0xFF3482FF,
                 "启动运行环境", "自动启动关闭时，从这里手动拉起运行环境", true,
@@ -2897,11 +2989,14 @@ public class MainActivity extends Activity {
                     try {
                         JSONObject config = PanelClient.hulibotConfig(token);
                         final boolean qqEnabled = config.optBoolean("qqEnabled", true);
+                        final boolean qqInst = config.optBoolean("qqInstalled", false);
                         postOnUi(() -> {
                             qqProtocolEnabled = qqEnabled;
+                            qqInstalled = qqInst;
                             if (qqProtocolSwitch != null) {
-                                qqProtocolSwitch.setChecked(qqEnabled, false);
+                                qqProtocolSwitch.setChecked(qqEnabled && qqInstalled, false);
                             }
+                            restoreQqInstallButton();
                         });
                     } catch (Exception ignored) {
                         // 配置读取失败时保持开关现状
@@ -3428,6 +3523,78 @@ public class MainActivity extends Activity {
         tick();
     }
 
+    /** 安装 LinuxQQ 协议端：面板在线时调用后端安装接口并轮询任务状态。 */
+    private void installQqProtocol() {
+        if (!webLoaded) {
+            Toast.makeText(this, "请先启动运行环境，等待管理面板就绪后再安装", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (qqInstallButton != null) {
+            qqInstallButton.setEnabled(false);
+            qqInstallButton.setText("正在安装 LinuxQQ 协议端…");
+        }
+        submitTools(() -> {
+            try {
+                JSONObject result = PanelClient.installQqProtocol(resolveWebuiToken());
+                String status = result.optString("status", "");
+                String jobId = result.optString("jobId", "");
+                postOnUi(() -> {
+                    if ("running".equals(status) && !jobId.isEmpty()) {
+                        pollQqInstallJob(jobId);
+                    } else {
+                        restoreQqInstallButton();
+                        Toast.makeText(this, "已提交安装任务，请稍后查看结果", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    restoreQqInstallButton();
+                    Toast.makeText(this, "安装失败：" + shortMessage(e), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void pollQqInstallJob(String jobId) {
+        if (destroyed) {
+            return;
+        }
+        submitTools(() -> {
+            try {
+                JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
+                String status = job.optString("status", "");
+                String error = job.optString("error", "");
+                postOnUi(() -> {
+                    if ("running".equals(status)) {
+                        handler.postDelayed(() -> pollQqInstallJob(jobId), 1500L);
+                        return;
+                    }
+                    restoreQqInstallButton();
+                    if ("success".equals(status)) {
+                        qqInstalled = true;
+                        refreshSettings();
+                        Toast.makeText(this, "LinuxQQ 协议端安装完成，重启运行环境后生效", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "LinuxQQ 协议端安装失败："
+                                + (error.isEmpty() ? "未知错误" : error), Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    restoreQqInstallButton();
+                    Toast.makeText(this, "安装状态读取失败：" + shortMessage(e), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void restoreQqInstallButton() {
+        if (qqInstallButton != null) {
+            qqInstallButton.setEnabled(true);
+            qqInstallButton.setText("安装 / 重新安装 LinuxQQ 协议端");
+        }
+    }
+
     /** 保存 LinuxQQ 协议端开关：面板在线走配置接口，离线直接改 hulibot.json。 */
     private void applyQqProtocolEnabled(boolean enabled) {
         qqProtocolEnabled = enabled;
@@ -3549,11 +3716,11 @@ public class MainActivity extends Activity {
                 ready = true;
             }
             // 只有首页需要日志内容，其他页面不必每次读取日志文件
-            if (onHome && homeLogMode != 1 && webLoaded && botLogToken.isEmpty()) {
+            if (onHome && webLoaded && botLogToken.isEmpty()) {
                 // 在后台线程解析面板 token，避免主线程做文件 IO。
                 botLogToken = resolveWebuiToken();
             }
-            String log = onHome && homeLogMode != 2 ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
+            String log = onHome ? RuntimeLog.tail(this, MAX_LOG_LINES) : null;
             handler.post(() -> {
                 ticking = false;
                 if (destroyed) {
@@ -3561,7 +3728,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (onHome) {
-                    if (homeLogMode != 1 && webLoaded) {
+                    if (webLoaded) {
                         updateBotLogSubscription();
                     } else {
                         stopBotLogSubscription();

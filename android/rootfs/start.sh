@@ -86,10 +86,16 @@ start_redis () {
   echo "[hulibot] 已启动本机 Redis（127.0.0.1:6379）" >&2
 }
 
-# LinuxQQ 协议端开关：hulibot.json 里 qqEnabled=false 时只启动管理面板，不启动 QQ。
-# 读取逻辑与面板 HulibotConfig API 保持一致：优先 hulibot.json，
-# 缺失时回退到第一份 hulibot_<uin>.json（多实例软链的权威配置）。
-qq_protocol_enabled () {
+# 管理面板始终由独立 Node 进程常驻提供（端口 1314），与 QQ 协议端解耦。
+# hulibot.json 的 qqEnabled 控制协议端开关，qqInstalled 控制是否已安装；
+# 两者都为 true 时才启动 LinuxQQ。读取逻辑与面板 HulibotConfig API 一致：
+# 优先 hulibot.json，缺失时回退到第一份 hulibot_<uin>.json（多实例软链）。
+QQ_CONFIG=""
+qq_config_path () {
+  if [ -n "$QQ_CONFIG" ]; then
+    echo "$QQ_CONFIG"
+    return
+  fi
   cfg="$HULIBOT_WORKDIR/config/hulibot.json"
   if [ ! -f "$cfg" ]; then
     alt="$(ls "$HULIBOT_WORKDIR"/config/hulibot_*.json 2>/dev/null | sort | head -n 1)"
@@ -97,55 +103,40 @@ qq_protocol_enabled () {
       cfg="$alt"
     fi
   fi
-  [ -f "$cfg" ] || return 0
-  # jq 的 // 运算符会把 false 当空值，不能写 '.qqEnabled // true'；
-  # 直接取值：false 关闭，true/缺失(null)/解析失败(经 || 兜底为 true) 均保持开启。
-  flag="$(jq -r '.qqEnabled' "$cfg" 2>/dev/null || echo true)"
-  if [ "$flag" = "false" ]; then
+  QQ_CONFIG="$cfg"
+  echo "$cfg"
+}
+
+# jq 的 // 会把 false 当空值，故直接 jq -r 取值再比对字符串。
+qq_config_flag () {
+  key="$1"
+  cfg="$(qq_config_path)"
+  [ -f "$cfg" ] || return 1
+  jq -r ".$key" "$cfg" 2>/dev/null || true
+}
+
+qq_should_start () {
+  # qqInstalled 默认 false（未安装不启动）；qqEnabled 默认 true。
+  installed="$(qq_config_flag qqInstalled)"
+  if [ "$installed" != "true" ]; then
+    return 1
+  fi
+  enabled="$(qq_config_flag qqEnabled)"
+  if [ "$enabled" = "false" ]; then
     return 1
   fi
   return 0
 }
 
-if ! qq_protocol_enabled; then
-  start_redis || true
-  echo "[hulibot] LinuxQQ 协议端已关闭，仅启动管理面板（端口 1314）..."
-  export HULIBOT_PANEL_ONLY=1
-  export HULIBOT_DISABLE_MULTI_PROCESS=1
-  exec node /opt/hulibot/shell/hulibot.mjs
-fi
+start_redis || true
 
-# 仅支持带原生发包偏移表的 QQ 版本；首次启动或版本不匹配时重新部署
+echo "[hulibot] 启动独立管理面板（端口 1314）..."
+HULIBOT_PANEL_ONLY=1 HULIBOT_DISABLE_MULTI_PROCESS=1 \
+  node /opt/hulibot/shell/hulibot.mjs &
+PANEL_PID=$!
+
 QQ_VERSION="3.2.34-53644"
 QQ_FAILED_MARKER="$HULIBOT_WORKDIR/.qq-provision-failed"
-QQ_NEED_PROVISION=0
-
-if [ ! -x /opt/QQ/qq ]; then
-  QQ_NEED_PROVISION=1
-elif [ -f /opt/QQ/resources/app/package.json ] && command -v jq >/dev/null 2>&1; then
-  installed="$(jq -r '.version // empty' /opt/QQ/resources/app/package.json 2>/dev/null || true)"
-  if [ "$installed" != "$QQ_VERSION" ]; then
-    echo "[hulibot] 当前 QQ 版本 $installed 不受支持，准备切换到 $QQ_VERSION" >&2
-    QQ_NEED_PROVISION=1
-  fi
-fi
-
-provision_qq () {
-  if [ -f "$QQ_FAILED_MARKER" ]; then
-    last="$(stat -c %Y "$QQ_FAILED_MARKER" 2>/dev/null || echo 0)"
-    now="$(date +%s)"
-    if [ $((now - last)) -lt 600 ]; then
-      echo "[hulibot] QQ 上次下载失败，10 分钟后重试；可在设置中手动重启运行环境" >&2
-      return 1
-    fi
-  fi
-  if /usr/local/bin/provision-qq; then
-    rm -f "$QQ_FAILED_MARKER"
-    return 0
-  fi
-  touch "$QQ_FAILED_MARKER"
-  return 1
-}
 
 # 每次启动都刷新注入到 QQ 的 hulibot Shell。
 # rootfs 升级采用覆盖解压，/opt/QQ 由运行时下载、不随 rootfs 一起更新，
@@ -167,19 +158,42 @@ inject_shell () {
   echo "[hulibot] 已刷新 QQ 内的 hulibot Shell"
 }
 
-if [ "$QQ_NEED_PROVISION" = 1 ]; then
-  if ! provision_qq; then
-    if [ ! -x /opt/QQ/qq ]; then
-      exit 1
+if qq_should_start; then
+  # 版本不匹配时重新部署（仅支持带原生发包偏移表的版本）。
+  QQ_NEED_PROVISION=0
+  if [ ! -x /opt/QQ/qq ]; then
+    QQ_NEED_PROVISION=1
+  elif [ -f /opt/QQ/resources/app/package.json ] && command -v jq >/dev/null 2>&1; then
+    installed="$(jq -r '.version // empty' /opt/QQ/resources/app/package.json 2>/dev/null || true)"
+    if [ "$installed" != "$QQ_VERSION" ]; then
+      echo "[hulibot] 当前 QQ 版本 $installed 不受支持，准备切换到 $QQ_VERSION" >&2
+      QQ_NEED_PROVISION=1
     fi
-    echo "[hulibot] QQ 版本切换失败，继续使用现有版本运行" >&2
+  fi
+  if [ "$QQ_NEED_PROVISION" = 1 ]; then
+    if [ ! -x /usr/local/bin/provision-qq ]; then
+      echo "[hulibot] 未找到 provision-qq，请在设置中安装 LinuxQQ 协议端" >&2
+    else
+      /usr/local/bin/provision-qq || echo "[hulibot] QQ 部署失败，请在设置中重新安装" >&2
+    fi
+  fi
+  if [ -x /opt/QQ/qq ]; then
+    inject_shell
+    echo "[hulibot] 启动 LinuxQQ 协议端（管理面板已在独立进程运行）..."
+    HULIBOT_NO_WEBUI=1 xvfb-run -a --server-args="-screen 0 1280x800x24" \
+      /opt/QQ/qq --no-sandbox --disable-gpu --disable-dev-shm-usage &
+    QQ_PID=$!
+  else
+    echo "[hulibot] LinuxQQ 协议端未安装，请在设置中点击安装；管理面板正常运行" >&2
+  fi
+else
+  installed="$(qq_config_flag qqInstalled)"
+  if [ "$installed" != "true" ]; then
+    echo "[hulibot] LinuxQQ 协议端未安装，首次进入只启动运行环境；请在设置中点击安装" >&2
+  else
+    echo "[hulibot] LinuxQQ 协议端已关闭（qqEnabled=false），管理面板正常运行" >&2
   fi
 fi
 
-inject_shell
-
-start_redis || true
-
-echo "[hulibot] 启动 QQ + WebUI（默认端口 1314）..."
-exec xvfb-run -a --server-args="-screen 0 1280x800x24" \
-  /opt/QQ/qq --no-sandbox --disable-gpu --disable-dev-shm-usage
+# 保持脚本存活：任一子进程退出时 wait 返回，守护服务会按既有逻辑重启运行环境。
+wait

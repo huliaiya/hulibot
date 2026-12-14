@@ -6,9 +6,11 @@ import {
   getAstrBotCredentials,
   getJob,
   getToolsStatus,
+  installQqProtocol,
   installTool,
   loginAstrBot,
   readAstrbotLog,
+  readTrssLog,
   startTool,
   stopTool,
   type ToolId,
@@ -75,6 +77,21 @@ export const GetAstrBotLogHandler: RequestHandler = async (req, res) => {
   const raw = Number(req.query['offset']);
   const offset = Number.isFinite(raw) ? raw : 0;
   return sendSuccess(res, readAstrbotLog(offset));
+};
+
+export const GetTrssLogHandler: RequestHandler = async (req, res) => {
+  const raw = Number(req.query['offset']);
+  const offset = Number.isFinite(raw) ? raw : 0;
+  return sendSuccess(res, readTrssLog(offset));
+};
+
+export const InstallQqProtocolHandler: RequestHandler = async (_, res) => {
+  try {
+    const job = await installQqProtocol();
+    return sendSuccess(res, { jobId: job.id, status: job.status });
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
 };
 
 export const OpenAstrBotHandler: RequestHandler = async (_, res) => {

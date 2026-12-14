@@ -77,9 +77,9 @@ graph TD
 
 ### 3.3 Shell: packages/hulibot-shell/base.ts
 
-- 移除 `HULIBOT_PANEL_ONLY` 分支判断。
-- 新增 `HULIBOT_NO_WEBUI === '1'` 分支：QQ 进程跳过 `InitWebUi`（`base.ts:734`），只做协议端；面板由独立进程提供。
-- 保持 `logSubscription` 写日志文件，供面板 SSE 读取。
+- 保留 `HULIBOT_PANEL_ONLY === '1'` 分支：独立面板进程据此只启动 WebUI、不加载 QQ 原生模块（`start.sh` 给面板进程注入该变量）。
+- 新增 `HULIBOT_NO_WEBUI === '1'` 判断：QQ 进程跳过其内的 `InitWebUi`（`base.ts:734`），只做协议端，避免与独立面板争用 1314。
+- QQ 进程保留 `logSubscription` 与控制台输出；`ProotLauncher` 把两进程 stdout 统一写入 `hulibot.log`，供首页聚合。
 
 ### 3.4 后端: tools_manager.ts / api/Tools.ts / router/Tools.ts
 

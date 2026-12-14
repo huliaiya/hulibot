@@ -28,10 +28,11 @@ export const HulibotConfigSchema = Type.Object({
   packetServer: Type.String({ default: '' }),
   o3HookMode: Type.Number({ default: 0 }),
   autoTimeSync: Type.Boolean({ default: true }),
-  // LinuxQQ 协议端开关：false 时只启动管理面板，不加载 QQ 原生模块与登录流程。
-  // 由 rootfs start.sh 在启动时读取（读原始文件，不走本 schema），App 设置页通过
-  // HulibotConfig API 修改，重启运行环境后生效。
+  // LinuxQQ 协议端开关与安装标志：由 rootfs start.sh 在启动时读取（读原始文件，
+  // 不走本 schema）。qqEnabled 控制已安装协议端是否启动；qqInstalled 标记协议端
+  // 是否已安装，首次进入为 false、只启动运行环境，需通过设置页安装按钮触发安装。
   qqEnabled: Type.Boolean({ default: true }),
+  qqInstalled: Type.Boolean({ default: false }),
   bypass: Type.Optional(BypassOptionsSchema),
 });
 
