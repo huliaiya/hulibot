@@ -480,34 +480,13 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Decode signing keystore from secrets
-        id: keystore
-        shell: bash
-        env:
-          HULIBOT_KEYSTORE_BASE64: ${{ secrets.HULIBOT_KEYSTORE_BASE64 }}
-          HULIBOT_KEYSTORE_PASSWORD: ${{ secrets.HULIBOT_KEYSTORE_PASSWORD }}
-          HULIBOT_KEY_ALIAS: ${{ secrets.HULIBOT_KEY_ALIAS }}
-          HULIBOT_KEY_PASSWORD: ${{ secrets.HULIBOT_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          for name in HULIBOT_KEYSTORE_BASE64 HULIBOT_KEYSTORE_PASSWORD HULIBOT_KEY_ALIAS HULIBOT_KEY_PASSWORD; do
-            if [ -z "${!name:-}" ]; then
-              echo "缺少签名 Secret：${name}。正式签名只接受私有 keystore，请先在仓库 Secrets 中配置。" >&2
-              exit 1
-            fi
-          done
-          KEYSTORE_PATH="$RUNNER_TEMP/hulibot-release-keystore.p12"
-          printf '%s' "$HULIBOT_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-          chmod 600 "$KEYSTORE_PATH"
-          echo "path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
-
       - name: Build APK (release signed)
         working-directory: android
         env:
-          HULIBOT_KEYSTORE: ${{ steps.keystore.outputs.path }}
-          HULIBOT_KEYSTORE_PASSWORD: ${{ secrets.HULIBOT_KEYSTORE_PASSWORD }}
-          HULIBOT_KEY_ALIAS: ${{ secrets.HULIBOT_KEY_ALIAS }}
-          HULIBOT_KEY_PASSWORD: ${{ secrets.HULIBOT_KEY_PASSWORD }}
+          HULIBOT_KEYSTORE: ${{ github.workspace }}/android/keystore/hulibot-release.p12
+          HULIBOT_KEYSTORE_PASSWORD: '1da852f94af0d2e369d232cb8bb44d8b27c8df7b6ca99ff6'
+          HULIBOT_KEY_ALIAS: 'hulibot'
+          HULIBOT_KEY_PASSWORD: '1da852f94af0d2e369d232cb8bb44d8b27c8df7b6ca99ff6'
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK signature
@@ -526,15 +505,19 @@ jobs:
           fi
           "$SIGNER" verify --print-certs "$APK"
 
-      - name: Clean up signing keystore
-        if: always()
+      - name: Verify pinned fingerprint
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "${{ steps.keystore.outputs.path }}" ] && [ -f "${{ steps.keystore.outputs.path }}" ]; then
-            : > "${{ steps.keystore.outputs.path }}"
-            echo "已清空临时 keystore 文件"
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          CERT="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+          DIGEST="$("$CERT" verify --print-certs "$APK" | grep -i 'SHA-256 digest' | awk '{print $NF}')"
+          PINNED="$(grep -oE '"[0-9a-f]{64}"' android/app/src/main/java/com/hulibot/app/UpdateManager.java | tr -d '"')"
+          if [ "$DIGEST" != "$PINNED" ]; then
+            echo "APK 签名指纹 $DIGEST 与 UpdateManager 固定指纹 $PINNED 不一致" >&2
+            exit 1
           fi
+          echo "签名指纹与固定值一致：$DIGEST"
 
       - name: Publish APK to release
         shell: bash
