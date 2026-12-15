@@ -12,6 +12,7 @@ import {
   GetAstrBotCredentialsHandler,
   GetAstrBotLogHandler,
   GetTrssLogHandler,
+  GetGsCoreLogHandler,
   InstallQqProtocolHandler,
   OpenAstrBotHandler,
 } from '../api/Tools';
@@ -22,6 +23,7 @@ router.get('/', GetToolsHandler);
 router.get('/AstrBot/credentials', GetAstrBotCredentialsHandler);
 router.get('/AstrBot/log', GetAstrBotLogHandler);
 router.get('/TRSS/log', GetTrssLogHandler);
+router.get('/GsCore/log', GetGsCoreLogHandler);
 router.post('/qq-protocol/install', InstallQqProtocolHandler);
 router.get('/gsuid-core/register-code', GetGsCoreRegisterCodeHandler);
 router.post('/AstrBot/open', OpenAstrBotHandler);

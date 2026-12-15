@@ -163,10 +163,12 @@ public class MainActivity extends Activity {
     private static final int TERM_MODE_SHELL = 0;
     private static final int TERM_MODE_ASTRBOT = 1;
     private static final int TERM_MODE_TRSS = 2;
+    private static final int TERM_MODE_GSUID = 3;
 
     private TextView terminalShellTab;
     private TextView terminalAstrbotTab;
     private TextView terminalTrssTab;
+    private TextView terminalGsCoreTab;
     private View terminalInputRow;
     private View terminalQuickRow;
     private int terminalMode = TERM_MODE_SHELL;
@@ -179,6 +181,10 @@ public class MainActivity extends Activity {
     private volatile int trssLogOffset;
     private boolean trssLogPolling;
     private int trssLastRenderedLen = -1;
+    private final StringBuilder gsuidLogBuffer = new StringBuilder();
+    private volatile int gsuidLogOffset;
+    private boolean gsuidLogPolling;
+    private int gsuidLastRenderedLen = -1;
     private int terminalTheme;
     private int terminalBg = Miui.TERMINAL_BG;
     private int terminalFg = Miui.TERMINAL_TEXT;
@@ -357,6 +363,7 @@ public class MainActivity extends Activity {
         // 先停掉所有自续的轮询链，避免它们在 Activity 销毁后继续向已关闭的线程池提交任务。
         astrbotLogPolling = false;
         trssLogPolling = false;
+        gsuidLogPolling = false;
         astrbotJobFinished = true;
         stopBotLogSubscription();
         stopTerminalSession();
@@ -1000,6 +1007,7 @@ public class MainActivity extends Activity {
         terminalShellTab = terminalSessionTab("Shell", true, view -> switchTerminalMode(TERM_MODE_SHELL));
         terminalAstrbotTab = terminalSessionTab("AstrBot", false, view -> switchTerminalMode(TERM_MODE_ASTRBOT));
         terminalTrssTab = terminalSessionTab("云崽", false, view -> switchTerminalMode(TERM_MODE_TRSS));
+        terminalGsCoreTab = terminalSessionTab("早柚", false, view -> switchTerminalMode(TERM_MODE_GSUID));
         LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tabParams.rightMargin = Miui.dp(this, 8);
@@ -1008,7 +1016,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tabParams2.rightMargin = Miui.dp(this, 8);
         switchRow.addView(terminalAstrbotTab, tabParams2);
-        switchRow.addView(terminalTrssTab, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams tabParams3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabParams3.rightMargin = Miui.dp(this, 8);
+        switchRow.addView(terminalTrssTab, tabParams3);
+        switchRow.addView(terminalGsCoreTab, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(switchRow);
 
@@ -1158,18 +1170,21 @@ public class MainActivity extends Activity {
         styleTerminalTab(terminalShellTab, terminalMode == TERM_MODE_SHELL);
         styleTerminalTab(terminalAstrbotTab, terminalMode == TERM_MODE_ASTRBOT);
         styleTerminalTab(terminalTrssTab, terminalMode == TERM_MODE_TRSS);
+        styleTerminalTab(terminalGsCoreTab, terminalMode == TERM_MODE_GSUID);
     }
 
     private void switchTerminalMode(int mode) {
         if (terminalMode == mode) {
             if (mode == TERM_MODE_ASTRBOT) {
                 ensureAstrbotLogPolling();
+            } else if (mode == TERM_MODE_GSUID) {
+                ensureGsCoreLogPolling();
             } else if (mode == TERM_MODE_SHELL || mode == TERM_MODE_TRSS) {
                 ensureTerminalStarted();
             }
             return;
         }
-        // 交互终端（Shell/云崽）与日志标签（AstrBot）互斥：从交互模式切到任何其它
+        // 交互终端（Shell/云崽）与日志标签（AstrBot/早柚核心）互斥：从交互模式切到任何其它
         // 模式都要停掉 PTY 会话，避免进程泄漏和切回时输出堆积。
         boolean wasInteractive = terminalMode == TERM_MODE_SHELL || terminalMode == TERM_MODE_TRSS;
         if (wasInteractive) {
@@ -1177,8 +1192,8 @@ public class MainActivity extends Activity {
         }
         terminalMode = mode;
         refreshTerminalTabs();
-        // AstrBot 是纯日志；Shell 与云崽都是可输入指令的交互式终端。
-        boolean logMode = mode == TERM_MODE_ASTRBOT;
+        // AstrBot / 早柚核心是纯日志；Shell 与云崽是带日志的可输入交互终端。
+        boolean logMode = mode == TERM_MODE_ASTRBOT || mode == TERM_MODE_GSUID;
         if (terminalInputRow != null) {
             terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
@@ -1192,17 +1207,24 @@ public class MainActivity extends Activity {
         }
         if (mode != TERM_MODE_ASTRBOT) stopAstrbotLogPolling();
         if (mode != TERM_MODE_TRSS) stopTrssLogPolling();
+        if (mode != TERM_MODE_GSUID) stopGsCoreLogPolling();
         if (mode == TERM_MODE_ASTRBOT) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("AstrBot 日志");
             astrbotLastRenderedLen = -1;
             renderAstrbotLog();
             ensureAstrbotLogPolling();
+        } else if (mode == TERM_MODE_GSUID) {
+            if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
+            if (terminalStatusView != null) terminalStatusView.setText("早柚核心日志");
+            gsuidLastRenderedLen = -1;
+            renderGsCoreLog();
+            ensureGsCoreLogPolling();
         } else if (mode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
-            if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 可输入指令");
+            if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 日志与命令");
             terminalSanitizer.clear();
-            if (terminalOutputView != null) terminalOutputView.setText("云崽交互终端\n工作目录 /data/tools/trss-yunzai。\n输入 node . 启动云崽，node . stop 停止。\n");
+            if (terminalOutputView != null) terminalOutputView.setText("云崽交互终端\n工作目录 /data/tools/trss-yunzai。\n启动后会自动显示云崽日志，也可以直接输入命令（node . 启动、node . stop 停止）。\n");
             ensureTerminalStarted();
         } else {
             if (terminalStatusView != null) terminalStatusView.setText("Debian · proot");
@@ -1321,10 +1343,13 @@ public class MainActivity extends Activity {
         }
         astrbotLastRenderedLen = -1;
         trssLastRenderedLen = -1;
+        gsuidLastRenderedLen = -1;
         if (terminalMode == TERM_MODE_ASTRBOT) {
             renderAstrbotLog();
         } else if (terminalMode == TERM_MODE_TRSS) {
             renderTrssLog();
+        } else if (terminalMode == TERM_MODE_GSUID) {
+            renderGsCoreLog();
         } else if (terminalOutputView != null) {
             terminalOutputView.setText(terminalSanitizer.snapshot());
         }
@@ -1615,6 +1640,72 @@ public class MainActivity extends Activity {
         }
     };
 
+    private void renderGsCoreLog() {
+        if (terminalMode != TERM_MODE_GSUID || terminalOutputView == null) {
+            return;
+        }
+        String text = gsuidLogBuffer.length() == 0
+                ? "早柚核心日志\n安装或启动早柚核心后，运行日志会显示在这里。\n"
+                : gsuidLogBuffer.toString();
+        if (text.length() == gsuidLastRenderedLen) {
+            return;
+        }
+        gsuidLastRenderedLen = text.length();
+        terminalOutputView.setText(coloredLog(text));
+        if (terminalScroll != null) {
+            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private void ensureGsCoreLogPolling() {
+        if (gsuidLogPolling) {
+            return;
+        }
+        gsuidLogPolling = true;
+        handler.post(gsuidLogTick);
+    }
+
+    private void stopGsCoreLogPolling() {
+        gsuidLogPolling = false;
+        handler.removeCallbacks(gsuidLogTick);
+    }
+
+    private final Runnable gsuidLogTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!gsuidLogPolling || terminalMode != TERM_MODE_GSUID) {
+                gsuidLogPolling = false;
+                return;
+            }
+            submitTools(() -> {
+                try {
+                    JSONObject data = PanelClient.gsCoreLog(resolveWebuiToken(), gsuidLogOffset);
+                    String text = data.optString("text", "");
+                    int next = data.optInt("next", gsuidLogOffset);
+                    int size = data.optInt("size", 0);
+                    gsuidLogOffset = next;
+                    postOnUi(() -> {
+                        if (!text.isEmpty()) {
+                            if (gsuidLogBuffer.length() > 120000) {
+                                gsuidLogBuffer.delete(0, gsuidLogBuffer.length() - 90000);
+                            }
+                            gsuidLogBuffer.append(text);
+                            renderGsCoreLog();
+                        } else if (size == 0 && gsuidLogBuffer.length() == 0) {
+                            gsuidLogBuffer.append("早柚核心日志\n早柚核心未启动或暂无日志，请在设置中安装并启动早柚核心。\n");
+                            renderGsCoreLog();
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // 面板未就绪或网络抖动时静默重试，避免刷屏
+                }
+                if (gsuidLogPolling && !destroyed) {
+                    handler.postDelayed(this, 1200L);
+                }
+            });
+        }
+    };
+
     private void openTerminal() {
         if (terminalHint == null) {
             return;
@@ -1625,6 +1716,14 @@ public class MainActivity extends Activity {
             }
             renderAstrbotLog();
             ensureAstrbotLogPolling();
+            return;
+        }
+        if (terminalMode == TERM_MODE_GSUID) {
+            if (terminalPlaceholder != null) {
+                terminalPlaceholder.setVisibility(View.GONE);
+            }
+            renderGsCoreLog();
+            ensureGsCoreLogPolling();
             return;
         }
         File rootfs = new File(getFilesDir(), "rootfs");
@@ -1759,7 +1858,8 @@ public class MainActivity extends Activity {
         terminalFlushScheduled = true;
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
-            if (destroyed || terminalOutputView == null || terminalMode == TERM_MODE_ASTRBOT) {
+            if (destroyed || terminalOutputView == null
+                    || terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_GSUID) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1814,6 +1914,15 @@ public class MainActivity extends Activity {
         if (terminalMode == TERM_MODE_ASTRBOT) {
             astrbotLogBuffer.setLength(0);
             astrbotLogOffset = 0;
+            if (terminalOutputView != null) {
+                terminalOutputView.setText("");
+            }
+            return;
+        }
+        if (terminalMode == TERM_MODE_GSUID) {
+            gsuidLogBuffer.setLength(0);
+            gsuidLogOffset = 0;
+            gsuidLastRenderedLen = -1;
             if (terminalOutputView != null) {
                 terminalOutputView.setText("");
             }

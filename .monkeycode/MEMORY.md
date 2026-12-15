@@ -266,3 +266,12 @@ Entries discovered by the Agent during task execution should follow this format:
    - Web 控制台地址 http://127.0.0.1:8765/app；首次启动/安装脚本会生成 data/config.json，REGISTER_CODE 即 WebConsole 管理员注册码；后端接口 GET /Tools/gsuid-core/register-code 返回 {installed, initialized, path, code}
    - 通过 Tools 通用任务接口安装（POST /Tools/gsuid-core/install）与启停（start/stop）；安装时自动通过 uv python install 3.13 + uv sync 拉取依赖并初始化配置文件，拉取失败会回退 GitHub/PyPI 镜像
    - App 设置页“早柚核心”卡片包含安装/启动/停止、查看注册码（可复制）、随运行环境自动启动开关（偏好键 gsuid_autostart，默认关闭）；原生面板“工具”页同步展示早柚核心与查看注册码入口
+
+[Project Knowledge Summary]
+- Date: 2026-12-15
+- Context: v1.0.40 优化云崽终端日志、新增早柚核心终端日志标签与实例登录入口
+- Category: Architecture
+- Instructions:
+   - 云崽终端标签（ProotLauncher.startTrssShell）在 PTY 内先 `tail -n 80 -F logs/trss.log` 再 `exec /bin/bash -i`，同时显示后端启动的云崽日志并保留命令输入
+   - 早柚核心终端标签为纯日志轮询模式（GET /Tools/GsCore/log?offset=），读取 /data/tools/gsuid-core/data/logs/service.log（启动命令重定向的 stdout/stderr）
+   - 原生面板实例页的登录按钮打开内置 WebView 登录页：当前实例 `/webui/qq_login`，其它实例 `/webui/qq_login?instance=<name>`（前端自动走后端 /Instances/Proxy 代理），复用扫码/快速登录/密码登录完整流程

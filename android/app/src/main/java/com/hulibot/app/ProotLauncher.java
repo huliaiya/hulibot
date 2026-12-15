@@ -57,11 +57,15 @@ final class ProotLauncher {
     }
 
     /**
-     * 在云崽目录启动一个可交互的 bash（带 PTY），用户可输入 node . 等命令操作云崽。
+     * 在云崽目录启动一个可交互的 bash（带 PTY），同时后台跟随 logs/trss.log：
+     * 无论云崽是从设置页启动还是终端里输入 node . 启动，都能看到运行日志，
+     * 并保留输入命令的能力。
      */
     static Process startTrssShell(Context context, File rootfs) throws IOException {
+        String command = "cd /data/tools/trss-yunzai && mkdir -p logs && touch logs/trss.log"
+                + " && (tail -n 80 -F logs/trss.log 2>/dev/null &) ; exec /bin/bash -i";
         List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "xterm-256color",
-                Arrays.asList("/usr/bin/script", "-qefc", "/bin/bash -i", "/dev/null"));
+                Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
         return startProcess(context, cmd);
     }
 

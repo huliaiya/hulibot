@@ -430,6 +430,11 @@ export function readTrssLog (offset: number, maxBytes = 32000): AstrbotLogChunk 
   return readLogChunk(join(TRSS_DIR, 'logs', 'trss.log'), offset, maxBytes);
 }
 
+// 读取早柚核心运行日志增量（启动时 stdout/stderr 重定向到该文件）。
+export function readGsCoreLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
+  return readLogChunk(join(GSCORE_DIR, 'data', 'logs', 'service.log'), offset, maxBytes);
+}
+
 interface AstrbotLoginPayload {
   status?: string;
   message?: string;

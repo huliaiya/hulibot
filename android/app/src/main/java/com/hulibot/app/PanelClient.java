@@ -863,6 +863,11 @@ public final class PanelClient {
         return ToolsClient.get("/Tools/gsuid-core/register-code", token);
     }
 
+    /** 早柚核心运行日志增量。 */
+    public static JSONObject gsCoreLog(String token, long offset) throws IOException {
+        return ToolsClient.get("/Tools/GsCore/log?offset=" + offset, token);
+    }
+
     public static JSONObject astrbotCredentials(String token) throws IOException {
         return ToolsClient.get("/Tools/AstrBot/credentials", token);
     }

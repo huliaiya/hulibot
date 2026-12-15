@@ -2,6 +2,7 @@ package com.hulibot.app.panel;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.net.Uri;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -15,6 +16,9 @@ import com.hulibot.app.ui.MiuiSwitch;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 机器人实例页。
@@ -115,24 +119,43 @@ public final class InstancesPage implements PanelPage {
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setPadding(Miui.dp(context, 18), Miui.dp(context, 14),
                 Miui.dp(context, 18), Miui.dp(context, 16));
+        List<TextView> actions = new ArrayList<>();
+        // 每个实例都提供登录入口：打开内置浏览器里的 hulibot 登录页（扫码/快速登录/密码登录）。
+        actions.add(PanelUi.pillButton(context, "登录", !loggedIn,
+                v -> login(host, instance)));
         if (running) {
+            actions.add(PanelUi.pillButton(context, "停止", false,
+                    v -> confirmStop(host, name)));
             if (!current) {
-                buttons.addView(PanelUi.pillButton(context, "停止", false,
-                        v -> confirmStop(host, name)), weight(context, true, false));
-                buttons.addView(PanelUi.pillButton(context, "删除", false,
-                        v -> confirmRemove(host, name)), weight(context, false, true));
-            } else {
-                buttons.addView(PanelUi.pillButton(context, "停止", false,
-                        v -> confirmStop(host, name)), weight(context, true, true));
+                actions.add(PanelUi.pillButton(context, "删除", false,
+                        v -> confirmRemove(host, name)));
             }
         } else {
-            buttons.addView(PanelUi.pillButton(context, "启动", true,
-                    v -> start(host, name)), weight(context, true, false));
-            buttons.addView(PanelUi.pillButton(context, "删除", false,
-                    v -> confirmRemove(host, name)), weight(context, false, true));
+            actions.add(PanelUi.pillButton(context, "启动", true,
+                    v -> start(host, name)));
+            actions.add(PanelUi.pillButton(context, "删除", false,
+                    v -> confirmRemove(host, name)));
+        }
+        for (int i = 0; i < actions.size(); i++) {
+            buttons.addView(actions.get(i),
+                    weight(context, i == 0, i == actions.size() - 1));
         }
         card.addView(buttons);
         return card;
+    }
+
+    private void login(PanelHost host, JSONObject instance) {
+        if (!instance.optBoolean("running", false)) {
+            host.toast("实例未运行，请先启动实例后再登录");
+            return;
+        }
+        String name = instance.optString("name", "");
+        boolean current = instance.optBoolean("current", false);
+        if (current) {
+            host.openWebPanel("/webui/qq_login");
+        } else {
+            host.openWebPanel("/webui/qq_login?instance=" + Uri.encode(name));
+        }
     }
 
     private static LinearLayout.LayoutParams weight(Context context, boolean first, boolean last) {

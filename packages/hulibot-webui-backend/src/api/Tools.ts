@@ -13,6 +13,7 @@ import {
   installTool,
   loginAstrBot,
   readAstrbotLog,
+  readGsCoreLog,
   readTrssLog,
   startTool,
   stopTool,
@@ -106,6 +107,12 @@ export const GetTrssLogHandler: RequestHandler = async (req, res) => {
   const raw = Number(req.query['offset']);
   const offset = Number.isFinite(raw) ? raw : 0;
   return sendSuccess(res, readTrssLog(offset));
+};
+
+export const GetGsCoreLogHandler: RequestHandler = async (req, res) => {
+  const raw = Number(req.query['offset']);
+  const offset = Number.isFinite(raw) ? raw : 0;
+  return sendSuccess(res, readGsCoreLog(offset));
 };
 
 export const InstallQqProtocolHandler: RequestHandler = async (_, res) => {
