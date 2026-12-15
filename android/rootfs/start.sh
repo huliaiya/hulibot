@@ -86,9 +86,10 @@ start_redis () {
   echo "[hulibot] 已启动本机 Redis（127.0.0.1:6379）" >&2
 }
 
-# 管理面板始终由独立 Node 进程常驻提供（端口 1314），与 QQ 协议端解耦。
+# 管理面板默认随 QQ 协议端同进程启动（登录态为进程内单例，跨进程会失效）。
 # hulibot.json 的 qqEnabled 控制协议端开关，qqInstalled 控制是否已安装；
-# 两者都为 true 时才启动 LinuxQQ。读取逻辑与面板 HulibotConfig API 一致：
+# 两者都为 true 且 QQ 可执行时才启动 LinuxQQ；关闭或未安装时由独立 Node 面板兜底。
+# 读取逻辑与面板 HulibotConfig API 一致：
 # 优先 hulibot.json，缺失时回退到第一份 hulibot_<uin>.json（多实例软链）。
 QQ_CONFIG=""
 qq_config_path () {
@@ -133,10 +134,10 @@ qq_should_start () {
 
 start_redis || true
 
-echo "[hulibot] 启动独立管理面板（端口 1314）..."
-HULIBOT_PANEL_ONLY=1 HULIBOT_DISABLE_MULTI_PROCESS=1 \
-  node /opt/hulibot/shell/hulibot.mjs &
-PANEL_PID=$!
+# 协议端开启且已安装时，管理面板由 QQ 进程内的 Shell 启动（登录回调与面板同进程，
+# 否则二维码/快速登录/登录态跨不了进程）。协议端关闭或未安装时才启动独立 Node 面板。
+PANEL_PID=""
+QQ_PID=""
 
 QQ_VERSION="3.2.34-53644"
 QQ_FAILED_MARKER="$HULIBOT_WORKDIR/.qq-provision-failed"
@@ -174,20 +175,36 @@ if qq_should_start; then
     fi
   fi
   if [ "$QQ_NEED_PROVISION" = 1 ]; then
-    if [ ! -x /usr/local/bin/provision-qq ]; then
-      echo "[hulibot] 未找到 provision-qq，请在设置中安装 LinuxQQ 协议端" >&2
-    else
-      /usr/local/bin/provision-qq || echo "[hulibot] QQ 部署失败，请在设置中重新安装" >&2
+    if [ -f "$QQ_FAILED_MARKER" ]; then
+      last_fail="$(stat -c %Y "$QQ_FAILED_MARKER" 2>/dev/null || echo 0)"
+      now="$(date +%s)"
+      if [ $((now - last_fail)) -lt 21600 ]; then
+        echo "[hulibot] QQ 上次部署失败，6 小时内不自动重试；请在设置中手动安装" >&2
+        QQ_NEED_PROVISION=0
+      fi
+    fi
+    if [ "$QQ_NEED_PROVISION" = 1 ]; then
+      if [ ! -x /usr/local/bin/provision-qq ]; then
+        echo "[hulibot] 未找到 provision-qq，请在设置中安装 LinuxQQ 协议端" >&2
+      elif /usr/local/bin/provision-qq; then
+        rm -f "$QQ_FAILED_MARKER" 2>/dev/null || true
+      else
+        touch "$QQ_FAILED_MARKER" 2>/dev/null || true
+        echo "[hulibot] QQ 部署失败，6 小时内不自动重试；请在设置中重新安装" >&2
+      fi
     fi
   fi
   if [ -x /opt/QQ/qq ]; then
     inject_shell
-    echo "[hulibot] 启动 LinuxQQ 协议端（管理面板已在独立进程运行）..."
-    HULIBOT_NO_WEBUI=1 xvfb-run -a --server-args="-screen 0 1280x800x24" \
+    echo "[hulibot] 启动 LinuxQQ 协议端（管理面板在 QQ 进程内启动）..."
+    xvfb-run -a --server-args="-screen 0 1280x800x24" \
       /opt/QQ/qq --no-sandbox --disable-gpu --disable-dev-shm-usage &
     QQ_PID=$!
   else
-    echo "[hulibot] LinuxQQ 协议端未安装，请在设置中点击安装；管理面板正常运行" >&2
+    echo "[hulibot] LinuxQQ 协议端未安装，启动独立管理面板；请在设置中点击安装" >&2
+    HULIBOT_PANEL_ONLY=1 HULIBOT_DISABLE_MULTI_PROCESS=1 \
+      node /opt/hulibot/shell/hulibot.mjs &
+    PANEL_PID=$!
   fi
 else
   installed="$(qq_config_flag qqInstalled || true)"
@@ -196,11 +213,18 @@ else
   else
     echo "[hulibot] LinuxQQ 协议端已关闭（qqEnabled=false），管理面板正常运行" >&2
   fi
+  HULIBOT_PANEL_ONLY=1 HULIBOT_DISABLE_MULTI_PROCESS=1 \
+    node /opt/hulibot/shell/hulibot.mjs &
+  PANEL_PID=$!
 fi
 
 # 保持脚本存活：面板（以及可选的 QQ）在后台运行时 wait 会持续等待。
-# 用循环兜底，避免 wait 被信号中断时脚本意外退出触发上层重启。
+# QQ 进程内跑面板时 PANEL_PID 为空，改等 QQ_PID；用循环兜底避免信号中断退出。
 while :; do
-  wait "$PANEL_PID" 2>/dev/null || true
+  if [ -n "$PANEL_PID" ]; then
+    wait "$PANEL_PID" 2>/dev/null || true
+  elif [ -n "$QQ_PID" ]; then
+    wait "$QQ_PID" 2>/dev/null || true
+  fi
   sleep 1
 done

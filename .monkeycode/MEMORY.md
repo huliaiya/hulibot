@@ -246,3 +246,13 @@ Entries discovered by the Agent during task execution should follow this format:
    - Shell/降级 shell 默认工作目录由 /data 改为 /（Debian 根目录）
    - 设置页“保活与权限”卡片新增“权限检查”行（permissionCheckStatus + showPermissionCheckDialog）：汇总通知/所有文件访问/电池优化/Root-Shizuku/安装未知应用状态，可一键申请所有文件访问、通知权限；refreshSettings 与 onResume 刷新状态
 
+[Project Knowledge Summary]
+- Date: 2026-12-15
+- Context: v1.0.37 修复审查发现的回归与缺陷（面板同进程、安装路径、终端/权限/签到/日志）
+- Category: Architecture
+- Instructions:
+   - 登录态是 hulibot-webui-backend/helper/Data.ts 的进程内内存单例，面板必须与 QQ 协议端同进程：start.sh 在 qqInstalled && qqEnabled 且 /opt/QQ/qq 可执行时启动 LinuxQQ（面板由 QQ 进程内 InitWebUi 启动），仅关闭/未安装时用 HULIBOT_PANEL_ONLY=1 独立 Node 面板；不再注入 HULIBOT_NO_WEBUI
+   - 本地重打 rootfs 资产时 /opt/hulibot/shell 必须带 node_modules（ws 8.18.3 + express 5.1.0 及传递依赖，可从 /tmp/opencode/rootfs-rebuild/shellnew/node_modules 复制），否则 hulibot.mjs 启动即 ERR_MODULE_NOT_FOUND；CI 由 Dockerfile.android 的 pnpm install 自动满足
+   - 协议端失败部署写 .qq-provision-failed 标记，6 小时内不自动重试（与 AstrBot 升级失败节流一致）；install-only 解压失败不得再展示“运行环境已安装”
+   - 等级加速（/qqsign/run、定时器、#等级加速 指令）共用 runLevelAccelerationOnce in-flight Promise 去重
+

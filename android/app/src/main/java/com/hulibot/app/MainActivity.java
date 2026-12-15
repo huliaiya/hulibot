@@ -153,6 +153,9 @@ public class MainActivity extends Activity {
     private final TerminalSanitizer terminalSanitizer = new TerminalSanitizer();
     private volatile boolean terminalFlushScheduled;
     private volatile boolean terminalStarting;
+    // 终端启动代次：切换标签/停止会话时递增，避免旧的后台启动线程把已废弃进程
+    // 重新挂到 terminalProcess 上造成双进程与输出串台。
+    private volatile int terminalStartSeq;
 
     private static final int TERM_MODE_SHELL = 0;
     private static final int TERM_MODE_ASTRBOT = 1;
@@ -205,8 +208,8 @@ public class MainActivity extends Activity {
     private static final int PENDING_TOOL_ASTRBOT_INSTALL = 1;
     private static final int PENDING_TOOL_TRSS_INSTALL = 2;
     private int pendingToolAction = PENDING_TOOL_NONE;
-    // “只重启运行环境”时抑制本轮工具自启，避免连带启动 AstrBot/云崽。
-    private boolean suppressToolAutoStart;
+    // “只重启运行环境”后一段时间内抑制工具自启，覆盖面板启动/波动窗口。
+    private long suppressToolAutoStartUntil;
     private long lastToolsRefresh;
     private MiuiSwitch qqProtocolSwitch;
     private Boolean qqProtocolEnabled;
@@ -1146,9 +1149,10 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        // 交互终端（Shell/云崽）与日志标签（AstrBot）互斥：切换时停掉旧的会话与轮询。
+        // 交互终端（Shell/云崽）与日志标签（AstrBot）互斥：从交互模式切到任何其它
+        // 模式都要停掉 PTY 会话，避免进程泄漏和切回时输出堆积。
         boolean wasInteractive = terminalMode == TERM_MODE_SHELL || terminalMode == TERM_MODE_TRSS;
-        if (wasInteractive && (mode == TERM_MODE_SHELL || mode == TERM_MODE_TRSS)) {
+        if (wasInteractive) {
             stopTerminalSession();
         }
         terminalMode = mode;
@@ -1631,13 +1635,15 @@ public class MainActivity extends Activity {
             return;
         }
         terminalStarting = true;
+        final int mySeq = ++terminalStartSeq;
         final boolean trssMode = terminalMode == TERM_MODE_TRSS;
         if (terminalStatusView != null) {
             terminalStatusView.setText(trssMode ? "正在连接云崽终端…" : "正在连接本地终端…");
         }
         new Thread(() -> {
+            Process process = null;
             try {
-                Process process = trssMode
+                process = trssMode
                         ? ProotLauncher.startTrssShell(this, rootfs)
                         : ProotLauncher.startShell(this, rootfs);
                 try {
@@ -1651,7 +1657,13 @@ public class MainActivity extends Activity {
                 }
                 final Process active = process;
                 OutputStream stdin = active.getOutputStream();
+                final int seq = mySeq;
                 postOnUi(() -> {
+                    if (seq != terminalStartSeq) {
+                        // 期间已切换标签/停止会话：丢弃这个过期进程。
+                        active.destroy();
+                        return;
+                    }
                     terminalProcess = active;
                     terminalStdin = stdin;
                     terminalStarting = false;
@@ -1668,11 +1680,18 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                 });
-                terminalReader = new Thread(() -> drainTerminal(active), "hulibot-terminal");
-                terminalReader.setDaemon(true);
-                terminalReader.start();
+                if (seq == mySeq) {
+                    terminalReader = new Thread(() -> drainTerminal(active), "hulibot-terminal");
+                    terminalReader.setDaemon(true);
+                    terminalReader.start();
+                }
             } catch (Exception e) {
+                final Process toDestroy = process;
                 postOnUi(() -> {
+                    if (mySeq != terminalStartSeq) {
+                        if (toDestroy != null) toDestroy.destroy();
+                        return;
+                    }
                     terminalStarting = false;
                     if (terminalStatusView != null) {
                         terminalStatusView.setText("连接失败");
@@ -1796,6 +1815,8 @@ public class MainActivity extends Activity {
     }
 
     private void stopTerminalSession() {
+        terminalStartSeq++;
+        terminalStarting = false;
         OutputStream stdin = terminalStdin;
         terminalStdin = null;
         if (stdin != null) {
@@ -3344,12 +3365,10 @@ public class MainActivity extends Activity {
 
     /** 面板就绪后统一处理：工具自启 + 首次解压后待执行的安装动作。 */
     private void onWebReady() {
-        if (!suppressToolAutoStart) {
+        if (System.currentTimeMillis() >= suppressToolAutoStartUntil) {
             maybeAutoStartAstrBot();
             maybeAutoStartTrss();
         }
-        // 抑制只作用于本次重启的这一轮面板就绪。
-        suppressToolAutoStart = false;
         int action = pendingToolAction;
         if (action != PENDING_TOOL_NONE) {
             pendingToolAction = PENDING_TOOL_NONE;
@@ -4005,8 +4024,9 @@ public class MainActivity extends Activity {
         lastHealthProbeAt = 0L;
         astrbotAutoStarted = false;
         trssAutoStarted = false;
-        // 本次重启只拉起运行环境与面板，不连带启动 AstrBot/云崽等工具。
-        suppressToolAutoStart = true;
+        // 本次重启只拉起运行环境与面板，5 分钟内不连带启动 AstrBot/云崽等工具
+        // （覆盖面板启动与短暂波动窗口）。
+        suppressToolAutoStartUntil = System.currentTimeMillis() + 5 * 60 * 1000L;
         pendingToolAction = PENDING_TOOL_NONE;
         lastToolsRefresh = 0;
         ToolsClient.resetCredential();
@@ -4097,13 +4117,33 @@ public class MainActivity extends Activity {
     }
 
     private void showPermissionCheckDialog() {
-        String title = "权限检查";
         String msg = permissionCheckSummary();
+        final String[] actions = {"申请所有文件访问", "申请通知权限",
+                "开启忽略电池优化", "开启安装未知应用（应用更新）"};
         new AlertDialog.Builder(this)
-                .setTitle(title)
+                .setTitle("权限检查")
                 .setMessage(msg)
-                .setPositiveButton("申请所有文件访问", (d, w) -> requestAllFilesAccess())
-                .setNeutralButton("申请通知权限", (d, w) -> requestNotificationPermission())
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        requestAllFilesAccess();
+                    } else if (which == 1) {
+                        requestNotificationPermission();
+                    } else if (which == 2) {
+                        requestIgnoreBatteryOptimizations();
+                    } else if (which == 3) {
+                        if (!UpdateManager.canInstall(this)) {
+                            try {
+                                Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                                intent.setData(Uri.parse("package:" + getPackageName()));
+                                startActivity(intent);
+                            } catch (Throwable ignored) {
+                                Toast.makeText(this, "请到系统设置中开启安装未知应用权限", Toast.LENGTH_SHORT).show();
+                            }
+                        } else {
+                            Toast.makeText(this, "安装未知应用权限已授予", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
                 .setNegativeButton("关闭", null)
                 .show();
     }

@@ -112,6 +112,7 @@ public final class UpdateManager {
             return;
         }
         running = true;
+        cancelled = false;
         final String current = currentVersion();
         status(callback, "正在检查更新…");
 

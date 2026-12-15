@@ -143,6 +143,7 @@ public class HulibotService extends Service {
 
     private void bootRuntime(final boolean installOnly) {
         File rootfs = new File(getFilesDir(), "rootfs");
+        boolean installFailed = false;
         try {
             File marker = new File(rootfs, ".installed");
             File versionFile = new File(rootfs, ".version");
@@ -171,6 +172,7 @@ public class HulibotService extends Service {
                 RuntimeLog.append(this, "[service] 检测到已安装的内置环境");
             }
         } catch (Throwable t) {
+            installFailed = true;
             status = "启动失败：" + t.getMessage();
             RuntimeLog.append(this, "[service] fatal: " + t);
             for (StackTraceElement el : t.getStackTrace()) {
@@ -182,9 +184,14 @@ public class HulibotService extends Service {
         // 首次进入的"仅安装模式"：只解压运行环境，不拉 proot、不启动面板、
         // 不安装 QQ 协议端。面板由用户点首页"打开面板"时按需拉起。
         if (installOnly) {
-            setStatus(this, "运行环境已安装，可在首页点击「打开面板」启动");
-            RuntimeLog.append(this, "[service] 仅安装模式完成：运行环境已就绪，面板未启动");
-            updateNotification("运行环境已安装");
+            if (!installFailed) {
+                setStatus(this, "运行环境已安装，可在首页点击「打开面板」启动");
+                RuntimeLog.append(this, "[service] 仅安装模式完成：运行环境已就绪，面板未启动");
+                updateNotification("运行环境已安装");
+            } else {
+                RuntimeLog.append(this, "[service] 仅安装模式失败：未写入成功状态");
+                updateNotification("运行环境安装失败");
+            }
             shutdownNow();
             return;
         }

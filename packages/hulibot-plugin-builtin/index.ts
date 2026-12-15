@@ -15,7 +15,7 @@ let grabFnRef: any = null;
 // 否则同一个红包会被多个监听重复处理。
 let msgListenerId: any = null;
 let msgServiceRef: any = null;
-let levelAccelRunning = false;
+let levelAccelInFlight: Promise<any> | null = null;
 const vipLevelCache = new Map<string, any>();
 let vipBlockedUntil = 0;
 
@@ -1675,21 +1675,26 @@ function wfQueryBody (): Buffer {
 }
 
 // 读取 varint，支持最多 10 字节（64 位）；返回 [值, 新偏移]。
+// 用 BigInt 精确累加，避免浮点在 >2^53 时丢精度；负数按无符号 64 位返回其
+// two's-complement 数值（与 qfun 脚本一致，本功能字段均为小正整数）。
 function wfReadVarint (buf: Buffer, pos: number): [number, number] {
-  let result = 0;
-  let shift = 0;
-  while (pos < buf.length && shift < 64) {
+  let result = 0n;
+  let shift = 0n;
+  while (pos < buf.length && shift < 70n) {
     const b = buf[pos++]! & 0xff;
-    result += (b & 0x7f) * Math.pow(2, shift);
+    result |= BigInt(b & 0x7f) << shift;
     if ((b & 0x80) === 0) break;
-    shift += 7;
+    shift += 7n;
   }
-  return [result, pos];
+  const num = result > BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number.MAX_SAFE_INTEGER : Number(result);
+  return [num, pos];
 }
 
 // 解码 protobuf 到 { [field:number]: value|value[] }，字符串按 UTF-8 解析。
-function wfDecode (buf: Buffer): Record<string, any> {
+function wfDecode (buf: Buffer, depth = 0): Record<string, any> {
   const out: Record<string, any> = {};
+  if (depth > 12) return out;
   let pos = 0;
   const add = (key: string, value: any) => {
     if (!(key in out)) { out[key] = value; return; }
@@ -1714,7 +1719,7 @@ function wfDecode (buf: Buffer): Record<string, any> {
       const slice = buf.subarray(pos, pos + size);
       pos += size;
       // 子消息尝试递归解析；解析不出结构则按文本处理。
-      const nested = wfDecodeSafe(slice);
+      const nested = wfDecodeSafe(slice, depth);
       if (nested !== null) add(String(field), nested);
       else {
         const text = slice.toString('utf-8').replace(/\uFFFD/g, '');
@@ -1731,13 +1736,26 @@ function wfDecode (buf: Buffer): Record<string, any> {
   return out;
 }
 
-function wfDecodeSafe (buf: Buffer): Record<string, any> | null {
-  if (!buf.length) return null;
-  // 仅当能解析出合法字段且以合法 tag 开头时才视为子消息。
+function wfDecodeSafe (buf: Buffer, depth = 0): Record<string, any> | null {
+  if (!buf.length || depth > 12) return null;
+  // 可读 UTF-8 文本优先：奖励描述、状态文案等是文本，不能被误解析成 protobuf map。
+  // 判断：解码后几乎无替换字符，且控制字符占比极低。
+  const text = buf.toString('utf-8');
+  let bad = 0;
+  let replacement = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0xFFFD) replacement++;
+    else if (c < 0x20 && c !== 9 && c !== 10 && c !== 13) bad++;
+  }
+  if (replacement === 0 && bad === 0 && text.length > 0) {
+    return null;
+  }
+  // 仅当以合法 tag 开头时才尝试按子消息解析。
   const first = buf[0]! & 0xff;
   if (((first & 7) !== 0 && (first & 7) !== 2 && (first & 7) !== 5 && (first & 7) !== 1)) return null;
   try {
-    const r = wfDecode(buf);
+    const r = wfDecode(buf, depth + 1);
     return Object.keys(r).length ? r : null;
   } catch {
     return null;
@@ -1778,11 +1796,12 @@ function wfCollectStrings (node: any, out: string[]) {
 // 从响应里抽取奖励描述文本。
 function wfRewards (inner: any): string {
   const out: string[] = [];
-  if (inner) wfCollectStrings(inner && inner['3'], out);
-  if (!out.length && inner) wfCollectStrings(inner, out);
-  // 过滤掉纯数字/版本类噪声，保留可读文本
-  const clean = out.filter((s) => /[^\d\s]/.test(s) && !/^[\d.]+$/.test(s));
-  return (clean.length ? clean : out).join(' · ').slice(0, 200);
+  if (inner) wfCollectStrings(inner['3'], out);
+  // 过滤掉纯数字/版本类噪声，保留可读文本。不再兜底抓整个 inner，
+  // 避免把状态文案/版本号当作奖励。
+  const clean = out.filter((s) => /[^\d\s]/.test(s) && !/^[\d.]+$/.test(s)
+      && !/^\d+\.\d+/.test(s));
+  return clean.join(' · ').slice(0, 200);
 }
 
 async function wfSendPacket (ctx, cmd: string, body: Buffer): Promise<Buffer | null> {
@@ -1844,16 +1863,20 @@ async function welfareOidbSign (ctx) {
   const ok2 = Number(inner['2'] || 0) === 1;
   let rewards = wfRewards(inner);
   if (!rewards && todayReward) rewards = todayReward;
-  const failed = String(r['5'] || '').length > 0;
+  // OidbSvcTrpcTcpBase: field 3 = errorCode, field 5 = errorMsg。
+  const errCode = Number(Array.isArray(r['3']) ? r['3'][0] : (r['3'] || 0)) || 0;
+  const errMsg = String(Array.isArray(r['5']) ? r['5'][0] : (r['5'] || ''));
+  const failed = errCode !== 0 || errMsg.length > 0;
 
+  // 先判失败，避免错误响应里的展示文案被当作奖励而误报成功。
+  if (failed && !already && !ok2) {
+    return { status: 'failed', rewards: '', message: '签到失败' + (errMsg ? '：' + errMsg : '（code=' + errCode + '）') };
+  }
   if (already) {
     return { status: 'already', rewards: rewards || '', message: rewards ? ('今日任务已完成，今日奖励：' + rewards) : '今日任务已完成，明天再来' };
   }
-  if (ok2 || rewards.length) {
+  if (ok2) {
     return { status: 'success', rewards: rewards || '奖励已到账', message: '签到成功' + (rewards ? '：' + rewards : '，奖励已到账') };
-  }
-  if (failed) {
-    return { status: 'failed', rewards: '', message: '签到失败，请稍后再试' };
   }
   return { status: 'done', rewards: '', message: '签到完成' };
 }
@@ -1912,6 +1935,16 @@ async function runLevelAcceleration (ctx) {
   }
   writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
   return out;
+}
+
+// 面板/定时器/指令三套入口共用同一趟执行，避免并发重复跑等级任务。
+function runLevelAccelerationOnce (ctx) {
+  if (levelAccelInFlight) return levelAccelInFlight;
+  const p = runLevelAcceleration(ctx).finally(() => {
+    if (levelAccelInFlight === p) levelAccelInFlight = null;
+  });
+  levelAccelInFlight = p;
+  return p;
 }
 
 function formatLevelReport (out) {
@@ -2004,7 +2037,7 @@ function startQqSignLoop (ctx) {
     const today = qqSignDayKey();
     if (String(readRunMark(ctx, 'qqsign-last.json').date || '') === today) return;
     flags.qqSign = true;
-    runLevelAcceleration(ctx)
+    runLevelAccelerationOnce(ctx)
       .then((out) => {
         ctx.logger.info('[等级] 自动任务完成\n' + formatLevelReport(out));
       })
@@ -3515,7 +3548,7 @@ Path: ${ctx.pluginPath}`,
 
   ctx.router.getNoAuth('/qqsign/run', async (_req, res) => {
     try {
-      res.json({ code: 0, data: await runLevelAcceleration(ctx) });
+      res.json({ code: 0, data: await runLevelAccelerationOnce(ctx) });
     } catch (e: any) {
       res.status(500).json({ code: -1, message: String((e && e.message) || e) });
     }
@@ -4629,21 +4662,18 @@ const plugin_onmessage = async (_ctx, event) => {
       await sendMessage(_ctx.actions, event, '只有等级加速指令主人才能触发执行', _ctx.adapterName, _ctx.pluginManager.config);
       return;
     }
-    if (levelAccelRunning) {
+    if (levelAccelInFlight) {
       await sendMessage(_ctx.actions, event, '等级加速正在执行中，请稍后再试', _ctx.adapterName, _ctx.pluginManager.config);
       return;
     }
-    levelAccelRunning = true;
     try {
       await sendMessage(_ctx.actions, event, '收到，开始执行等级加速…', _ctx.adapterName, _ctx.pluginManager.config);
-      const out = await runLevelAcceleration(_ctx);
+      const out = await runLevelAccelerationOnce(_ctx);
       await sendMessage(_ctx.actions, event, formatLevelReport(out), _ctx.adapterName, _ctx.pluginManager.config);
       logger?.info('[等级] 指令触发完成');
     } catch (e: any) {
       logger?.warn('[等级] 指令触发失败', e);
       await sendMessage(_ctx.actions, event, '#等级加速 执行失败：' + ((e && e.message) || e), _ctx.adapterName, _ctx.pluginManager.config);
-    } finally {
-      levelAccelRunning = false;
     }
     return;
   }

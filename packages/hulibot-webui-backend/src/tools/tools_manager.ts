@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { dirname, join } from 'node:path';
 
@@ -280,10 +280,28 @@ export interface AstrbotLogChunk {
   path: string;
 }
 
-// 读取 AstrBot 运行日志增量，供 App 终端窗口轮询展示。
-// offset 为上次读取到的字节位置；文件被截断或轮转时自动回到开头。
-export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
-  const logPath = join(ASTRBOT_DIR, 'logs', 'astrbot.log');
+// 回退末尾不完整的 UTF-8 多字节序列，避免按字节增量切割把汉字切成乱码。
+function trimIncompleteUtf8 (buf: Buffer): number {
+  const len = buf.length;
+  if (len === 0) return 0;
+  let i = len - 1;
+  let continuation = 0;
+  while (i >= 0 && continuation < 3 && (buf[i]! & 0xc0) === 0x80) {
+    i--;
+    continuation++;
+  }
+  if (i < 0) return len;
+  const lead = buf[i]!;
+  let need = 0;
+  if ((lead & 0x80) === 0) need = 1;
+  else if ((lead & 0xe0) === 0xc0) need = 2;
+  else if ((lead & 0xf0) === 0xe0) need = 3;
+  else if ((lead & 0xf8) === 0xf0) need = 4;
+  else return len;
+  return len - i < need ? i : len;
+}
+
+function readLogChunk (logPath: string, offset: number, maxBytes: number): AstrbotLogChunk {
   try {
     const size = statSync(logPath).size;
     let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
@@ -294,9 +312,11 @@ export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChu
     try {
       const buffer = Buffer.alloc(length);
       const read = readSync(fd, buffer, 0, length, start);
+      const raw = buffer.subarray(0, read);
+      const valid = trimIncompleteUtf8(raw);
       return {
-        text: buffer.subarray(0, read).toString('utf8'),
-        next: start + read,
+        text: raw.subarray(0, valid).toString('utf8'),
+        next: start + valid,
         size,
         path: logPath,
       };
@@ -308,32 +328,16 @@ export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChu
   }
 }
 
+// 读取 AstrBot 运行日志增量，供 App 终端窗口轮询展示。
+// offset 为上次读取到的字节位置；文件被截断或轮转时自动回到开头。
+export function readAstrbotLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
+  return readLogChunk(join(ASTRBOT_DIR, 'logs', 'astrbot.log'), offset, maxBytes);
+}
+
 // 读取 TRSS-Yunzai 运行日志增量，供 App 终端"云崽"标签轮询展示。
 // 日志尚未生成（未安装或未启动）时返回空 chunk，不抛错。
 export function readTrssLog (offset: number, maxBytes = 32000): AstrbotLogChunk {
-  const logPath = join(TRSS_DIR, 'logs', 'trss.log');
-  try {
-    const size = statSync(logPath).size;
-    let start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
-    if (start > size) start = 0;
-    const length = Math.min(maxBytes, size - start);
-    if (length <= 0) return { text: '', next: size, size, path: logPath };
-    const fd = openSync(logPath, 'r');
-    try {
-      const buffer = Buffer.alloc(length);
-      const read = readSync(fd, buffer, 0, length, start);
-      return {
-        text: buffer.subarray(0, read).toString('utf8'),
-        next: start + read,
-        size,
-        path: logPath,
-      };
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return { text: '', next: 0, size: 0, path: logPath };
-  }
+  return readLogChunk(join(TRSS_DIR, 'logs', 'trss.log'), offset, maxBytes);
 }
 
 interface AstrbotLoginPayload {
@@ -766,8 +770,6 @@ export async function stopTool (id: ToolId) {
 // LinuxQQ 协议端安装：调用 rootfs 内置的 provision-qq 下载并注入 Shell，
 // 成功后在 hulibot.json 写 qqInstalled=true，供 start.sh 判断是否启动 QQ。
 export async function installQqProtocol () {
-  const workdir = process.env['HULIBOT_WORKDIR'] || '/data';
-  const configPath = join(workdir, 'config', 'hulibot.json');
   return runJob('qq-protocol', 'install', [
     'set -e',
     'if [ ! -x /usr/local/bin/provision-qq ]; then',
@@ -778,15 +780,38 @@ export async function installQqProtocol () {
     'echo "[qq] LinuxQQ 协议端安装完成"',
   ].join('\n'), {
     after: async () => {
+      // 与 HulibotConfig.getHulibotConfigPath 保持一致：hulibot.json 不存在时
+      // 回退到第一份 hulibot_<uin>.json，避免新建 sparse 文件遮蔽已有配置。
+      let target = join(process.env['HULIBOT_WORKDIR'] || '/data', 'config', 'hulibot.json');
+      if (!existsSync(target)) {
+        try {
+          const alt = readdirSync(dirname(target))
+            .filter((f) => /^hulibot_\d+\.json$/.test(f))
+            .sort()[0];
+          if (alt) target = join(dirname(target), alt);
+        } catch {
+          // 目录不存在时忽略
+        }
+      }
       let config: Record<string, unknown> = {};
       try {
-        config = json5.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+        config = json5.parse(readFileSync(target, 'utf8')) as Record<string, unknown>;
       } catch {
         config = {};
       }
       config['qqInstalled'] = true;
-      mkdirSync(dirname(configPath), { recursive: true });
-      writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+      // 软链写到真实目标，保持多实例共用；临时文件 + rename 原子替换。
+      try {
+        if (lstatSync(target).isSymbolicLink()) {
+          target = realpathSync(target);
+        }
+      } catch {
+        // 文件不存在时按普通路径处理
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      const tmp = target + '.tmp';
+      writeFileSync(tmp, JSON.stringify(config, null, 2), 'utf8');
+      renameSync(tmp, target);
     },
   });
 }

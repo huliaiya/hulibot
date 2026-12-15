@@ -651,7 +651,7 @@ export async function NCoreInitShell () {
   handleUncaughtExceptions(logger);
   await applyPendingUpdates(pathWrapper, logger);
 
-  // LinuxQQ 协议端开关（hulibot.json qqEnabled=false 时由 start.sh 注入 HULIBOT_PANEL_ONLY=1）：
+  // 仅面板模式（start.sh 在 qqEnabled=false 或未安装 QQ 时注入 HULIBOT_PANEL_ONLY=1）：
   // 跳过 QQ 原生模块加载与登录流程，只启动管理面板。
   // 面板本身自足：插件/工具（AstrBot、云崽）/终端/文件/日志均可正常使用，
   // 依赖 QQ 登录态的接口（登录、消息、OneBot 网络）会返回未就绪错误。
@@ -731,8 +731,8 @@ export async function NCoreInitShell () {
 
   logger.log('[hulibot] [Core] hulibot.Core Version: ' + hulibotVersion);
   WebUiDataRuntime.setWorkingEnv(HulibotCoreWorkingEnv.Shell);
-  // 面板由 start.sh 的独立 Node 进程常驻提供；QQ 进程只做协议端。
-  // HULIBOT_NO_WEBUI=1 时跳过进程内 WebUI，避免与独立面板争用 1314 端口。
+  // 默认在 QQ 进程内启动面板，登录回调与面板必须同进程（登录态是进程内单例）。
+  // HULIBOT_NO_WEBUI=1 仅用于调试或外部独立面板占用 1314 端口的场景。
   if (process.env['HULIBOT_NO_WEBUI'] !== '1') {
     InitWebUi(logger, pathWrapper, logSubscription, statusHelperSubscription).then().catch(e => logger.logError(e));
   } else {
