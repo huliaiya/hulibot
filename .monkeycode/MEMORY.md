@@ -214,3 +214,14 @@ Entries discovered by the Agent during task execution should follow this format:
    - start.sh 末尾用 `while :; do wait "$PANEL_PID" 2>/dev/null || true; sleep 1; done` 保持存活，避免 wait 被信号中断触发上层重启
    - v1.0.32 起移除外部 VPN/代理拦截：`ProxyGuard.isExternalProxyActive()` 恒返回 false（下层检测保留以便重启用）；`MainActivity` 删除 vpnWatchdog/refreshVpnBlock/shutdownForExternalProxy 及 onCreate 拦截；`HulibotService` 删除 onStartCommand 拦截、startGuardMonitor 监控线程、doHealthCheck 里的代理检查与 guardExecutor 字段；设置页 Clash 文案改为"可与系统 VPN 同时使用"。开 VPN/全局代理时应用不再闪退或退出
 
+[Project Knowledge Summary]
+- Date: 2026-12-14
+- Context: 把 qfun 脚本的"福利签到"并入等级加速
+- Category: Architecture
+- Instructions:
+   - qfun 是 Android QQ hook 框架，插件用 BeanShell（Java 8 语法）编写；文档 https://qfun.store/doc.php （Plugin API.md），API 含 sendMsg/clockIn(群打卡)/getSkey/getPskey/getStweb 等，脚本目录为数据目录下 plugin/，必须文件 main.java + info.prop
+   - 等级加速主逻辑在 `packages/hulibot-plugin-builtin/index.ts` 的 `runLevelAcceleration`，已有 ti.qq.com 每日打卡、浏览领奖、领券、大会员签到、AI 盲盒签、福利积分签到等子任务
+   - 福利签到已并入等级加速：`welfareOidbSign`（index.ts 约 1607 行前）复刻 qfun 的 OIDB 原生包——`wfSignBody`/`wfQueryBody` 手写 protobuf（field1=service id 40602/40601、field4=scene 子消息、field6=版本串 android 9.3.75），经 `ctx.actions.call('send_packet', {cmd:'OidbSvcTrpcTcp.0x9e9a_0'/'0x9e99_0', data:hex, rsp:true}, ...)` 发包，响应 protobuf 解码提取奖励；配置开关 `welfareOidbEnabled` 默认 true
+   - 编码自检：sign body hex 应为 `089abd0210001800220408031000320e616e64726f696420392e332e3735`；仓库 `send_packet` action 直接用传入 cmd 不加工（无需 OidbBase 外壳），底层走 napcore SSO 通道（群打卡同通道，已验证可用）
+   - 内置插件 `dist/index.mjs` 不入库（.gitignore dist/），CI release.yml 用 `pnpm build:plugin-builtin` 重建后打进 Linux 发行包；改插件要让用户拿到需重新走发版流程
+

@@ -4,6 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import net from 'node:net';
 import { promises as dns } from 'node:dns';
+import { gunzipSync } from 'node:zlib';
 
 // ===== 临时诊断：红包 walletElement 探针 =====
 // 目的是拿到红包消息的原始字段，确认后删除。
@@ -1604,8 +1605,261 @@ async function blindBoxPublish (ctx) {
   return { draw, post, deleteAfterHours: 24 };
 }
 
+// ==================== QQ 福利签到（OIDB 原生协议 0x9e9a / 0x9e99） ====================
+// 复刻 qfun 脚本的福利签到：通过 OneBot send_packet 发送 OIDB 原生包。
+// cmd: OidbSvcTrpcTcp.0x9e9a_0（签到）/ OidbSvcTrpcTcp.0x9e99_0（查询今日奖励）
+// body 为裸 protobuf：field1=service id(40602/40601), field4=scene 子消息, field6=版本串。
+const WELFARE_SVC_SIGN = 'OidbSvcTrpcTcp.0x9e9a_0';
+const WELFARE_SVC_QUERY = 'OidbSvcTrpcTcp.0x9e99_0';
+const WELFARE_ID_SIGN = 40602;
+const WELFARE_ID_QUERY = 40601;
+const WELFARE_SCENE = 3;
+const WELFARE_VER = '9.3.75';
+
+function wfVarint (value: number): number[] {
+  let v = value >>> 0;
+  const out: number[] = [];
+  while (true) {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) b |= 0x80;
+    out.push(b);
+    if (v === 0) break;
+  }
+  return out;
+}
+
+function wfTag (field: number, wire: number): number[] {
+  return wfVarint(((field << 3) | wire) >>> 0);
+}
+
+function wfPutInt (field: number, value: number): number[] {
+  return [...wfTag(field, 0), ...wfVarint(value)];
+}
+
+function wfPutBytes (field: number, bytes: number[]): number[] {
+  return [...wfTag(field, 2), ...wfVarint(bytes.length), ...bytes];
+}
+
+function wfUtf8 (s: string): number[] {
+  return Array.from(Buffer.from(s, 'utf-8'));
+}
+
+function wfPutStr (field: number, s: string): number[] {
+  return wfPutBytes(field, wfUtf8(s));
+}
+
+function wfSignBody (): Buffer {
+  // field4 子消息：field1=scene(3), field2=0
+  const inner = [...wfPutInt(1, WELFARE_SCENE), ...wfPutInt(2, 0)];
+  const body = [
+    ...wfPutInt(1, WELFARE_ID_SIGN),
+    ...wfPutInt(2, 0),
+    ...wfPutInt(3, 0),
+    ...wfPutBytes(4, inner),
+    ...wfPutStr(6, 'android ' + WELFARE_VER),
+  ];
+  return Buffer.from(body);
+}
+
+function wfQueryBody (): Buffer {
+  const inner = wfPutInt(1, WELFARE_SCENE);
+  const body = [
+    ...wfPutInt(1, WELFARE_ID_QUERY),
+    ...wfPutInt(2, 0),
+    ...wfPutInt(3, 0),
+    ...wfPutBytes(4, inner),
+    ...wfPutStr(6, 'android ' + WELFARE_VER),
+  ];
+  return Buffer.from(body);
+}
+
+// 读取 varint，支持最多 10 字节（64 位）；返回 [值, 新偏移]。
+function wfReadVarint (buf: Buffer, pos: number): [number, number] {
+  let result = 0;
+  let shift = 0;
+  while (pos < buf.length && shift < 64) {
+    const b = buf[pos++]! & 0xff;
+    result += (b & 0x7f) * Math.pow(2, shift);
+    if ((b & 0x80) === 0) break;
+    shift += 7;
+  }
+  return [result, pos];
+}
+
+// 解码 protobuf 到 { [field:number]: value|value[] }，字符串按 UTF-8 解析。
+function wfDecode (buf: Buffer): Record<string, any> {
+  const out: Record<string, any> = {};
+  let pos = 0;
+  const add = (key: string, value: any) => {
+    if (!(key in out)) { out[key] = value; return; }
+    if (!Array.isArray(out[key])) out[key] = [out[key]];
+    out[key].push(value);
+  };
+  while (pos < buf.length) {
+    const [tag, tagEnd] = wfReadVarint(buf, pos);
+    if (tagEnd === pos) break;
+    pos = tagEnd;
+    const field = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (wire === 0) {
+      const [v, end] = wfReadVarint(buf, pos);
+      pos = end;
+      add(String(field), v);
+    } else if (wire === 2) {
+      const [len, lenEnd] = wfReadVarint(buf, pos);
+      pos = lenEnd;
+      const size = Number(len);
+      if (size < 0 || pos + size > buf.length) break;
+      const slice = buf.subarray(pos, pos + size);
+      pos += size;
+      // 子消息尝试递归解析；解析不出结构则按文本处理。
+      const nested = wfDecodeSafe(slice);
+      if (nested !== null) add(String(field), nested);
+      else {
+        const text = slice.toString('utf-8').replace(/\uFFFD/g, '');
+        add(String(field), text);
+      }
+    } else if (wire === 5) {
+      pos += 4;
+    } else if (wire === 1) {
+      pos += 8;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function wfDecodeSafe (buf: Buffer): Record<string, any> | null {
+  if (!buf.length) return null;
+  // 仅当能解析出合法字段且以合法 tag 开头时才视为子消息。
+  const first = buf[0]! & 0xff;
+  if (((first & 7) !== 0 && (first & 7) !== 2 && (first & 7) !== 5 && (first & 7) !== 1)) return null;
+  try {
+    const r = wfDecode(buf);
+    return Object.keys(r).length ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+function wfUnpack (buf: Buffer): Buffer {
+  if (!buf || !buf.length) return buf;
+  // gzip 魔数 1f 8b
+  if (buf.length >= 2 && (buf[0]! & 0xff) === 0x1f && (buf[1]! & 0xff) === 0x8b) {
+    try {
+      buf = gunzipSync(buf);
+    } catch (_e: any) {}
+  }
+  // 4 字节长度前缀
+  if (buf.length > 4) {
+    const len = ((buf[0]! & 0xff) << 24) | ((buf[1]! & 0xff) << 16) | ((buf[2]! & 0xff) << 8) | (buf[3]! & 0xff);
+    if (len === buf.length || len === buf.length - 4) buf = buf.subarray(4);
+  }
+  return buf;
+}
+
+function wfCollectStrings (node: any, out: string[]) {
+  if (node == null) return;
+  if (typeof node === 'string') {
+    if (node.length) out.push(node);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) wfCollectStrings(item, out);
+    return;
+  }
+  if (typeof node === 'object') {
+    for (const k of Object.keys(node)) wfCollectStrings(node[k], out);
+  }
+}
+
+// 从响应里抽取奖励描述文本。
+function wfRewards (inner: any): string {
+  const out: string[] = [];
+  if (inner) wfCollectStrings(inner && inner['3'], out);
+  if (!out.length && inner) wfCollectStrings(inner, out);
+  // 过滤掉纯数字/版本类噪声，保留可读文本
+  const clean = out.filter((s) => /[^\d\s]/.test(s) && !/^[\d.]+$/.test(s));
+  return (clean.length ? clean : out).join(' · ').slice(0, 200);
+}
+
+async function wfSendPacket (ctx, cmd: string, body: Buffer): Promise<Buffer | null> {
+  try {
+    const hex = body.toString('hex');
+    const resp: any = await ctx.actions.call(
+      'send_packet',
+      { cmd, data: hex, rsp: true },
+      ctx.adapterName,
+      ctx.pluginManager.config
+    );
+    if (typeof resp === 'string' && resp.length) return Buffer.from(resp, 'hex');
+    if (Buffer.isBuffer(resp)) return resp;
+    return null;
+  } catch (e: any) {
+    throw new Error('OIDB 发包失败: ' + String((e && e.message) || e));
+  }
+}
+
+function wfToday (): string {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+}
+
+async function welfareOidbSign (ctx) {
+  // 先查询今日奖励（失败不影响签到主流程）
+  let todayReward = '';
+  try {
+    const qraw = await wfSendPacket(ctx, WELFARE_SVC_QUERY, wfQueryBody());
+    if (qraw) {
+      const r = wfDecode(wfUnpack(qraw));
+      const inner = r['4'];
+      if (inner && typeof inner === 'object') {
+        const list = inner['6'];
+        const arr = Array.isArray(list) ? list : [list];
+        const today = wfToday();
+        for (const item of arr) {
+          if (!item || typeof item !== 'object') continue;
+          if (String(item['2']) !== today) continue;
+          const rew = item['4'];
+          const texts: string[] = [];
+          wfCollectStrings(rew, texts);
+          todayReward = texts.join(' · ').slice(0, 200);
+          break;
+        }
+      }
+    }
+  } catch (_e: any) {}
+
+  const raw = await wfSendPacket(ctx, WELFARE_SVC_SIGN, wfSignBody());
+  if (!raw) throw new Error('签到无响应');
+
+  const r = wfDecode(wfUnpack(raw));
+  if (!Object.keys(r).length) throw new Error('签到响应数据异常');
+
+  const inner = r['4'] && typeof r['4'] === 'object' && !Array.isArray(r['4']) ? r['4'] : {};
+  const already = Number(inner['1'] || 0) === 1;
+  const ok2 = Number(inner['2'] || 0) === 1;
+  let rewards = wfRewards(inner);
+  if (!rewards && todayReward) rewards = todayReward;
+  const failed = String(r['5'] || '').length > 0;
+
+  if (already) {
+    return { status: 'already', rewards: rewards || '', message: rewards ? ('今日任务已完成，今日奖励：' + rewards) : '今日任务已完成，明天再来' };
+  }
+  if (ok2 || rewards.length) {
+    return { status: 'success', rewards: rewards || '奖励已到账', message: '签到成功' + (rewards ? '：' + rewards : '，奖励已到账') };
+  }
+  if (failed) {
+    return { status: 'failed', rewards: '', message: '签到失败，请稍后再试' };
+  }
+  return { status: 'done', rewards: '', message: '签到完成' };
+}
+
 async function runLevelAcceleration (ctx) {
-  const out: any = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null, vipScore: null };
+  const out: any = { sign: null, browse: null, claim: null, benefit: null, bigVip: null, blindBox: null, vipScore: null, welfareOidb: null };
   try {
     out.sign = await qqSignTick(ctx, { force: true });
   } catch (e: any) {
@@ -1647,6 +1901,14 @@ async function runLevelAcceleration (ctx) {
     out.vipScore = await vipScoreSign(ctx);
   } catch (e: any) {
     out.vipScoreError = String((e && e.message) || e);
+  }
+  if (currentConfig.welfareOidbEnabled !== false) {
+    await humanPause(2000, 5000);
+    try {
+      out.welfareOidb = await welfareOidbSign(ctx);
+    } catch (e: any) {
+      out.welfareOidbError = String((e && e.message) || e);
+    }
   }
   writeRunMark(ctx, 'qqsign-last.json', { date: qqSignDayKey() });
   return out;
@@ -1721,6 +1983,13 @@ function formatLevelReport (out) {
     lines.push('福利社：' + (parts.length ? parts.join('，') : '无'));
   } else {
     lines.push('福利社：失败' + (out.vipScoreError ? ' - ' + out.vipScoreError : ''));
+  }
+
+  if (out.welfareOidb) {
+    const w = out.welfareOidb;
+    lines.push('福利签到：' + (w.message || w.status) + (w.rewards ? '（' + w.rewards + '）' : ''));
+  } else if (out.welfareOidbError) {
+    lines.push('福利签到：失败 - ' + out.welfareOidbError);
   }
   return lines.join('\n');
 }
@@ -2670,6 +2939,7 @@ let currentConfig = {
   friendAutoAcceptEnabled: false,
   levelCmdEnabled: false,
   levelAccelCmdOwner: '',
+  welfareOidbEnabled: true,
   // 名片赞
   likeBackAutoEnabled: false,
   likeBackMatchReceived: true,
@@ -3011,6 +3281,7 @@ const plugin_init = async (ctx) => {
     ctx.HulibotConfig.boolean('friendAutoAcceptEnabled', '自动通过好友申请', false, '开启后收到好友申请自动通过，可用于完成「加一位好友」等级任务'),
     ctx.HulibotConfig.boolean('levelCmdEnabled', '启用 #我的等级 指令', false, '开启后群里发送 #我的等级 会查询发送者自己的 QQ 等级'),
     ctx.HulibotConfig.text('levelAccelCmdOwner', '等级加速指令主人', '', '只有该 QQ 号发送 #等级加速 才会执行并回复结果；留空禁用该指令'),
+    ctx.HulibotConfig.boolean('welfareOidbEnabled', '福利签到（OIDB）', true, '等级加速时额外执行 QQ 福利签到（OidbSvcTrpcTcp 0x9e9a），依赖原生发包通道；关闭则跳过'),
     ctx.HulibotConfig.html('<hr style="margin: 16px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);"><h3>名片赞</h3><p>别人给你点赞后自动回赞，也可以每天定时给指定好友点赞。</p>'),
     ctx.HulibotConfig.boolean('likeBackAutoEnabled', '启用自动回赞', false, '开启后每分钟检查新收到的名片赞，并自动回赞'),
     ctx.HulibotConfig.boolean('likeBackMatchReceived', '按对方点赞数等量回赞', true, '开启后别人点几个就回几个，上限由下方数量决定；关闭后固定回赞下方数量'),
