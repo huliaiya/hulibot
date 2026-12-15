@@ -6,6 +6,8 @@ import {
   StartToolHandler,
   StopToolHandler,
   GetToolJobHandler,
+  GetActiveToolJobHandler,
+  CancelToolJobHandler,
   GetAstrBotCredentialsHandler,
   GetAstrBotLogHandler,
   GetTrssLogHandler,
@@ -21,6 +23,9 @@ router.get('/AstrBot/log', GetAstrBotLogHandler);
 router.get('/TRSS/log', GetTrssLogHandler);
 router.post('/qq-protocol/install', InstallQqProtocolHandler);
 router.post('/AstrBot/open', OpenAstrBotHandler);
+// 固定路径必须放在 /job/:jobId 之前，否则 "active" 会被当成 jobId。
+router.get('/job/active', GetActiveToolJobHandler);
+router.post('/job/:jobId/cancel', CancelToolJobHandler);
 router.get('/job/:jobId', GetToolJobHandler);
 router.post('/:id/install', InstallToolHandler);
 router.post('/:id/start', StartToolHandler);

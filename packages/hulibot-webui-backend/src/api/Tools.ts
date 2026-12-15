@@ -3,6 +3,8 @@ import type { RequestHandler } from 'express';
 import { sendError, sendSuccess } from '../utils/response';
 import { createAstrbotSession } from '../tools/astrbot_proxy';
 import {
+  cancelJob,
+  getActiveJobInfo,
   getAstrBotCredentials,
   getJob,
   getToolsStatus,
@@ -65,6 +67,18 @@ export const GetToolJobHandler: RequestHandler = async (req, res) => {
   const job = getJob(req.params['jobId'] || '');
   if (!job) return sendError(res, '任务不存在或已结束');
   return sendSuccess(res, job);
+};
+
+export const GetActiveToolJobHandler: RequestHandler = async (_, res) => {
+  return sendSuccess(res, { job: getActiveJobInfo() });
+};
+
+export const CancelToolJobHandler: RequestHandler = async (req, res) => {
+  try {
+    return sendSuccess(res, cancelJob(req.params['jobId'] || ''));
+  } catch (e) {
+    return sendError(res, `取消安装失败: ${(e as Error).message}`);
+  }
 };
 
 export const GetAstrBotCredentialsHandler: RequestHandler = async (_, res) => {

@@ -3,6 +3,7 @@ package com.hulibot.app.panel;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.text.InputType;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -509,9 +510,9 @@ public final class ConfigPage implements PanelPage {
         Context context = host.context();
         LinearLayout form = PanelUi.card(context);
         EditText oldToken = PanelUi.input(context, "当前令牌");
-        form.addView(oldToken, PanelUi.topMargin(context, 12));
+        form.addView(oldToken, cardFieldParams(context, 14, 0));
         EditText newToken = PanelUi.input(context, "新令牌");
-        form.addView(newToken, PanelUi.topMargin(context, 10));
+        form.addView(newToken, cardFieldParams(context, 10, 0));
         form.addView(PanelUi.noteRow(context,
                 "修改后 App 内的面板令牌会失效，需要同步更新 webui.json。"));
         form.addView(PanelUi.pillButton(context, "保存", true, v -> {
@@ -528,8 +529,18 @@ public final class ConfigPage implements PanelPage {
                 host.toast("令牌已更新，请同步修改 webui.json");
                 host.reload();
             }, error -> host.showError("修改失败：" + error));
-        }));
+        }), cardFieldParams(context, 14, 18));
         body.addView(form);
+    }
+
+    private static LinearLayout.LayoutParams cardFieldParams(Context context, int topDp, int bottomDp) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.leftMargin = Miui.dp(context, 18);
+        params.rightMargin = Miui.dp(context, 18);
+        params.topMargin = Miui.dp(context, topDp);
+        params.bottomMargin = Miui.dp(context, bottomDp);
+        return params;
     }
 
     // ------------------------------------------------------------------

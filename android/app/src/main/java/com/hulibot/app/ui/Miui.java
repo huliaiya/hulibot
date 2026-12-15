@@ -143,6 +143,11 @@ public final class Miui {
         card.setOrientation(LinearLayout.VERTICAL);
         // 毛玻璃卡片：半透明白叠在全局柔光底图上，圆角处保留细高光描边。
         card.setBackground(glassSurface(context, dp(context, CARD_RADIUS)));
+        // 卡片之间统一留出呼吸间距，避免多张卡片/操作行紧贴在一起。
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(context, 12);
+        card.setLayoutParams(params);
         return card;
     }
 
@@ -251,19 +256,29 @@ public final class Miui {
     }
 
     /**
-     * 胶囊按钮：primary 为 MIUI 蓝底白字，次级为浅灰底深字。
+     * 胶囊按钮：primary 为 MIUI 蓝底白字；次级按钮用浅灰蓝底 + 淡蓝描边，
+     * 保证在白色卡片上也有清晰的按钮边界，不会看成普通文字。
      */
     public static TextView pillButton(Context context, String label, boolean primary,
                                       View.OnClickListener listener) {
-        TextView button = text(context, label, 16, primary ? Color.WHITE : TEXT_PRIMARY, false);
+        TextView button = text(context, label, 15, primary ? Color.WHITE : TEXT_PRIMARY, false);
         button.setTypeface(typefaceMedium(context));
         button.setGravity(Gravity.CENTER);
+        button.setIncludeFontPadding(false);
+        button.setSingleLine(true);
+        button.setMinHeight(dp(context, 46));
         float radius = dp(context, 999);
-        GradientDrawable background = primary
-                ? glassAccent(context, radius)
-                : glassSurface(context, radius, 0xECFFFFFF, 0xA8FFFFFF);
-        button.setBackground(ripple(background, primary ? 0x40FFFFFF : 0x1F000000, radius));
-        button.setPadding(dp(context, 16), dp(context, 13), dp(context, 16), dp(context, 13));
+        GradientDrawable background;
+        if (primary) {
+            background = glassAccent(context, radius);
+        } else {
+            background = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0xFFF7F9FC, 0xFFE9EEF5});
+            background.setCornerRadius(radius);
+            background.setStroke(Math.max(1, dp(context, 1)), 0x243482FF);
+        }
+        button.setBackground(ripple(background, primary ? 0x40FFFFFF : 0x1F3482FF, radius));
+        button.setPadding(dp(context, 16), dp(context, 11), dp(context, 16), dp(context, 11));
         button.setOnClickListener(listener);
         return button;
     }

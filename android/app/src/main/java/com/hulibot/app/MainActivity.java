@@ -215,6 +215,10 @@ public class MainActivity extends Activity {
     private Boolean qqProtocolEnabled;
     private boolean qqInstalled;
     private TextView qqInstallButton;
+    private TextView qqCancelButton;
+    private TextView qqLogView;
+    private boolean qqInstallRunning;
+    private String qqInstallJobId = "";
 
     private boolean runtimeAutoStart = true;
     private boolean runtimeRequested;
@@ -2557,7 +2561,29 @@ public class MainActivity extends Activity {
         runtimeCard.addView(Miui.divider(this));
         qqInstallButton = Miui.pillButton(this, "安装 / 重新安装 LinuxQQ 协议端", false,
                 v -> installQqProtocol());
-        runtimeCard.addView(qqInstallButton);
+        LinearLayout.LayoutParams qqInstallParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qqInstallParams.leftMargin = Miui.dp(this, 14);
+        qqInstallParams.rightMargin = Miui.dp(this, 14);
+        qqInstallParams.topMargin = Miui.dp(this, 12);
+        qqInstallParams.bottomMargin = Miui.dp(this, 10);
+        runtimeCard.addView(qqInstallButton, qqInstallParams);
+
+        qqCancelButton = Miui.pillButton(this, "取消安装", false, v -> cancelQqInstall());
+        qqCancelButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams qqCancelParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qqCancelParams.leftMargin = Miui.dp(this, 14);
+        qqCancelParams.rightMargin = Miui.dp(this, 14);
+        qqCancelParams.bottomMargin = Miui.dp(this, 10);
+        runtimeCard.addView(qqCancelButton, qqCancelParams);
+
+        qqLogView = Miui.text(this, "", 11, Miui.TEXT_SECONDARY, false);
+        qqLogView.setPadding(Miui.dp(this, 18), 0, Miui.dp(this, 18), Miui.dp(this, 12));
+        qqLogView.setVisibility(View.GONE);
+        qqLogView.setMaxLines(8);
+        qqLogView.setLineSpacing(0f, 1.12f);
+        runtimeCard.addView(qqLogView);
         runtimeCard.addView(Miui.divider(this));
         runtimeCard.addView(Miui.actionRow(this, android.R.drawable.ic_media_play, 0xFF3482FF,
                 "启动运行环境", "自动启动关闭时，从这里手动拉起运行环境", true,
@@ -2593,13 +2619,13 @@ public class MainActivity extends Activity {
         astrbotStartButton = Miui.pillButton(this, "启动", true, view -> startAstrbot());
         LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        startParams.rightMargin = Miui.dp(this, 6);
+        startParams.rightMargin = Miui.dp(this, 8);
         astrbotButtons.addView(astrbotStartButton, startParams);
 
         astrbotStopButton = Miui.pillButton(this, "停止", false, view -> stopAstrbot());
         LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        stopParams.leftMargin = Miui.dp(this, 6);
+        stopParams.leftMargin = Miui.dp(this, 8);
         astrbotButtons.addView(astrbotStopButton, stopParams);
 
         astrbotCard.addView(Miui.divider(this));
@@ -2655,13 +2681,13 @@ public class MainActivity extends Activity {
         trssStartButton = Miui.pillButton(this, "启动", true, view -> startTrss());
         LinearLayout.LayoutParams trssStartParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        trssStartParams.rightMargin = Miui.dp(this, 6);
+        trssStartParams.rightMargin = Miui.dp(this, 8);
         trssButtons.addView(trssStartButton, trssStartParams);
 
         trssStopButton = Miui.pillButton(this, "停止", false, view -> stopTrss());
         LinearLayout.LayoutParams trssStopParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        trssStopParams.leftMargin = Miui.dp(this, 6);
+        trssStopParams.leftMargin = Miui.dp(this, 8);
         trssButtons.addView(trssStopButton, trssStopParams);
 
         trssCard.addView(Miui.divider(this));
@@ -3036,7 +3062,9 @@ public class MainActivity extends Activity {
                             if (qqProtocolSwitch != null) {
                                 qqProtocolSwitch.setChecked(qqEnabled && qqInstalled, false);
                             }
-                            restoreQqInstallButton();
+                            if (!qqInstallRunning) {
+                                restoreQqInstallButton();
+                            }
                         });
                     } catch (Exception ignored) {
                         // 配置读取失败时保持开关现状
@@ -3662,33 +3690,72 @@ public class MainActivity extends Activity {
         tick();
     }
 
-    /** 安装 LinuxQQ 协议端：面板在线时调用后端安装接口并轮询任务状态。 */
+    /** 安装 LinuxQQ 协议端：面板在线时调用后端接口、显示实时日志并支持取消。 */
     private void installQqProtocol() {
         if (!webLoaded) {
             Toast.makeText(this, "请先启动运行环境，等待管理面板就绪后再安装", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (qqInstallRunning) {
+            Toast.makeText(this, "安装任务正在进行中，请查看下方日志", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        qqInstallRunning = true;
+        qqInstallJobId = "";
         if (qqInstallButton != null) {
             qqInstallButton.setEnabled(false);
-            qqInstallButton.setText("正在安装 LinuxQQ 协议端…");
+            qqInstallButton.setAlpha(0.6f);
+            qqInstallButton.setText("正在提交安装任务…");
         }
+        if (qqCancelButton != null) {
+            qqCancelButton.setVisibility(View.VISIBLE);
+            qqCancelButton.setEnabled(true);
+            qqCancelButton.setAlpha(1f);
+            qqCancelButton.setText("取消安装");
+        }
+        showQqLog("正在提交 LinuxQQ 协议端安装任务…");
         submitTools(() -> {
             try {
                 JSONObject result = PanelClient.installQqProtocol(resolveWebuiToken());
-                String status = result.optString("status", "");
                 String jobId = result.optString("jobId", "");
+                if (jobId.isEmpty()) {
+                    throw new IOException("安装接口未返回任务 ID");
+                }
                 postOnUi(() -> {
-                    if ("running".equals(status) && !jobId.isEmpty()) {
-                        pollQqInstallJob(jobId);
-                    } else {
-                        restoreQqInstallButton();
-                        Toast.makeText(this, "已提交安装任务，请稍后查看结果", Toast.LENGTH_SHORT).show();
+                    if (destroyed) {
+                        return;
                     }
+                    qqInstallJobId = jobId;
+                    if (qqInstallButton != null) {
+                        qqInstallButton.setText("正在安装 LinuxQQ 协议端…");
+                    }
+                    pollQqInstallJob(jobId);
                 });
             } catch (Exception e) {
+                // 已有安装任务时附着到正在运行的任务，展示日志而不是只弹一句失败。
+                JSONObject activeJob = null;
+                try {
+                    JSONObject active = PanelClient.activeToolJob(resolveWebuiToken());
+                    activeJob = active.optJSONObject("job");
+                } catch (Exception ignored) {
+                }
+                final JSONObject existing = activeJob;
                 postOnUi(() -> {
-                    restoreQqInstallButton();
-                    Toast.makeText(this, "安装失败：" + shortMessage(e), Toast.LENGTH_LONG).show();
+                    if (destroyed) {
+                        return;
+                    }
+                    String existingId = existing == null ? "" : existing.optString("id", "");
+                    if (!existingId.isEmpty()) {
+                        qqInstallJobId = existingId;
+                        showQqLog("已有安装任务在运行，已显示该任务日志：\n"
+                                + lastLines(existing.optString("log", ""), 6));
+                        if (qqInstallButton != null) {
+                            qqInstallButton.setText("正在安装（其他任务）…");
+                        }
+                        pollQqInstallJob(existingId);
+                        return;
+                    }
+                    finishQqInstall(false, "安装失败：" + shortMessage(e));
                 });
             }
         });
@@ -3702,34 +3769,103 @@ public class MainActivity extends Activity {
             try {
                 JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
                 String status = job.optString("status", "");
+                String log = job.optString("log", "");
                 String error = job.optString("error", "");
                 postOnUi(() -> {
-                    if ("running".equals(status)) {
-                        handler.postDelayed(() -> pollQqInstallJob(jobId), 1500L);
+                    if (destroyed) {
                         return;
                     }
-                    restoreQqInstallButton();
+                    if (!log.isEmpty()) {
+                        showQqLog(lastLines(log, 8));
+                    }
+                    if ("running".equals(status)) {
+                        handler.postDelayed(() -> pollQqInstallJob(jobId), 1200L);
+                        return;
+                    }
                     if ("success".equals(status)) {
-                        qqInstalled = true;
-                        refreshSettings();
-                        Toast.makeText(this, "LinuxQQ 协议端安装完成，重启运行环境后生效", Toast.LENGTH_SHORT).show();
+                        finishQqInstall(true, "");
                     } else {
-                        Toast.makeText(this, "LinuxQQ 协议端安装失败："
-                                + (error.isEmpty() ? "未知错误" : error), Toast.LENGTH_LONG).show();
+                        String reason = error.isEmpty() ? "未知错误" : error;
+                        if ("已取消".equals(reason)) {
+                            finishQqInstall(false, "LinuxQQ 协议端安装已取消");
+                        } else {
+                            finishQqInstall(false, "LinuxQQ 协议端安装失败：" + reason);
+                        }
                     }
                 });
             } catch (Exception e) {
                 postOnUi(() -> {
-                    restoreQqInstallButton();
-                    Toast.makeText(this, "安装状态读取失败：" + shortMessage(e), Toast.LENGTH_SHORT).show();
+                    if (destroyed) {
+                        return;
+                    }
+                    finishQqInstall(false, "安装状态读取失败：" + shortMessage(e));
                 });
             }
         });
     }
 
+    private void cancelQqInstall() {
+        if (!qqInstallRunning || qqInstallJobId.isEmpty()) {
+            return;
+        }
+        if (qqCancelButton != null) {
+            qqCancelButton.setEnabled(false);
+            qqCancelButton.setText("正在取消…");
+        }
+        final String jobId = qqInstallJobId;
+        submitTools(() -> {
+            try {
+                PanelClient.cancelToolJob(resolveWebuiToken(), jobId);
+                postOnUi(() -> {
+                    showQqLog("已发送取消请求，正在终止安装进程…");
+                    if (qqInstallButton != null) {
+                        qqInstallButton.setText("正在取消安装…");
+                    }
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    if (qqCancelButton != null) {
+                        qqCancelButton.setEnabled(true);
+                        qqCancelButton.setText("取消安装");
+                    }
+                    Toast.makeText(this, "取消失败：" + shortMessage(e), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void finishQqInstall(boolean success, String message) {
+        qqInstallRunning = false;
+        qqInstallJobId = "";
+        if (qqCancelButton != null) {
+            qqCancelButton.setVisibility(View.GONE);
+            qqCancelButton.setEnabled(true);
+            qqCancelButton.setText("取消安装");
+        }
+        restoreQqInstallButton();
+        if (success) {
+            qqInstalled = true;
+            showQqLog("LinuxQQ 协议端安装完成，重启运行环境后生效");
+            Toast.makeText(this, "LinuxQQ 协议端安装完成，重启运行环境后生效", Toast.LENGTH_SHORT).show();
+            lastToolsRefresh = 0;
+        } else {
+            showQqLog(message);
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showQqLog(String text) {
+        if (qqLogView == null) {
+            return;
+        }
+        qqLogView.setVisibility(View.VISIBLE);
+        qqLogView.setText(text == null ? "" : text);
+    }
+
     private void restoreQqInstallButton() {
         if (qqInstallButton != null) {
             qqInstallButton.setEnabled(true);
+            qqInstallButton.setAlpha(1f);
             qqInstallButton.setText("安装 / 重新安装 LinuxQQ 协议端");
         }
     }

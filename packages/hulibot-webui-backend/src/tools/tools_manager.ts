@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
@@ -54,6 +54,9 @@ const MAX_LOG = 60000;
 
 const jobs = new Map<string, ToolJob>();
 let activeJob: ToolJob | null = null;
+let activeChild: ChildProcess | null = null;
+/** 被用户主动取消的任务：进程退出后统一归类为“已取消”。 */
+const cancelledJobs = new Set<string>();
 
 function ensureRoot () {
   if (!existsSync(ROOT)) {
@@ -142,7 +145,16 @@ async function runJob (
   options: { env?: Record<string, string>; after?: () => Promise<void> } = {}
 ) {
   if (activeJob && activeJob.status === 'running') {
-    throw new Error('已有安装任务正在运行，请等待完成');
+    const alive = activeChild && activeChild.exitCode === null && activeChild.signalCode === null;
+    if (alive) {
+      throw new Error(`已有安装任务正在运行（${activeJob.tool} ${activeJob.action}），请等待完成或取消`);
+    }
+    // 记录还在但子进程已不存在：清理失效任务，避免永远卡在“安装中”。
+    activeJob.status = 'failed';
+    activeJob.error = '任务进程已失效';
+    activeJob.finishedAt = Date.now();
+    activeJob = null;
+    activeChild = null;
   }
   ensureRoot();
   const job: ToolJob = {
@@ -169,8 +181,11 @@ async function runJob (
   const child = spawn('bash', ['-lc', script], {
     cwd: ROOT,
     env,
+    // 独立进程组：取消安装时可以把 curl/apt 等子进程一并终止。
+    detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  activeChild = child;
   const onData = (data: Buffer) => appendLog(job, data.toString());
   child.stdout?.on('data', onData);
   child.stderr?.on('data', onData);
@@ -182,6 +197,9 @@ async function runJob (
         child.once('error', reject);
         child.once('close', (value) => resolve(value ?? 1));
       });
+      if (cancelledJobs.has(job.id)) {
+        throw new Error('已取消');
+      }
       if (code !== 0) {
         throw new Error(`命令退出码 ${code}`);
       }
@@ -197,6 +215,8 @@ async function runJob (
       job.finishedAt = Date.now();
       appendLog(job, `\n[tools] 失败：${job.error}\n`);
     } finally {
+      cancelledJobs.delete(job.id);
+      if (activeChild === child) activeChild = null;
       if (activeJob === job) activeJob = null;
     }
   })().catch((e: unknown) => {
@@ -204,10 +224,74 @@ async function runJob (
     job.error = (e as Error).message;
     job.finishedAt = Date.now();
     appendLog(job, `\n[tools] 失败：${job.error}\n`);
+    cancelledJobs.delete(job.id);
+    if (activeChild === child) activeChild = null;
     if (activeJob === job) activeJob = null;
   });
 
   return job;
+}
+
+/** 当前正在运行的安装任务（供前端在“已有任务运行”时附着显示日志）。 */
+export function getActiveJobInfo () {
+  if (!activeJob) return null;
+  return {
+    id: activeJob.id,
+    tool: activeJob.tool,
+    action: activeJob.action,
+    status: activeJob.status,
+    log: activeJob.log,
+    startedAt: activeJob.startedAt,
+  };
+}
+
+/** 取消安装任务：终止整个进程组，子进程退出后任务状态置为 failed(已取消)。 */
+export function cancelJob (jobId: string) {
+  const job = jobs.get(jobId);
+  if (!job) {
+    return { cancelled: false, message: '任务不存在或已结束' };
+  }
+  if (job.status !== 'running') {
+    return { cancelled: false, message: '任务已结束' };
+  }
+  cancelledJobs.add(jobId);
+  const child = activeJob === job ? activeChild : null;
+  if (child && child.pid) {
+    const pid = child.pid;
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // 进程已经退出
+      }
+    }
+    const force = setTimeout(() => {
+      if (activeJob === job && job.status === 'running') {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // 进程已经退出
+          }
+        }
+      }
+    }, 4000);
+    force.unref?.();
+    appendLog(job, '\n[tools] 收到取消请求，正在终止安装进程…\n');
+    return { cancelled: true, message: '已请求取消安装' };
+  }
+  job.status = 'failed';
+  job.error = '任务进程已失效';
+  job.finishedAt = Date.now();
+  if (activeJob === job) {
+    activeJob = null;
+    activeChild = null;
+  }
+  return { cancelled: true, message: '已终止失效的安装任务' };
 }
 
 interface AstrbotDashboardConfig {

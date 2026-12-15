@@ -117,13 +117,14 @@ public final class PanelUi {
     public static LinearLayout buttonRow(Context context, TextView... buttons) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Miui.dp(context, 14), Miui.dp(context, 12),
-                Miui.dp(context, 14), Miui.dp(context, 6));
-        for (TextView button : buttons) {
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Miui.dp(context, 4), 0, 0);
+        for (int i = 0; i < buttons.length; i++) {
+            TextView button = buttons[i];
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            params.leftMargin = Miui.dp(context, 4);
-            params.rightMargin = Miui.dp(context, 4);
+            params.leftMargin = i == 0 ? 0 : Miui.dp(context, 5);
+            params.rightMargin = i == buttons.length - 1 ? 0 : Miui.dp(context, 5);
             row.addView(button, params);
         }
         return row;

@@ -112,30 +112,34 @@ public final class InstancesPage implements PanelPage {
 
         LinearLayout buttons = new LinearLayout(context);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setPadding(Miui.dp(context, 14), Miui.dp(context, 12),
-                Miui.dp(context, 14), Miui.dp(context, 6));
+        buttons.setGravity(Gravity.CENTER_VERTICAL);
+        buttons.setPadding(Miui.dp(context, 18), Miui.dp(context, 14),
+                Miui.dp(context, 18), Miui.dp(context, 16));
         if (running) {
-            buttons.addView(PanelUi.pillButton(context, "停止", false,
-                    v -> confirmStop(host, name)), weight(context));
             if (!current) {
+                buttons.addView(PanelUi.pillButton(context, "停止", false,
+                        v -> confirmStop(host, name)), weight(context, true, false));
                 buttons.addView(PanelUi.pillButton(context, "删除", false,
-                        v -> confirmRemove(host, name)), weight(context));
+                        v -> confirmRemove(host, name)), weight(context, false, true));
+            } else {
+                buttons.addView(PanelUi.pillButton(context, "停止", false,
+                        v -> confirmStop(host, name)), weight(context, true, true));
             }
         } else {
             buttons.addView(PanelUi.pillButton(context, "启动", true,
-                    v -> start(host, name)), weight(context));
+                    v -> start(host, name)), weight(context, true, false));
             buttons.addView(PanelUi.pillButton(context, "删除", false,
-                    v -> confirmRemove(host, name)), weight(context));
+                    v -> confirmRemove(host, name)), weight(context, false, true));
         }
         card.addView(buttons);
         return card;
     }
 
-    private static LinearLayout.LayoutParams weight(Context context) {
+    private static LinearLayout.LayoutParams weight(Context context, boolean first, boolean last) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        params.leftMargin = Miui.dp(context, 4);
-        params.rightMargin = Miui.dp(context, 4);
+        params.leftMargin = first ? 0 : Miui.dp(context, 5);
+        params.rightMargin = last ? 0 : Miui.dp(context, 5);
         return params;
     }
 

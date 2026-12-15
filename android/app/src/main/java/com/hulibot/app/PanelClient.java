@@ -848,6 +848,16 @@ public final class PanelClient {
         return ToolsClient.get("/Tools/job/" + encode(jobId), token);
     }
 
+    /** 当前正在运行的安装任务，用于附着显示日志。 */
+    public static JSONObject activeToolJob(String token) throws IOException {
+        return ToolsClient.get("/Tools/job/active", token);
+    }
+
+    /** 取消正在运行的安装任务。 */
+    public static JSONObject cancelToolJob(String token, String jobId) throws IOException {
+        return ToolsClient.post("/Tools/job/" + encode(jobId) + "/cancel", token);
+    }
+
     public static JSONObject astrbotCredentials(String token) throws IOException {
         return ToolsClient.get("/Tools/AstrBot/credentials", token);
     }

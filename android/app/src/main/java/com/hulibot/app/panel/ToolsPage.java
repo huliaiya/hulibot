@@ -153,9 +153,27 @@ public final class ToolsPage implements PanelPage {
         AlertDialog dialog = new AlertDialog.Builder(context)
                 .setTitle("正在安装 " + name)
                 .setView(scroll)
+                .setNeutralButton("取消安装", null)
                 .setNegativeButton("后台运行", null)
                 .create();
         dialog.show();
+
+        final boolean[] cancelling = {false};
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            if (cancelling[0]) {
+                return;
+            }
+            cancelling[0] = true;
+            v.setEnabled(false);
+            host.runInBackground(() -> PanelClient.cancelToolJob(host.token(), jobId),
+                    result -> host.toast(result != null && result.optBoolean("cancelled", true)
+                            ? "已请求取消安装" : "安装任务已结束"),
+                    error -> {
+                        cancelling[0] = false;
+                        v.setEnabled(true);
+                        host.showError("取消失败：" + error);
+                    });
+        });
 
         final StringBuilder buffer = new StringBuilder();
         pollJob(host, jobId, dialog, output, scroll, buffer);
@@ -186,7 +204,11 @@ public final class ToolsPage implements PanelPage {
             }
             String error = job.optString("error", "");
             if ("failed".equals(status)) {
-                host.showError(name(host, job) + " 安装失败：" + error);
+                if ("已取消".equals(error)) {
+                    host.toast(name(host, job) + " 安装已取消");
+                } else {
+                    host.showError(name(host, job) + " 安装失败：" + error);
+                }
             } else {
                 host.toast("安装完成");
             }

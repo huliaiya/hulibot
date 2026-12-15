@@ -23,8 +23,12 @@ else
 fi
 
 echo "[hulibot] 安装 LinuxQQ（解析依赖，可能较久）..."
-if apt-get -o APT::Sandbox::User=root update \
-   && apt-get -o APT::Sandbox::User=root install -y --allow-downgrades --no-install-recommends /tmp/qq.deb; then
+# 给 apt 加网络超时和并发配置项，避免镜像无响应时安装任务无限期挂起。
+APT_NET="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2"
+if apt-get -o APT::Sandbox::User=root $APT_NET update \
+   && apt-get -o APT::Sandbox::User=root $APT_NET \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        install -y --allow-downgrades --no-install-recommends /tmp/qq.deb; then
   echo "[hulibot] apt 安装完成"
 else
   echo "[hulibot] apt 安装失败，回退为直接解包（依赖需已在 rootfs 中）" >&2

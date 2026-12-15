@@ -151,7 +151,7 @@ final class NativePanel implements PanelHost {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         int pad = Miui.dp(context, 16);
-        column.setPadding(pad, Miui.dp(context, 20), pad, Miui.dp(context, 84));
+        column.setPadding(pad, Miui.dp(context, 20), pad, Miui.dp(context, 120));
         scrollView.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -173,7 +173,7 @@ final class NativePanel implements PanelHost {
         body.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bodyParams.topMargin = Miui.dp(context, 4);
+        bodyParams.topMargin = Miui.dp(context, 10);
         column.addView(body, bodyParams);
 
         root.addView(scrollView, new ViewGroup.LayoutParams(
@@ -233,8 +233,8 @@ final class NativePanel implements PanelHost {
             TextView tab = Miui.text(context, pages.get(i).title(), 14,
                     active ? Color.WHITE : Miui.TEXT_SECONDARY, active);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(Miui.dp(context, 16), Miui.dp(context, 9),
-                    Miui.dp(context, 16), Miui.dp(context, 9));
+            tab.setPadding(Miui.dp(context, 16), Miui.dp(context, 10),
+                    Miui.dp(context, 16), Miui.dp(context, 10));
             tab.setBackground(Miui.rounded(active ? Miui.ACCENT : Color.TRANSPARENT,
                     Miui.dp(context, 999)));
             tab.setOnClickListener(v -> {
@@ -250,8 +250,8 @@ final class NativePanel implements PanelHost {
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            params.leftMargin = Miui.dp(context, 3);
-            params.rightMargin = Miui.dp(context, 3);
+            params.leftMargin = Miui.dp(context, 5);
+            params.rightMargin = Miui.dp(context, 5);
             segmentRow.addView(tab, params);
             if (active) {
                 activeTab = tab;
