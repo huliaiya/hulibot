@@ -223,5 +223,15 @@ Entries discovered by the Agent during task execution should follow this format:
    - 等级加速主逻辑在 `packages/hulibot-plugin-builtin/index.ts` 的 `runLevelAcceleration`，已有 ti.qq.com 每日打卡、浏览领奖、领券、大会员签到、AI 盲盒签、福利积分签到等子任务
    - 福利签到已并入等级加速：`welfareOidbSign`（index.ts 约 1607 行前）复刻 qfun 的 OIDB 原生包——`wfSignBody`/`wfQueryBody` 手写 protobuf（field1=service id 40602/40601、field4=scene 子消息、field6=版本串 android 9.3.75），经 `ctx.actions.call('send_packet', {cmd:'OidbSvcTrpcTcp.0x9e9a_0'/'0x9e99_0', data:hex, rsp:true}, ...)` 发包，响应 protobuf 解码提取奖励；配置开关 `welfareOidbEnabled` 默认 true
    - 编码自检：sign body hex 应为 `089abd0210001800220408031000320e616e64726f696420392e332e3735`；仓库 `send_packet` action 直接用传入 cmd 不加工（无需 OidbBase 外壳），底层走 napcore SSO 通道（群打卡同通道，已验证可用）
-   - 内置插件 `dist/index.mjs` 不入库（.gitignore dist/），CI release.yml 用 `pnpm build:plugin-builtin` 重建后打进 Linux 发行包；改插件要让用户拿到需重新走发版流程
+   - 内置插件 `dist/index.mjs` 不入库（.gitignore dist/），CI release.yml 用 `pnpm build:plugin-builtin` 重建后打进 Linux 发行包；改插件要让用户拿到需重新走发版流程。APK 内插件来自 rootfs（Dockerfile.android:42 build:plugin-builtin → /opt/hulibot/default-plugins），本地重打 rootfs 需替换该目录的 index.mjs 再打包
+
+[Project Knowledge Summary]
+- Date: 2026-12-15
+- Context: v1.0.34 重启只重启环境、工具按需安装、云崽自启开关与云崽交互终端
+- Category: Architecture
+- Instructions:
+   - 设置页"重启运行环境"（restartRuntime）现在重置 suppressToolAutoStart=true，`onWebReady()` 在该轮面板就绪时跳过 AstrBot/云崽自动启动，消费后复位；QQ 协议端默认关，重启只拉 proot/面板/Redis
+   - 首次解压后点"安装 AstrBot/云崽"：installAstrbot()/installTrss() 的 `!webLoaded` 分支不再直接报错，而是设置 pendingToolAction 并 startRuntimeService() 拉起面板；面板就绪时 `onWebReady()` 执行 pending 安装。两处 webLoaded=true 点统一改调 onWebReady()
+   - 云崽新增 `KEY_TRSS_AUTOSTART`（默认 false）+ `maybeAutoStartTrss()`（照 AstrBot 模板，查 /Tools 中 trss-yunzai installed && !running 则 POST /Tools/trss-yunzai/start），触发点：开关打开、安装成功、onWebReady；restartRuntime 复位 trssAutoStarted
+   - 云崽终端标签改为可交互 PTY（用户坚持要 stdin）：`ProotLauncher.startTrssShell()` 在 `/data/tools/trss-yunzai` 起 `script -qefc "/bin/bash -i"`，复用 Shell 的 terminalProcess/stdin/sanitizer/drain 机制；switchTerminalMode 在 Shell/云崽间切换时先 stopTerminalSession，云崽显示输入框（hint 提示 node . 启动/stop 停止），AstrBot 仍是纯日志模式；renderTrssLog/trssLogTick 成死代码但保留
 

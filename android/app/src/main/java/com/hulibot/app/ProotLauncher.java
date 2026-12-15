@@ -55,6 +55,15 @@ final class ProotLauncher {
         return startProcess(context, cmd);
     }
 
+    /**
+     * 在云崽目录启动一个可交互的 bash（带 PTY），用户可输入 node . 等命令操作云崽。
+     */
+    static Process startTrssShell(Context context, File rootfs) throws IOException {
+        List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "xterm-256color",
+                Arrays.asList("/usr/bin/script", "-qefc", "/bin/bash -i", "/dev/null"));
+        return startProcess(context, cmd);
+    }
+
     /** 当伪终端不可用时的降级方案：直接使用管道连接 bash。 */
     static Process startShellFallback(Context context, File rootfs) throws IOException {
         List<String> cmd = buildCommand(context, rootfs, "/data", "dumb",

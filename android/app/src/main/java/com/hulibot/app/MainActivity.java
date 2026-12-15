@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
+    private static final String KEY_TRSS_AUTOSTART = "trss_autostart";
     static final String KEY_RUNTIME_AUTOSTART = "runtime_autostart";
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
@@ -194,6 +195,16 @@ public class MainActivity extends Activity {
     private TextView trssInstallButton;
     private boolean trssInstalled;
     private boolean trssRunning;
+    private boolean trssAutoStart;
+    private boolean trssAutoStarted;
+    private MiuiSwitch trssAutoStartSwitch;
+    // 面板就绪后要自动执行的工具动作（安装 AstrBot / 云崽），首次解压后点击安装时使用。
+    private static final int PENDING_TOOL_NONE = 0;
+    private static final int PENDING_TOOL_ASTRBOT_INSTALL = 1;
+    private static final int PENDING_TOOL_TRSS_INSTALL = 2;
+    private int pendingToolAction = PENDING_TOOL_NONE;
+    // “只重启运行环境”时抑制本轮工具自启，避免连带启动 AstrBot/云崽。
+    private boolean suppressToolAutoStart;
     private long lastToolsRefresh;
     private MiuiSwitch qqProtocolSwitch;
     private Boolean qqProtocolEnabled;
@@ -251,6 +262,8 @@ public class MainActivity extends Activity {
         pendingUpdateApk = UpdateManager.consumePendingApk(this);
         astrbotAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
+        trssAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_TRSS_AUTOSTART, false);
         runtimeAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_RUNTIME_AUTOSTART, true);
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -1109,21 +1122,31 @@ public class MainActivity extends Activity {
         if (terminalMode == mode) {
             if (mode == TERM_MODE_ASTRBOT) {
                 ensureAstrbotLogPolling();
-            } else if (mode == TERM_MODE_TRSS) {
-                ensureTrssLogPolling();
+            } else if (mode == TERM_MODE_SHELL || mode == TERM_MODE_TRSS) {
+                ensureTerminalStarted();
             }
             return;
         }
+        // 交互终端（Shell/云崽）与日志标签（AstrBot）互斥：切换时停掉旧的会话与轮询。
+        boolean wasInteractive = terminalMode == TERM_MODE_SHELL || terminalMode == TERM_MODE_TRSS;
+        if (wasInteractive && (mode == TERM_MODE_SHELL || mode == TERM_MODE_TRSS)) {
+            stopTerminalSession();
+        }
         terminalMode = mode;
         refreshTerminalTabs();
-        boolean logMode = mode != TERM_MODE_SHELL;
+        // AstrBot 是纯日志；Shell 与云崽都是可输入指令的交互式终端。
+        boolean logMode = mode == TERM_MODE_ASTRBOT;
         if (terminalInputRow != null) {
             terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
         if (terminalQuickRow != null) {
             terminalQuickRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
-        // 任一时刻只保留一路日志轮询。
+        if (terminalInput != null && mode == TERM_MODE_TRSS) {
+            terminalInput.setHint("输入云崽终端命令，如 node . 启动、node . stop 停止");
+        } else if (terminalInput != null) {
+            terminalInput.setHint("输入命令…");
+        }
         if (mode != TERM_MODE_ASTRBOT) stopAstrbotLogPolling();
         if (mode != TERM_MODE_TRSS) stopTrssLogPolling();
         if (mode == TERM_MODE_ASTRBOT) {
@@ -1134,12 +1157,13 @@ public class MainActivity extends Activity {
             ensureAstrbotLogPolling();
         } else if (mode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
-            if (terminalStatusView != null) terminalStatusView.setText("云崽日志");
-            trssLastRenderedLen = -1;
-            renderTrssLog();
-            ensureTrssLogPolling();
+            if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 可输入指令");
+            terminalSanitizer.clear();
+            if (terminalOutputView != null) terminalOutputView.setText("云崽交互终端\n工作目录 /data/tools/trss-yunzai。\n输入 node . 启动云崽，node . stop 停止。\n");
+            ensureTerminalStarted();
         } else {
             if (terminalStatusView != null) terminalStatusView.setText("Debian · proot");
+            terminalSanitizer.clear();
             if (terminalOutputView != null) terminalOutputView.setText(terminalSanitizer.snapshot());
             ensureTerminalStarted();
         }
@@ -1552,17 +1576,12 @@ public class MainActivity extends Activity {
         if (terminalHint == null) {
             return;
         }
-        if (terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_TRSS) {
+        if (terminalMode == TERM_MODE_ASTRBOT) {
             if (terminalPlaceholder != null) {
                 terminalPlaceholder.setVisibility(View.GONE);
             }
-            if (terminalMode == TERM_MODE_ASTRBOT) {
-                renderAstrbotLog();
-                ensureAstrbotLogPolling();
-            } else {
-                renderTrssLog();
-                ensureTrssLogPolling();
-            }
+            renderAstrbotLog();
+            ensureAstrbotLogPolling();
             return;
         }
         File rootfs = new File(getFilesDir(), "rootfs");
@@ -1593,12 +1612,15 @@ public class MainActivity extends Activity {
             return;
         }
         terminalStarting = true;
+        final boolean trssMode = terminalMode == TERM_MODE_TRSS;
         if (terminalStatusView != null) {
-            terminalStatusView.setText("正在连接本地终端…");
+            terminalStatusView.setText(trssMode ? "正在连接云崽终端…" : "正在连接本地终端…");
         }
         new Thread(() -> {
             try {
-                Process process = ProotLauncher.startShell(this, rootfs);
+                Process process = trssMode
+                        ? ProotLauncher.startTrssShell(this, rootfs)
+                        : ProotLauncher.startShell(this, rootfs);
                 try {
                     Thread.sleep(350L);
                 } catch (InterruptedException ignored) {
@@ -1679,7 +1701,7 @@ public class MainActivity extends Activity {
         terminalFlushScheduled = true;
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
-            if (destroyed || terminalOutputView == null || terminalMode != TERM_MODE_SHELL) {
+            if (destroyed || terminalOutputView == null || terminalMode == TERM_MODE_ASTRBOT) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1731,15 +1753,9 @@ public class MainActivity extends Activity {
     }
 
     private void clearTerminal() {
-        if (terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_TRSS) {
-            if (terminalMode == TERM_MODE_ASTRBOT) {
-                astrbotLogBuffer.setLength(0);
-                astrbotLogOffset = 0;
-            } else {
-                trssLogBuffer.setLength(0);
-                trssLogOffset = 0;
-                trssLastRenderedLen = -1;
-            }
+        if (terminalMode == TERM_MODE_ASTRBOT) {
+            astrbotLogBuffer.setLength(0);
+            astrbotLogOffset = 0;
             if (terminalOutputView != null) {
                 terminalOutputView.setText("");
             }
@@ -2599,6 +2615,18 @@ public class MainActivity extends Activity {
         trssStopParams.leftMargin = Miui.dp(this, 6);
         trssButtons.addView(trssStopButton, trssStopParams);
 
+        trssCard.addView(Miui.divider(this));
+        trssAutoStartSwitch = addSwitchRow(trssCard, "随运行环境自动启动",
+                "运行环境就绪后自动启动已安装的云崽", (view, checked) -> {
+                    trssAutoStart = checked;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_TRSS_AUTOSTART, checked).apply();
+                    if (checked && webLoaded) {
+                        trssAutoStarted = false;
+                        maybeAutoStartTrss();
+                    }
+                });
+
         trssLogView = Miui.text(this, "", 11, Miui.TEXT_SECONDARY, false);
         trssLogView.setPadding(Miui.dp(this, 18), 0, Miui.dp(this, 18), Miui.dp(this, 12));
         trssLogView.setVisibility(View.GONE);
@@ -2871,6 +2899,9 @@ public class MainActivity extends Activity {
         if (astrbotAutoStartSwitch != null) {
             astrbotAutoStartSwitch.setChecked(astrbotAutoStart, false);
         }
+        if (trssAutoStartSwitch != null) {
+            trssAutoStartSwitch.setChecked(trssAutoStart, false);
+        }
         if (runtimeAutoStartSwitch != null) {
             runtimeAutoStartSwitch.setChecked(runtimeAutoStart, false);
         }
@@ -3041,7 +3072,20 @@ public class MainActivity extends Activity {
             return;
         }
         if (!webLoaded) {
-            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            if (!runtimeInstalled()) {
+                Toast.makeText(this, "运行环境尚未安装完成，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // 首次解压后面板未启动：先拉起面板，就绪后自动继续安装。
+            pendingToolAction = PENDING_TOOL_ASTRBOT_INSTALL;
+            if (!runtimeRequested) {
+                RuntimeLog.append(this, "[app] 安装 AstrBot 前按需启动运行环境");
+                startRuntimeService();
+                Toast.makeText(this, "正在启动运行环境，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "运行环境启动中，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            }
+            tick();
             return;
         }
         toolsBusy = true;
@@ -3237,6 +3281,59 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void maybeAutoStartTrss() {
+        if (!trssAutoStart || trssAutoStarted || !webLoaded) {
+            return;
+        }
+        trssAutoStarted = true;
+        submitTools(() -> {
+            try {
+                String token = resolveWebuiToken();
+                JSONObject data = ToolsClient.get("/Tools", token);
+                JSONArray tools = data.optJSONArray("tools");
+                boolean installed = false;
+                boolean running = false;
+                if (tools != null) {
+                    for (int i = 0; i < tools.length(); i++) {
+                        JSONObject item = tools.optJSONObject(i);
+                        if (item != null && "trss-yunzai".equals(item.optString("id"))) {
+                            installed = item.optBoolean("installed", false);
+                            running = item.optBoolean("running", false);
+                            break;
+                        }
+                    }
+                }
+                if (installed && !running) {
+                    ToolsClient.post("/Tools/trss-yunzai/start", token);
+                    RuntimeLog.append(this, "[app] 已随运行环境启动云崽");
+                }
+            } catch (Exception e) {
+                RuntimeLog.append(this, "[app] 云崽自动启动失败: " + shortMessage(e));
+            }
+        });
+    }
+
+    /** 面板就绪后统一处理：工具自启 + 首次解压后待执行的安装动作。 */
+    private void onWebReady() {
+        if (!suppressToolAutoStart) {
+            maybeAutoStartAstrBot();
+            maybeAutoStartTrss();
+        }
+        // 抑制只作用于本次重启的这一轮面板就绪。
+        suppressToolAutoStart = false;
+        int action = pendingToolAction;
+        if (action != PENDING_TOOL_NONE) {
+            pendingToolAction = PENDING_TOOL_NONE;
+            if (action == PENDING_TOOL_ASTRBOT_INSTALL) {
+                RuntimeLog.append(this, "[app] 面板已就绪，自动继续安装 AstrBot");
+                installAstrbot();
+            } else if (action == PENDING_TOOL_TRSS_INSTALL) {
+                RuntimeLog.append(this, "[app] 面板已就绪，自动继续安装云崽");
+                installTrss();
+            }
+        }
+    }
+
     private void showAstrbotLog(String text) {
         if (astrbotLogView == null) {
             return;
@@ -3254,7 +3351,20 @@ public class MainActivity extends Activity {
             return;
         }
         if (!webLoaded) {
-            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            if (!runtimeInstalled()) {
+                Toast.makeText(this, "运行环境尚未安装完成，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // 首次解压后面板未启动：先拉起面板，就绪后自动继续安装。
+            pendingToolAction = PENDING_TOOL_TRSS_INSTALL;
+            if (!runtimeRequested) {
+                RuntimeLog.append(this, "[app] 安装云崽前按需启动运行环境");
+                startRuntimeService();
+                Toast.makeText(this, "正在启动运行环境，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "运行环境启动中，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            }
+            tick();
             return;
         }
         toolsBusy = true;
@@ -3310,6 +3420,10 @@ public class MainActivity extends Activity {
                             trssStatusView.setText("安装完成");
                         }
                         Toast.makeText(this, "云崽安装完成", Toast.LENGTH_SHORT).show();
+                        if (trssAutoStart && webLoaded) {
+                            trssAutoStarted = false;
+                            maybeAutoStartTrss();
+                        }
                     } else {
                         if (trssStatusView != null) {
                             trssStatusView.setText("安装失败");
@@ -3669,7 +3783,7 @@ public class MainActivity extends Activity {
                         settingsProbeRunning = false;
                         if (ready && !webLoaded) {
                             webLoaded = true;
-                            maybeAutoStartAstrBot();
+                            onWebReady();
                         }
                         refreshSettings();
                     });
@@ -3723,7 +3837,7 @@ public class MainActivity extends Activity {
                     healthProbeFailures = 0;
                     if (!webLoaded) {
                         webLoaded = true;
-                        maybeAutoStartAstrBot();
+                        onWebReady();
                     }
                 }
                 updateStatus();
@@ -3861,6 +3975,10 @@ public class MainActivity extends Activity {
         healthProbeFailures = 0;
         lastHealthProbeAt = 0L;
         astrbotAutoStarted = false;
+        trssAutoStarted = false;
+        // 本次重启只拉起运行环境与面板，不连带启动 AstrBot/云崽等工具。
+        suppressToolAutoStart = true;
+        pendingToolAction = PENDING_TOOL_NONE;
         lastToolsRefresh = 0;
         ToolsClient.resetCredential();
         webuiToken = "";

@@ -37,11 +37,11 @@
 **User Story:** AS 用户，I want 在终端页切换到"云崽"标签查看云崽运行日志，so that 无需离开软件即可排查云崽问题。
 
 - R2.1 终端页 SHALL 提供三个标签：Shell、AstrBot、云崽。
-- R2.2 用户选择"云崽"标签时，系统 SHALL 轮询并展示 TRSS-Yunzai 运行日志 `logs/trss.log` 的最新内容。
-- R2.3 "云崽"标签 SHALL 保持输入框与快捷按钮隐藏，与 AstrBot 日志标签行为一致。
-- R2.4 云崽未安装或日志文件不存在时，系统 SHALL 显示"云崽未安装或暂无日志"提示，并保持页面稳定。
-- R2.5 云崽日志 SHALL 复用现有关键字着色（error/warn/success）能力。
-- R2.6 切换到云崽标签 SHALL 停止 AstrBot 日志轮询，离开时 SHALL 停止云崽轮询，避免重复请求。
+- R2.2 用户选择"云崽"标签时，系统 SHALL 在 rootfs 的 `/data/tools/trss-yunzai` 目录启动一个可交互 PTY 终端，用户 SHALL 能通过输入框向该终端发送命令（如 `node .` 启动云崽、`node . stop` 停止）。
+- R2.3 "云崽"标签 SHALL 保持输入框与快捷按钮可见（与 Shell 终端一致）；AstrBot 标签保持纯日志、隐藏输入框。
+- R2.4 云崽终端 SHALL 实时回显命令输出（含颜色），复用 Shell 的 PTY 输出/清理机制。
+- R2.5 切换到云崽标签 SHALL 停止 AstrBot 日志轮询；切换到 AstrBot SHALL 停止交互 PTY 会话，避免串台。
+- R2.6 新增"随运行环境自动启动"开关（默认关闭），打开后面板就绪时 SHALL 自动启动已安装的云崽。
 
 ### Requirement 3: 管理面板从 QQ 协议端解耦，按需启动
 
