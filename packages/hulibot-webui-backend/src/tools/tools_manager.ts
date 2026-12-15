@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import json5 from 'json5';
 
-export type ToolId = 'astrbot' | 'trss-yunzai';
+export type ToolId = 'astrbot' | 'trss-yunzai' | 'gsuid-core';
 export type JobTool = ToolId | 'qq-protocol';
 
 export interface ToolStatus {
@@ -42,14 +42,20 @@ interface StoredState {
     pid?: number;
     installedAt: number;
   };
+  'gsuid-core'?: {
+    pid?: number;
+    installedAt: number;
+  };
 }
 
 const ROOT = join(process.env['HULIBOT_WORKDIR'] || '/data', 'tools');
 const ASTRBOT_DIR = join(ROOT, 'astrbot');
 const TRSS_DIR = join(ROOT, 'trss-yunzai');
+const GSCORE_DIR = join(ROOT, 'gsuid-core');
 const NODE_DIR = join(ROOT, 'node');
 const STATE_FILE = join(ROOT, 'state.json');
 const ASTRBOT_PORT = 6185;
+const GSCORE_PORT = 8765;
 const MAX_LOG = 60000;
 
 const jobs = new Map<string, ToolJob>();
@@ -611,6 +617,11 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
   }
 }
 
+function gsCoreInstalled () {
+  return existsSync(join(GSCORE_DIR, 'pyproject.toml'))
+    && existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python'));
+}
+
 export async function getToolsStatus (): Promise<ToolStatus[]> {
   const state = loadState();
   const astrbotInstalled = existsSync(join(ASTRBOT_DIR, 'data', 'cmd_config.json')) && existsSync(astrbotBin());
@@ -633,6 +644,15 @@ export async function getToolsStatus (): Promise<ToolStatus[]> {
       port: 2536,
       version: state['trss-yunzai'] ? '已安装' : '',
       description: 'Yunzai 机器人框架，内置便携 Node.js，安装依赖后即可启动',
+    },
+    {
+      id: 'gsuid-core',
+      name: '早柚核心',
+      installed: gsCoreInstalled(),
+      running: await portOpen(GSCORE_PORT),
+      port: GSCORE_PORT,
+      version: state['gsuid-core'] ? '已安装' : '',
+      description: '早柚核心（GsCore）跨平台机器人服务框架，内置 Web 控制台与插件生态',
     },
   ];
 }
@@ -740,6 +760,83 @@ export async function installTool (id: ToolId) {
     });
   }
 
+  if (id === 'gsuid-core') {
+    return runJob(id, 'install', [
+      'set -e',
+      `mkdir -p "${GSCORE_DIR}"`,
+      'export PATH="$HOME/.local/bin:$PATH"',
+      'if ! command -v uv >/dev/null 2>&1; then',
+      '  echo "[tools] 安装 uv（GitHub 加速镜像）..."',
+      '  mkdir -p "$HOME/.local/bin" /tmp/hulibot-uv',
+      '  for mirror in https://gh-proxy.com https://ghfast.top; do',
+      '    echo "[tools] 尝试 uv 镜像: $mirror"',
+      '    if curl -fL --connect-timeout 15 --max-time 180 "$mirror/https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-musl.tar.gz" -o /tmp/hulibot-uv.tar.gz; then',
+      '      if curl -fsSL --connect-timeout 15 --max-time 60 "$mirror/https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-musl.tar.gz.sha256" -o /tmp/hulibot-uv.sha256; then',
+      '        expected=$(cut -d" " -f1 /tmp/hulibot-uv.sha256)',
+      '        actual=$(sha256sum /tmp/hulibot-uv.tar.gz | cut -d" " -f1)',
+      '        if [ "$expected" != "$actual" ]; then echo "[tools] uv 校验失败"; continue; fi',
+      '      fi',
+      '      if tar -xzf /tmp/hulibot-uv.tar.gz -C /tmp/hulibot-uv --strip-components=1; then',
+      '        cp /tmp/hulibot-uv/uv /tmp/hulibot-uv/uvx "$HOME/.local/bin/" && chmod +x "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx" && break',
+      '      fi',
+      '    fi',
+      '  done',
+      'fi',
+      'if ! command -v uv >/dev/null 2>&1; then',
+      '  echo "[tools] uv 安装失败，无法继续" >&2',
+      '  exit 1',
+      'fi',
+      'uv --version',
+      `if [ ! -f "${GSCORE_DIR}/pyproject.toml" ]; then`,
+      '  echo "[tools] 下载早柚核心源码..."',
+      '  for url in \\',
+      '    https://codeload.github.com/Genshin-bots/gsuid_core/tar.gz/refs/heads/master \\',
+      '    https://gh-proxy.com/https://github.com/Genshin-bots/gsuid_core/archive/refs/heads/master.tar.gz \\',
+      '    https://ghfast.top/https://github.com/Genshin-bots/gsuid_core/archive/refs/heads/master.tar.gz; do',
+      '    echo "[tools] 尝试源码镜像: $url"',
+      '    if curl -fL --retry 2 --connect-timeout 15 --max-time 300 "$url" -o /tmp/gsuid-core.tar.gz; then',
+      `      if tar -xzf /tmp/gsuid-core.tar.gz -C "${GSCORE_DIR}" --strip-components=1; then break; fi`,
+      '    fi',
+      '  done',
+      'fi',
+      `if [ ! -f "${GSCORE_DIR}/pyproject.toml" ]; then echo "[tools] 早柚核心源码下载失败" >&2; exit 1; fi`,
+      `cd "${GSCORE_DIR}"`,
+      'export UV_LINK_MODE=copy',
+      'export UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"',
+      'echo "[tools] 准备 Python 3.13..."',
+      'if ! uv python install 3.13; then',
+      '  for mirror in \\',
+      '    https://gh-proxy.com/https://github.com/astral-sh/python-build-standalone/releases/download \\',
+      '    https://ghfast.top/https://github.com/astral-sh/python-build-standalone/releases/download; do',
+      '    echo "[tools] 尝试 Python 镜像: $mirror"',
+      '    if UV_PYTHON_INSTALL_MIRROR="$mirror" uv python install 3.13; then break; fi',
+      '  done',
+      'fi',
+      'echo "[tools] 同步早柚核心依赖（uv sync，首次较慢）..."',
+      'synced=0',
+      'if uv sync --python 3.13; then synced=1; fi',
+      'if [ "$synced" != 1 ]; then',
+      '  for index in \\',
+      '    https://mirrors.aliyun.com/pypi/simple \\',
+      '    https://pypi.tuna.tsinghua.edu.cn/simple \\',
+      '    https://mirrors.cernet.edu.cn/pypi/web/simple; do',
+      '    echo "[tools] 尝试 PyPI 镜像: $index"',
+      '    if UV_DEFAULT_INDEX="$index" UV_INDEX_URL="$index" uv sync --python 3.13; then synced=1; break; fi',
+      '  done',
+      'fi',
+      'if [ "$synced" != 1 ]; then echo "[tools] 早柚核心依赖安装失败" >&2; exit 1; fi',
+      'if [ ! -x .venv/bin/python ]; then echo "[tools] 未生成 Python 虚拟环境" >&2; exit 1; fi',
+      '.venv/bin/python -c "from gsuid_core.config import CoreConfig; CoreConfig()" || echo "[tools] 配置文件将在首次启动时生成"',
+      'echo "[tools] 早柚核心安装完成"',
+    ].join('\n'), {
+      after: async () => {
+        const state = loadState();
+        state['gsuid-core'] = { installedAt: Date.now() };
+        saveState(state);
+      },
+    });
+  }
+
   throw new Error('未知工具');
 }
 
@@ -818,6 +915,24 @@ export async function startTool (id: ToolId) {
     return { pid, message: 'TRSS-Yunzai 启动中' };
   }
 
+  if (id === 'gsuid-core') {
+    if (!gsCoreInstalled()) {
+      throw new Error('早柚核心尚未安装');
+    }
+    if (await portOpen(GSCORE_PORT)) {
+      return { pid: state['gsuid-core']?.pid, message: '早柚核心已在运行' };
+    }
+    const pid = await spawnDetached([
+      `cd "${GSCORE_DIR}"`,
+      'mkdir -p data/logs',
+      'PYTHONUNBUFFERED=1 nohup setsid ./.venv/bin/python -m gsuid_core.core > data/logs/service.log 2>&1 &',
+    ].join('\n'), join(ROOT, 'gsuid-core.pid'));
+    state['gsuid-core'] = state['gsuid-core'] || { installedAt: Date.now() };
+    state['gsuid-core'].pid = pid;
+    saveState(state);
+    return { pid, message: '早柚核心启动中' };
+  }
+
   throw new Error('未知工具');
 }
 
@@ -849,6 +964,26 @@ export async function stopTool (id: ToolId) {
     child.unref();
   }
   return { message: '已发送停止信号' };
+}
+
+/** 读取早柚核心配置里的 Web 控制台注册码（首次启动时生成）。 */
+export function getGsCoreRegisterCode () {
+  const configPath = join(GSCORE_DIR, 'data', 'config.json');
+  let code = '';
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    if (typeof parsed['REGISTER_CODE'] === 'string') {
+      code = parsed['REGISTER_CODE'];
+    }
+  } catch {
+    // 尚未初始化配置文件时返回空注册码。
+  }
+  return {
+    installed: gsCoreInstalled(),
+    initialized: existsSync(configPath),
+    path: configPath,
+    code,
+  };
 }
 
 // LinuxQQ 协议端安装：调用 rootfs 内置的 provision-qq 下载并注入 Shell，

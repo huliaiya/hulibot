@@ -3,6 +3,8 @@ package com.hulibot.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -88,6 +90,7 @@ public class MainActivity extends Activity {
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
     private static final String KEY_ASTRBOT_AUTOSTART = "astrbot_autostart";
     private static final String KEY_TRSS_AUTOSTART = "trss_autostart";
+    private static final String KEY_GSUID_AUTOSTART = "gsuid_autostart";
     static final String KEY_RUNTIME_AUTOSTART = "runtime_autostart";
     private static final String KEY_TERMINAL_THEME = "terminal_theme";
     private static final String[] TERMINAL_THEME_NAMES = {"深灰", "纯黑", "深蓝", "护眼绿"};
@@ -203,10 +206,21 @@ public class MainActivity extends Activity {
     private boolean trssAutoStart;
     private boolean trssAutoStarted;
     private MiuiSwitch trssAutoStartSwitch;
-    // 面板就绪后要自动执行的工具动作（安装 AstrBot / 云崽），首次解压后点击安装时使用。
+    private TextView gsuidStatusView;
+    private TextView gsuidLogView;
+    private TextView gsuidStartButton;
+    private TextView gsuidStopButton;
+    private TextView gsuidInstallButton;
+    private boolean gsuidInstalled;
+    private boolean gsuidRunning;
+    private boolean gsuidAutoStart;
+    private boolean gsuidAutoStarted;
+    private MiuiSwitch gsuidAutoStartSwitch;
+    // 面板就绪后要自动执行的工具动作（安装 AstrBot / 云崽 / 早柚核心），首次解压后点击安装时使用。
     private static final int PENDING_TOOL_NONE = 0;
     private static final int PENDING_TOOL_ASTRBOT_INSTALL = 1;
     private static final int PENDING_TOOL_TRSS_INSTALL = 2;
+    private static final int PENDING_TOOL_GSUID_INSTALL = 3;
     private int pendingToolAction = PENDING_TOOL_NONE;
     // “只重启运行环境”后一段时间内抑制工具自启，覆盖面板启动/波动窗口。
     private long suppressToolAutoStartUntil;
@@ -275,6 +289,8 @@ public class MainActivity extends Activity {
                 .getBoolean(KEY_ASTRBOT_AUTOSTART, true);
         trssAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_TRSS_AUTOSTART, false);
+        gsuidAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_GSUID_AUTOSTART, false);
         runtimeAutoStart = getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_RUNTIME_AUTOSTART, true);
         terminalTheme = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -2716,6 +2732,73 @@ public class MainActivity extends Activity {
         trssHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
         column.addView(trssHint);
 
+        LinearLayout gsuidCard = Miui.card(this);
+        gsuidStatusView = Miui.text(this, "运行环境就绪后自动检测", 14, Miui.TEXT_SECONDARY, false);
+        gsuidCard.addView(Miui.valueRow(this, "早柚核心", gsuidStatusView));
+        gsuidCard.addView(Miui.divider(this));
+
+        gsuidInstallButton = Miui.pillButton(this, "安装 / 重新安装早柚核心", false,
+                view -> installGsuid());
+        LinearLayout.LayoutParams gsuidInstallParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gsuidInstallParams.leftMargin = Miui.dp(this, 14);
+        gsuidInstallParams.rightMargin = Miui.dp(this, 14);
+        gsuidInstallParams.topMargin = Miui.dp(this, 12);
+        gsuidInstallParams.bottomMargin = Miui.dp(this, 10);
+        gsuidCard.addView(gsuidInstallButton, gsuidInstallParams);
+
+        LinearLayout gsuidButtons = new LinearLayout(this);
+        gsuidButtons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams gsuidButtonsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gsuidButtonsParams.leftMargin = Miui.dp(this, 14);
+        gsuidButtonsParams.rightMargin = Miui.dp(this, 14);
+        gsuidButtonsParams.bottomMargin = Miui.dp(this, 12);
+        gsuidCard.addView(gsuidButtons, gsuidButtonsParams);
+
+        gsuidStartButton = Miui.pillButton(this, "启动", true, view -> startGsuid());
+        LinearLayout.LayoutParams gsuidStartParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gsuidStartParams.rightMargin = Miui.dp(this, 8);
+        gsuidButtons.addView(gsuidStartButton, gsuidStartParams);
+
+        gsuidStopButton = Miui.pillButton(this, "停止", false, view -> stopGsuid());
+        LinearLayout.LayoutParams gsuidStopParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gsuidStopParams.leftMargin = Miui.dp(this, 8);
+        gsuidButtons.addView(gsuidStopButton, gsuidStopParams);
+
+        gsuidCard.addView(Miui.divider(this));
+        gsuidCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_info_details,
+                0xFF3482FF, "查看早柚核心注册码",
+                "首次登录早柚核心 Web 控制台注册管理员时使用", true,
+                v -> showGsCoreRegisterCode()));
+        gsuidCard.addView(Miui.divider(this));
+        gsuidAutoStartSwitch = addSwitchRow(gsuidCard, "随运行环境自动启动",
+                "运行环境就绪后自动启动已安装的早柚核心", (view, checked) -> {
+                    gsuidAutoStart = checked;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(KEY_GSUID_AUTOSTART, checked).apply();
+                    if (checked && webLoaded) {
+                        gsuidAutoStarted = false;
+                        maybeAutoStartGsuid();
+                    }
+                });
+
+        gsuidLogView = Miui.text(this, "", 11, Miui.TEXT_SECONDARY, false);
+        gsuidLogView.setPadding(Miui.dp(this, 18), 0, Miui.dp(this, 18), Miui.dp(this, 12));
+        gsuidLogView.setVisibility(View.GONE);
+        gsuidLogView.setMaxLines(10);
+        gsuidCard.addView(gsuidLogView);
+        column.addView(gsuidCard);
+
+        TextView gsuidHint = Miui.text(this,
+                "早柚核心（GsCore）是跨平台机器人服务框架，首次启动后会自动生成配置文件与注册码；"
+                        + "打开 http://127.0.0.1:8765/app 可进入其 Web 控制台。",
+                12, Miui.TEXT_SECONDARY, false);
+        gsuidHint.setPadding(Miui.dp(this, 4), Miui.dp(this, 10), Miui.dp(this, 4), 0);
+        column.addView(gsuidHint);
+
         // 内置代理（Clash）
         column.addView(Miui.sectionTitle(this, "内置代理（Clash）"));
         LinearLayout clashCard = Miui.card(this);
@@ -2978,6 +3061,9 @@ public class MainActivity extends Activity {
         if (trssAutoStartSwitch != null) {
             trssAutoStartSwitch.setChecked(trssAutoStart, false);
         }
+        if (gsuidAutoStartSwitch != null) {
+            gsuidAutoStartSwitch.setChecked(gsuidAutoStart, false);
+        }
         if (runtimeAutoStartSwitch != null) {
             runtimeAutoStartSwitch.setChecked(runtimeAutoStart, false);
         }
@@ -3034,6 +3120,8 @@ public class MainActivity extends Activity {
                 boolean running = false;
                 boolean trssInstalledNow = false;
                 boolean trssRunningNow = false;
+                boolean gsuidInstalledNow = false;
+                boolean gsuidRunningNow = false;
                 if (tools != null) {
                     for (int i = 0; i < tools.length(); i++) {
                         JSONObject item = tools.optJSONObject(i);
@@ -3047,6 +3135,9 @@ public class MainActivity extends Activity {
                         } else if ("trss-yunzai".equals(id)) {
                             trssInstalledNow = item.optBoolean("installed", false);
                             trssRunningNow = item.optBoolean("running", false);
+                        } else if ("gsuid-core".equals(id)) {
+                            gsuidInstalledNow = item.optBoolean("installed", false);
+                            gsuidRunningNow = item.optBoolean("running", false);
                         }
                     }
                 }
@@ -3074,9 +3165,12 @@ public class MainActivity extends Activity {
                 final boolean finalRunning = running;
                 final boolean finalTrssInstalled = trssInstalledNow;
                 final boolean finalTrssRunning = trssRunningNow;
+                final boolean finalGsuidInstalled = gsuidInstalledNow;
+                final boolean finalGsuidRunning = gsuidRunningNow;
                 postOnUi(() -> {
                     applyAstrbotStatus(finalInstalled, finalRunning);
                     applyTrssStatus(finalTrssInstalled, finalTrssRunning);
+                    applyGsuidStatus(finalGsuidInstalled, finalGsuidRunning);
                 });
             } catch (Exception e) {
                 postOnUi(() -> {
@@ -3085,6 +3179,9 @@ public class MainActivity extends Activity {
                     }
                     if (trssStatusView != null) {
                         trssStatusView.setText("检测失败：" + shortMessage(e));
+                    }
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText("检测失败：" + shortMessage(e));
                     }
                     updateAstrbotButtons();
                 });
@@ -3135,6 +3232,29 @@ public class MainActivity extends Activity {
         setToolButtonState(trssInstallButton, idle);
         setToolButtonState(trssStartButton, idle && trssInstalled && !trssRunning);
         setToolButtonState(trssStopButton, idle && trssRunning);
+        updateGsuidButtons();
+    }
+
+    private void applyGsuidStatus(boolean installed, boolean running) {
+        gsuidInstalled = installed;
+        gsuidRunning = running;
+        if (gsuidStatusView != null) {
+            if (running) {
+                gsuidStatusView.setText("运行中 · 端口 8765");
+            } else if (installed) {
+                gsuidStatusView.setText("已安装，未运行");
+            } else {
+                gsuidStatusView.setText("未安装");
+            }
+        }
+        updateGsuidButtons();
+    }
+
+    private void updateGsuidButtons() {
+        boolean idle = !toolsBusy;
+        setToolButtonState(gsuidInstallButton, idle);
+        setToolButtonState(gsuidStartButton, idle && gsuidInstalled && !gsuidRunning);
+        setToolButtonState(gsuidStopButton, idle && gsuidRunning);
     }
 
     private static void setToolButtonState(TextView button, boolean enabled) {
@@ -3391,11 +3511,44 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void maybeAutoStartGsuid() {
+        if (!gsuidAutoStart || gsuidAutoStarted || !webLoaded) {
+            return;
+        }
+        gsuidAutoStarted = true;
+        submitTools(() -> {
+            try {
+                String token = resolveWebuiToken();
+                JSONObject data = ToolsClient.get("/Tools", token);
+                JSONArray tools = data.optJSONArray("tools");
+                boolean installed = false;
+                boolean running = false;
+                if (tools != null) {
+                    for (int i = 0; i < tools.length(); i++) {
+                        JSONObject item = tools.optJSONObject(i);
+                        if (item != null && "gsuid-core".equals(item.optString("id"))) {
+                            installed = item.optBoolean("installed", false);
+                            running = item.optBoolean("running", false);
+                            break;
+                        }
+                    }
+                }
+                if (installed && !running) {
+                    ToolsClient.post("/Tools/gsuid-core/start", token);
+                    RuntimeLog.append(this, "[app] 已随运行环境启动早柚核心");
+                }
+            } catch (Exception e) {
+                RuntimeLog.append(this, "[app] 早柚核心自动启动失败: " + shortMessage(e));
+            }
+        });
+    }
+
     /** 面板就绪后统一处理：工具自启 + 首次解压后待执行的安装动作。 */
     private void onWebReady() {
         if (System.currentTimeMillis() >= suppressToolAutoStartUntil) {
             maybeAutoStartAstrBot();
             maybeAutoStartTrss();
+            maybeAutoStartGsuid();
         }
         int action = pendingToolAction;
         if (action != PENDING_TOOL_NONE) {
@@ -3406,6 +3559,9 @@ public class MainActivity extends Activity {
             } else if (action == PENDING_TOOL_TRSS_INSTALL) {
                 RuntimeLog.append(this, "[app] 面板已就绪，自动继续安装云崽");
                 installTrss();
+            } else if (action == PENDING_TOOL_GSUID_INSTALL) {
+                RuntimeLog.append(this, "[app] 面板已就绪，自动继续安装早柚核心");
+                installGsuid();
             }
         }
     }
@@ -3611,6 +3767,243 @@ public class MainActivity extends Activity {
         }
         trssLogView.setVisibility(View.VISIBLE);
         trssLogView.setText(text);
+    }
+
+    private void installGsuid() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            if (!runtimeInstalled()) {
+                Toast.makeText(this, "运行环境尚未安装完成，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            pendingToolAction = PENDING_TOOL_GSUID_INSTALL;
+            if (!runtimeRequested) {
+                RuntimeLog.append(this, "[app] 安装早柚核心前按需启动运行环境");
+                startRuntimeService();
+                Toast.makeText(this, "正在启动运行环境，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "运行环境启动中，面板就绪后自动开始安装…", Toast.LENGTH_SHORT).show();
+            }
+            tick();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (gsuidStatusView != null) {
+            gsuidStatusView.setText("准备安装…");
+        }
+        showGsuidLog("正在下载早柚核心源码并安装 Python 依赖，首次安装可能较久…");
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/gsuid-core/install", resolveWebuiToken());
+                String jobId = data.optString("jobId", "");
+                if (jobId.isEmpty()) {
+                    throw new IllegalStateException("安装接口未返回任务 ID");
+                }
+                postOnUi(() -> pollGsuidJob(jobId));
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText("安装失败");
+                    }
+                    showGsuidLog("安装失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void pollGsuidJob(String jobId) {
+        if (destroyed) {
+            return;
+        }
+        submitTools(() -> {
+            try {
+                JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
+                String status = job.optString("status", "");
+                String log = job.optString("log", "");
+                String error = job.optString("error", "");
+                postOnUi(() -> {
+                    showGsuidLog(lastLines(log, 6));
+                    if ("running".equals(status)) {
+                        if (gsuidStatusView != null) {
+                            gsuidStatusView.setText("安装中…");
+                        }
+                        handler.postDelayed(() -> pollGsuidJob(jobId), 1200L);
+                        return;
+                    }
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if ("success".equals(status)) {
+                        if (gsuidStatusView != null) {
+                            gsuidStatusView.setText("安装完成");
+                        }
+                        Toast.makeText(this, "早柚核心安装完成", Toast.LENGTH_SHORT).show();
+                        if (gsuidAutoStart && webLoaded) {
+                            gsuidAutoStarted = false;
+                            maybeAutoStartGsuid();
+                        }
+                    } else {
+                        if (gsuidStatusView != null) {
+                            gsuidStatusView.setText("安装失败");
+                        }
+                        showGsuidLog("安装失败：" + (error.isEmpty() ? "未知错误" : error));
+                        Toast.makeText(this, "早柚核心安装失败", Toast.LENGTH_LONG).show();
+                    }
+                    updateAstrbotButtons();
+                    refreshAstrbotStatus();
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText("安装状态读取失败");
+                    }
+                    showGsuidLog("安装状态读取失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void startGsuid() {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (gsuidStatusView != null) {
+            gsuidStatusView.setText("启动中…");
+        }
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/gsuid-core/start", resolveWebuiToken());
+                String message = data.optString("message", "早柚核心启动中");
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1500L);
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText("启动失败");
+                    }
+                    showGsuidLog("启动失败：" + shortMessage(e));
+                    Toast.makeText(this, "早柚核心启动失败：" + shortMessage(e),
+                            Toast.LENGTH_LONG).show();
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void stopGsuid() {
+        if (toolsBusy) {
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        if (gsuidStatusView != null) {
+            gsuidStatusView.setText("正在停止…");
+        }
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post("/Tools/gsuid-core/stop", resolveWebuiToken());
+                String message = data.optString("message", "早柚核心已停止");
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText(message);
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1200L);
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    if (gsuidStatusView != null) {
+                        gsuidStatusView.setText("停止失败");
+                    }
+                    showGsuidLog("停止失败：" + shortMessage(e));
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void showGsuidLog(String text) {
+        if (gsuidLogView == null) {
+            return;
+        }
+        if (text == null || text.trim().isEmpty()) {
+            gsuidLogView.setVisibility(View.GONE);
+            return;
+        }
+        gsuidLogView.setVisibility(View.VISIBLE);
+        gsuidLogView.setText(text);
+    }
+
+    private void showGsCoreRegisterCode() {
+        if (!webLoaded) {
+            Toast.makeText(this, "请先启动运行环境，等待管理面板就绪后再查看", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        submitTools(() -> {
+            try {
+                JSONObject result = PanelClient.gsCoreRegisterCode(resolveWebuiToken());
+                final String code = result.optString("code", "");
+                final String path = result.optString("path", "");
+                final boolean installed = result.optBoolean("installed", false);
+                postOnUi(() -> showGsCoreRegisterCodeDialog(code, path, installed));
+            } catch (Exception e) {
+                postOnUi(() -> Toast.makeText(this,
+                        "读取注册码失败：" + shortMessage(e), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void showGsCoreRegisterCodeDialog(String code, String path, boolean installed) {
+        String message;
+        if (!installed) {
+            message = "尚未安装早柚核心，请先点击「安装 / 重新安装早柚核心」。";
+        } else if (code.isEmpty()) {
+            message = "注册码尚未生成。\n\n请先启动一次早柚核心（或开启「随运行环境自动启动」），"
+                    + "首次启动会自动生成配置文件与注册码。\n\n配置文件：" + path;
+        } else {
+            message = "注册码：\n" + code
+                    + "\n\n首次打开早柚核心 Web 控制台（http://127.0.0.1:8765/app）"
+                    + "注册管理员账号时填写。\n\n配置文件：" + path;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("早柚核心注册码")
+                .setMessage(message)
+                .setNegativeButton("关闭", null);
+        if (!code.isEmpty()) {
+            builder.setPositiveButton("复制注册码", (d, w) -> {
+                ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (manager != null) {
+                    manager.setPrimaryClip(ClipData.newPlainText("早柚核心注册码", code));
+                }
+                Toast.makeText(this, "注册码已复制", Toast.LENGTH_SHORT).show();
+            });
+        }
+        builder.show();
     }
 
     private static String lastLines(String text, int count) {
@@ -4160,6 +4553,7 @@ public class MainActivity extends Activity {
         lastHealthProbeAt = 0L;
         astrbotAutoStarted = false;
         trssAutoStarted = false;
+        gsuidAutoStarted = false;
         // 本次重启只拉起运行环境与面板，5 分钟内不连带启动 AstrBot/云崽等工具
         // （覆盖面板启动与短暂波动窗口）。
         suppressToolAutoStartUntil = System.currentTimeMillis() + 5 * 60 * 1000L;

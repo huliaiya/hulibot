@@ -6,6 +6,7 @@ import {
   cancelJob,
   getActiveJobInfo,
   getAstrBotCredentials,
+  getGsCoreRegisterCode,
   getJob,
   getToolsStatus,
   installQqProtocol,
@@ -18,7 +19,7 @@ import {
   type ToolId,
 } from '../tools/tools_manager';
 
-const TOOL_IDS: ToolId[] = ['astrbot', 'trss-yunzai'];
+const TOOL_IDS: ToolId[] = ['astrbot', 'trss-yunzai', 'gsuid-core'];
 
 function parseToolId (value: string): ToolId | null {
   return TOOL_IDS.includes(value as ToolId) ? value as ToolId : null;
@@ -78,6 +79,14 @@ export const CancelToolJobHandler: RequestHandler = async (req, res) => {
     return sendSuccess(res, cancelJob(req.params['jobId'] || ''));
   } catch (e) {
     return sendError(res, `取消安装失败: ${(e as Error).message}`);
+  }
+};
+
+export const GetGsCoreRegisterCodeHandler: RequestHandler = async (_, res) => {
+  try {
+    return sendSuccess(res, getGsCoreRegisterCode());
+  } catch (e) {
+    return sendError(res, `读取注册码失败: ${(e as Error).message}`);
   }
 };
 

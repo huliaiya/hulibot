@@ -858,6 +858,11 @@ public final class PanelClient {
         return ToolsClient.post("/Tools/job/" + encode(jobId) + "/cancel", token);
     }
 
+    /** 读取早柚核心配置文件里的 Web 控制台注册码。 */
+    public static JSONObject gsCoreRegisterCode(String token) throws IOException {
+        return ToolsClient.get("/Tools/gsuid-core/register-code", token);
+    }
+
     public static JSONObject astrbotCredentials(String token) throws IOException {
         return ToolsClient.get("/Tools/AstrBot/credentials", token);
     }

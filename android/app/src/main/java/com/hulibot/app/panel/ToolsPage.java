@@ -105,6 +105,12 @@ public final class ToolsPage implements PanelPage {
                 card.addView(PanelUi.actionRow(context, "查看账号密码",
                         "AstrBot 初始化时生成的登录凭据", v -> showCredentials(host)));
             }
+            if ("gsuid-core".equals(id)) {
+                card.addView(PanelUi.divider(context));
+                card.addView(PanelUi.tapRow(context, "查看注册码",
+                        "首次登录早柚核心 Web 控制台注册时使用",
+                        v -> showGsCoreRegisterCode(host)));
+            }
         }
         return card;
     }
@@ -238,5 +244,26 @@ public final class ToolsPage implements PanelPage {
                     .setPositiveButton("关闭", null)
                     .show();
         }, error -> host.showError("读取失败：" + error));
+    }
+
+    private void showGsCoreRegisterCode(PanelHost host) {
+        host.runInBackground(() -> PanelClient.gsCoreRegisterCode(host.token()), result -> {
+            Context context = host.context();
+            String code = result == null ? "" : result.optString("code", "");
+            String path = result == null ? "" : result.optString("path", "");
+            LinearLayout card = PanelUi.card(context);
+            card.addView(PanelUi.valueRow(context, "注册码",
+                    code.isEmpty() ? "尚未生成" : code));
+            card.addView(PanelUi.divider(context));
+            card.addView(PanelUi.noteRow(context,
+                    code.isEmpty()
+                            ? "请先启动一次早柚核心，首次启动会自动生成配置文件与注册码。"
+                            : "首次打开早柚核心 Web 控制台注册时使用。\n配置文件：" + path));
+            new AlertDialog.Builder(context)
+                    .setTitle("早柚核心注册码")
+                    .setView(card)
+                    .setPositiveButton("关闭", null)
+                    .show();
+        }, error -> host.showError("读取注册码失败：" + error));
     }
 }

@@ -256,3 +256,13 @@ Entries discovered by the Agent during task execution should follow this format:
    - 协议端失败部署写 .qq-provision-failed 标记，6 小时内不自动重试（与 AstrBot 升级失败节流一致）；install-only 解压失败不得再展示“运行环境已安装”
    - 等级加速（/qqsign/run、定时器、#等级加速 指令）共用 runLevelAccelerationOnce in-flight Promise 去重
 
+
+[Project Knowledge Summary]
+- Date: 2026-12-15
+- Context: v1.0.39 集成早柚核心（GsCore）安装、注册码查看与随运行环境自启
+- Category: Operations & Deployment
+- Instructions:
+   - 早柚核心指 Genshin-bots/gsuid_core（GsCore），安装在 /data/tools/gsuid-core，工具 id 为 gsuid-core；uv 管理的 Python 3.13 虚拟环境位于 .venv，启动命令为 `PYTHONUNBUFFERED=1 setsid ./.venv/bin/python -m gsuid_core.core`，HTTP/WebSocket 端口 8765
+   - Web 控制台地址 http://127.0.0.1:8765/app；首次启动/安装脚本会生成 data/config.json，REGISTER_CODE 即 WebConsole 管理员注册码；后端接口 GET /Tools/gsuid-core/register-code 返回 {installed, initialized, path, code}
+   - 通过 Tools 通用任务接口安装（POST /Tools/gsuid-core/install）与启停（start/stop）；安装时自动通过 uv python install 3.13 + uv sync 拉取依赖并初始化配置文件，拉取失败会回退 GitHub/PyPI 镜像
+   - App 设置页“早柚核心”卡片包含安装/启动/停止、查看注册码（可复制）、随运行环境自动启动开关（偏好键 gsuid_autostart，默认关闭）；原生面板“工具”页同步展示早柚核心与查看注册码入口
