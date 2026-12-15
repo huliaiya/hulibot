@@ -51,7 +51,7 @@ final class ProotLauncher {
      * 这样 readline、Ctrl+C、颜色输出等行为与真实终端一致。
      */
     static Process startShell(Context context, File rootfs) throws IOException {
-        List<String> cmd = buildCommand(context, rootfs, "/data", "dumb",
+        List<String> cmd = buildCommand(context, rootfs, "/", "dumb",
                 Arrays.asList("/usr/bin/script", "-qefc", "/bin/bash -i", "/dev/null"));
         return startProcess(context, cmd);
     }
@@ -67,7 +67,7 @@ final class ProotLauncher {
 
     /** 当伪终端不可用时的降级方案：直接使用管道连接 bash。 */
     static Process startShellFallback(Context context, File rootfs) throws IOException {
-        List<String> cmd = buildCommand(context, rootfs, "/data", "dumb",
+        List<String> cmd = buildCommand(context, rootfs, "/", "dumb",
                 Arrays.asList("/bin/bash", "-i"));
         return startProcess(context, cmd);
     }
@@ -134,12 +134,16 @@ final class ProotLauncher {
             if (!hostShare.isDirectory()) {
                 hostShare.mkdirs();
             }
-            File guestShare = new File(rootfs, "mnt/share");
-            if (!guestShare.isDirectory()) {
-                guestShare.mkdirs();
+            // 仅在宿主机目录确实存在时才绑定，否则 proot 会打印
+            // "can't sanitize binding ... No such file or directory" 警告到终端输出。
+            if (hostShare.isDirectory()) {
+                File guestShare = new File(rootfs, "mnt/share");
+                if (!guestShare.isDirectory()) {
+                    guestShare.mkdirs();
+                }
+                cmd.add("-b");
+                cmd.add(hostShare.getAbsolutePath() + ":/mnt/share");
             }
-            cmd.add("-b");
-            cmd.add(hostShare.getAbsolutePath() + ":/mnt/share");
         } catch (Throwable ignored) {
             // 公共存储不可写时不挂载，避免整个 proot 启动失败。
         }

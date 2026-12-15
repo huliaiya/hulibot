@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -227,6 +228,7 @@ public class MainActivity extends Activity {
     private MiuiSwitch batterySwitch;
     private MiuiSwitch autoScrollSwitch;
     private TextView privilegeStatus;
+    private TextView permissionCheckStatus;
 
     private TextView updateStatus;
     private MiuiSwitch clashSwitch;
@@ -251,6 +253,7 @@ public class MainActivity extends Activity {
     private String lastLog = "";
     private String webuiToken = "";
     private boolean firstLaunchPermissionFlow = false;
+    private boolean pendingContinuePermissionFlow = false;
     private long lastHealthProbeAt = 0L;
     private int healthProbeFailures = 0;
 
@@ -508,15 +511,16 @@ public class MainActivity extends Activity {
     }
 
     private void startPermissionFlow() {
-        // 外置共享目录需要写公共存储权限（targetSdk 28）。
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q
-                && androidx.core.content.ContextCompat.checkSelfPermission(
-                        this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                        != PackageManager.PERMISSION_GRANTED) {
-            firstLaunchPermissionFlow = true;
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                    Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
-            return;
+        // 外置共享目录需要“所有文件访问”权限。Android 11+ 需跳系统设置页授权，
+        // 用标记确保只引导一次，避免每次启动都弹。
+        if (!hasAllFilesAccess()) {
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (!prefs.getBoolean("all_files_access_asked", false)) {
+                prefs.edit().putBoolean("all_files_access_asked", true).apply();
+                pendingContinuePermissionFlow = true;
+                requestAllFilesAccess();
+                return;
+            }
         }
         startNotificationPermissionFlow();
     }
@@ -2456,6 +2460,15 @@ public class MainActivity extends Activity {
         privilegeRow.setClickable(true);
         privilegeRow.setOnClickListener(v -> requestPrivilege());
         keepCard.addView(privilegeRow);
+        keepCard.addView(Miui.divider(this));
+        permissionCheckStatus = Miui.text(this, "点击检查", 14, Miui.TEXT_SECONDARY, false);
+        LinearLayout permissionRow = Miui.valueRow(this, "权限检查", permissionCheckStatus);
+        permissionRow.setClickable(true);
+        permissionRow.setOnClickListener(v -> {
+            showPermissionCheckDialog();
+            refreshPermissionCheckStatus();
+        });
+        keepCard.addView(permissionRow);
         column.addView(keepCard);
 
         TextView hint = Miui.text(this,
@@ -2911,6 +2924,7 @@ public class MainActivity extends Activity {
         if (privilegeStatus != null) {
             privilegeStatus.setText(PrivilegeManager.statusSummary(this));
         }
+        refreshPermissionCheckStatus();
         if (astrbotAutoStartSwitch != null) {
             astrbotAutoStartSwitch.setChecked(astrbotAutoStart, false);
         }
@@ -4025,6 +4039,75 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** 是否拥有外置共享目录所需的“所有文件访问”权限。 */
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                return;
+            } catch (Throwable ignored) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    return;
+                } catch (Throwable ignored2) {
+                }
+            }
+        } else if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return;
+        }
+        Toast.makeText(this, "所有文件访问权限已授予", Toast.LENGTH_SHORT).show();
+    }
+
+    /** 汇总软件所需的全部权限状态，用于设置页权限检查。 */
+    private String permissionCheckSummary() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(notificationsGranted() ? "通知：已授予" : "通知：未授予");
+        sb.append('\n');
+        sb.append(hasAllFilesAccess() ? "所有文件访问：已授予" : "所有文件访问：未授予（外置共享目录需要）");
+        sb.append('\n');
+        sb.append(isIgnoringBatteryOptimizations() ? "忽略电池优化：已开启" : "忽略电池优化：未开启");
+        sb.append('\n');
+        sb.append("保活：" + PrivilegeManager.statusSummary(this));
+        sb.append('\n');
+        sb.append(UpdateManager.canInstall(this) ? "安装未知应用：已授权" : "安装未知应用：未授权（应用更新需要）");
+        return sb.toString().trim();
+    }
+
+    private void refreshPermissionCheckStatus() {
+        if (permissionCheckStatus == null) {
+            return;
+        }
+        boolean allOk = notificationsGranted() && hasAllFilesAccess()
+                && isIgnoringBatteryOptimizations() && UpdateManager.canInstall(this);
+        permissionCheckStatus.setText(allOk ? "全部就绪" : "有权限待授予，点击查看");
+        permissionCheckStatus.setTextColor(allOk ? Miui.SUCCESS : Miui.TEXT_SECONDARY);
+    }
+
+    private void showPermissionCheckDialog() {
+        String title = "权限检查";
+        String msg = permissionCheckSummary();
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton("申请所有文件访问", (d, w) -> requestAllFilesAccess())
+                .setNeutralButton("申请通知权限", (d, w) -> requestNotificationPermission())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted()) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
@@ -4112,6 +4195,10 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshSettings();
+        if (pendingContinuePermissionFlow) {
+            pendingContinuePermissionFlow = false;
+            handler.postDelayed(this::startNotificationPermissionFlow, 400);
+        }
         if (pendingUpdateApk != null && UpdateManager.canInstall(this)) {
             attemptInstallUpdate();
         }

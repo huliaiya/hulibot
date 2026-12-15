@@ -241,5 +241,8 @@ Entries discovered by the Agent during task execution should follow this format:
 - Category: Architecture
 - Instructions:
    - 手机与 Debian 互传文件：宿主机公共目录 `/sdcard/Download/hulibot`（Environment.getExternalStorageDirectory()/Download/hulibot）在 ProotLauncher.buildCommand 里创建并 `-b <host>:/mnt/share` 挂进 rootfs，Shell 里 `cd /mnt/share` 读写，MT 管理器可直接访问公共目录；挂载失败静默跳过不影响 proot 启动
-   - Manifest 加 READ_EXTERNAL_STORAGE + WRITE_EXTERNAL_STORAGE(maxSdkVersion 28)；首启权限流程新增 REQ_STORAGE=2，申请存储后再走通知/电池流程（startPermissionFlow → startNotificationPermissionFlow 拆分）
+   - Manifest 加 READ_EXTERNAL_STORAGE + WRITE_EXTERNAL_STORAGE(maxSdkVersion 28) + MANAGE_EXTERNAL_STORAGE；首启权限流程申请“所有文件访问”（ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，all_files_access_asked 标记只引导一次，onResume 用 pendingContinuePermissionFlow 续接通知流程）
+   - proot 挂载共享目录仅在宿主机 /sdcard/Download/hulibot 确实存在时加 -b，避免 “can't sanitize binding ... No such file or directory” 警告打印到终端
+   - Shell/降级 shell 默认工作目录由 /data 改为 /（Debian 根目录）
+   - 设置页“保活与权限”卡片新增“权限检查”行（permissionCheckStatus + showPermissionCheckDialog）：汇总通知/所有文件访问/电池优化/Root-Shizuku/安装未知应用状态，可一键申请所有文件访问、通知权限；refreshSettings 与 onResume 刷新状态
 
