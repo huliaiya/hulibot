@@ -235,3 +235,11 @@ Entries discovered by the Agent during task execution should follow this format:
    - 云崽新增 `KEY_TRSS_AUTOSTART`（默认 false）+ `maybeAutoStartTrss()`（照 AstrBot 模板，查 /Tools 中 trss-yunzai installed && !running 则 POST /Tools/trss-yunzai/start），触发点：开关打开、安装成功、onWebReady；restartRuntime 复位 trssAutoStarted
    - 云崽终端标签改为可交互 PTY（用户坚持要 stdin）：`ProotLauncher.startTrssShell()` 在 `/data/tools/trss-yunzai` 起 `script -qefc "/bin/bash -i"`，复用 Shell 的 terminalProcess/stdin/sanitizer/drain 机制；switchTerminalMode 在 Shell/云崽间切换时先 stopTerminalSession，云崽显示输入框（hint 提示 node . 启动/stop 停止），AstrBot 仍是纯日志模式；renderTrssLog/trssLogTick 成死代码但保留
 
+[Project Knowledge Summary]
+- Date: 2026-12-15
+- Context: v1.0.35 外置共享目录（手机与 rootfs 互传文件）
+- Category: Architecture
+- Instructions:
+   - 手机与 Debian 互传文件：宿主机公共目录 `/sdcard/Download/hulibot`（Environment.getExternalStorageDirectory()/Download/hulibot）在 ProotLauncher.buildCommand 里创建并 `-b <host>:/mnt/share` 挂进 rootfs，Shell 里 `cd /mnt/share` 读写，MT 管理器可直接访问公共目录；挂载失败静默跳过不影响 proot 启动
+   - Manifest 加 READ_EXTERNAL_STORAGE + WRITE_EXTERNAL_STORAGE(maxSdkVersion 28)；首启权限流程新增 REQ_STORAGE=2，申请存储后再走通知/电池流程（startPermissionFlow → startNotificationPermissionFlow 拆分）
+

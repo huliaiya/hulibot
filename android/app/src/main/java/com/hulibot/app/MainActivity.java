@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
     private static final long MAX_WAIT_MS = 20L * 60L * 1000L;
     private static final int MAX_LOG_LINES = 400;
     private static final int REQ_NOTIFICATIONS = 1;
+    private static final int REQ_STORAGE = 2;
     static final String PREFS = "hulibot_prefs";
     private static final String KEY_PERMISSIONS_ASKED = "permissions_asked";
     private static final String KEY_LAST_UI_VERSION = "last_ui_version";
@@ -507,6 +508,20 @@ public class MainActivity extends Activity {
     }
 
     private void startPermissionFlow() {
+        // 外置共享目录需要写公共存储权限（targetSdk 28）。
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q
+                && androidx.core.content.ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+            firstLaunchPermissionFlow = true;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return;
+        }
+        startNotificationPermissionFlow();
+    }
+
+    private void startNotificationPermissionFlow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted()) {
             firstLaunchPermissionFlow = true;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
@@ -4021,6 +4036,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE) {
+            // 存储权限处理完，继续通知/电池流程。
+            handler.postDelayed(this::startNotificationPermissionFlow, 300);
+            return;
+        }
         if (requestCode == REQ_NOTIFICATIONS) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (notifSwitch != null) {

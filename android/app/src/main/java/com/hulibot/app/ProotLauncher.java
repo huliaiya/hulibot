@@ -1,6 +1,7 @@
 package com.hulibot.app;
 
 import android.content.Context;
+import android.os.Environment;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -126,6 +127,22 @@ final class ProotLauncher {
         cmd.add("/sys");
         cmd.add("-b");
         cmd.add(shm.getAbsolutePath() + ":/dev/shm");
+        // 外置共享目录：宿主机 /sdcard/Download/hulibot 挂到 rootfs 内 /mnt/share，
+        // 手机端（MT 管理器等）和 Debian 环境可双向读写、互传文件。
+        File hostShare = new File(Environment.getExternalStorageDirectory(), "Download/hulibot");
+        try {
+            if (!hostShare.isDirectory()) {
+                hostShare.mkdirs();
+            }
+            File guestShare = new File(rootfs, "mnt/share");
+            if (!guestShare.isDirectory()) {
+                guestShare.mkdirs();
+            }
+            cmd.add("-b");
+            cmd.add(hostShare.getAbsolutePath() + ":/mnt/share");
+        } catch (Throwable ignored) {
+            // 公共存储不可写时不挂载，避免整个 proot 启动失败。
+        }
         cmd.add("-w");
         cmd.add(workDir);
         cmd.add("/usr/bin/env");
