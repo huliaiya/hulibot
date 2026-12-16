@@ -427,6 +427,18 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
+      - name: Pre-pull BuildKit image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Docker Hub 匿名拉取经常 429，优先从 Google 公共镜像拉取并打回本地标签，
+          # setup-buildx-action 启动 builder 时会直接复用本地镜像。
+          if docker pull mirror.gcr.io/moby/buildkit:buildx-stable-1; then
+            docker tag mirror.gcr.io/moby/buildkit:buildx-stable-1 moby/buildkit:buildx-stable-1
+          else
+            docker pull moby/buildkit:buildx-stable-1
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
