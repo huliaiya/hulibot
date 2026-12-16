@@ -32,12 +32,20 @@ echo ">>> 生成轻量更新包 runtime.tgz（面板 Shell / 内置插件 / 启�
 RUNTIME_TMP="$(mktemp -d)"
 trap 'rm -rf "$RUNTIME_TMP"' EXIT
 # 只提取动态组件，应用更新时覆盖这些文件即可，无需重装整个运行环境。
-tar -xf "$OUT_DIR/rootfs.tar" -C "$RUNTIME_TMP" \
+# buildx 导出的 tar 条目可能带或不带 ./ 前缀，两种格式都兼容。
+if ! tar -xf "$OUT_DIR/rootfs.tar" -C "$RUNTIME_TMP" \
   ./start.sh \
   ./opt/hulibot/shell \
   ./opt/hulibot/default-plugins \
   ./opt/hulibot/loader.cjs \
-  ./usr/local/bin/provision-qq
+  ./usr/local/bin/provision-qq; then
+  tar -xf "$OUT_DIR/rootfs.tar" -C "$RUNTIME_TMP" \
+    start.sh \
+    opt/hulibot/shell \
+    opt/hulibot/default-plugins \
+    opt/hulibot/loader.cjs \
+    usr/local/bin/provision-qq
+fi
 tar -C "$RUNTIME_TMP" -cf "$OUT_DIR/runtime.tar" .
 gzip -9 -f "$OUT_DIR/runtime.tar"
 mv "$OUT_DIR/runtime.tar.gz" "$OUT_DIR/runtime.tgz"
