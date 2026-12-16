@@ -587,6 +587,10 @@ public class MainActivity extends Activity {
             return;
         }
         currentTab = index;
+        if (index != 2) {
+            // 离开终端页后停止早柚核心日志轮询，避免后台持续请求。
+            stopGsCoreLogPolling();
+        }
         homePage.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
         browserPage.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
         terminalPage.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
@@ -3211,6 +3215,9 @@ public class MainActivity extends Activity {
             }
             if (trssStatusView != null && !trssInstalled) {
                 trssStatusView.setText("运行环境未就绪");
+            }
+            if (gsuidStatusView != null && !gsuidInstalled) {
+                gsuidStatusView.setText("运行环境未就绪");
             }
             updateAstrbotButtons();
             return;

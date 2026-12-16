@@ -63,7 +63,7 @@ final class ProotLauncher {
      */
     static Process startTrssShell(Context context, File rootfs) throws IOException {
         String command = "cd /data/tools/trss-yunzai && mkdir -p logs && touch logs/trss.log"
-                + " && (tail -n 80 -F logs/trss.log 2>/dev/null &) ; exec /bin/bash -i";
+                + " && (tail -n 80 -F --pid=$$ logs/trss.log 2>/dev/null &) ; exec /bin/bash -i";
         List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "xterm-256color",
                 Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
         return startProcess(context, cmd);

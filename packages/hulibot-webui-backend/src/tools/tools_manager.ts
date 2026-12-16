@@ -624,7 +624,8 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
 
 function gsCoreInstalled () {
   return existsSync(join(GSCORE_DIR, 'pyproject.toml'))
-    && existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python'));
+    && (existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python'))
+      || existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python3')));
 }
 
 export async function getToolsStatus (): Promise<ToolStatus[]> {
@@ -830,8 +831,8 @@ export async function installTool (id: ToolId) {
       '  done',
       'fi',
       'if [ "$synced" != 1 ]; then echo "[tools] 早柚核心依赖安装失败" >&2; exit 1; fi',
-      'if [ ! -x .venv/bin/python ]; then echo "[tools] 未生成 Python 虚拟环境" >&2; exit 1; fi',
-      '.venv/bin/python -c "from gsuid_core.config import CoreConfig; CoreConfig()" || echo "[tools] 配置文件将在首次启动时生成"',
+      'if [ ! -x .venv/bin/python ] && [ ! -x .venv/bin/python3 ]; then echo "[tools] 未生成 Python 虚拟环境" >&2; exit 1; fi',
+      'PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/bin/python3; "$PY" -c "from gsuid_core.config import CoreConfig; CoreConfig()" || echo "[tools] 配置文件将在首次启动时生成"',
       'echo "[tools] 早柚核心安装完成"',
     ].join('\n'), {
       after: async () => {
@@ -930,7 +931,7 @@ export async function startTool (id: ToolId) {
     const pid = await spawnDetached([
       `cd "${GSCORE_DIR}"`,
       'mkdir -p data/logs',
-      'PYTHONUNBUFFERED=1 nohup setsid ./.venv/bin/python -m gsuid_core.core > data/logs/service.log 2>&1 &',
+      'PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/bin/python3; PYTHONUNBUFFERED=1 nohup setsid "$PY" -m gsuid_core.core > data/logs/service.log 2>&1 &',
     ].join('\n'), join(ROOT, 'gsuid-core.pid'));
     state['gsuid-core'] = state['gsuid-core'] || { installedAt: Date.now() };
     state['gsuid-core'].pid = pid;
