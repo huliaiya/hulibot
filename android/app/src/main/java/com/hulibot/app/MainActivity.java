@@ -4254,14 +4254,20 @@ public class MainActivity extends Activity {
                         return;
                     }
                     String existingId = existing == null ? "" : existing.optString("id", "");
-                    if (!existingId.isEmpty()) {
+                    String existingTool = existing == null ? "" : existing.optString("tool", "");
+                    if (!existingId.isEmpty() && "qq-protocol".equals(existingTool)) {
                         qqInstallJobId = existingId;
-                        showQqLog("已有安装任务在运行，已显示该任务日志：\n"
+                        showQqLog("检测到正在运行的 LinuxQQ 安装任务，已继续显示该任务日志：\n"
                                 + lastLines(existing.optString("log", ""), 6));
                         if (qqInstallButton != null) {
-                            qqInstallButton.setText("正在安装（其他任务）…");
+                            qqInstallButton.setText("正在安装 LinuxQQ 协议端…");
                         }
                         pollQqInstallJob(existingId);
+                        return;
+                    }
+                    if (!existingId.isEmpty()) {
+                        finishQqInstall(false, "当前有其它安装任务正在运行（" + existingTool
+                                + "），请等待完成后再安装 LinuxQQ 协议端");
                         return;
                     }
                     finishQqInstall(false, "安装失败：" + shortMessage(e));
@@ -4278,6 +4284,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject job = ToolsClient.get("/Tools/job/" + jobId, resolveWebuiToken());
                 String status = job.optString("status", "");
+                String tool = job.optString("tool", "");
                 String log = job.optString("log", "");
                 String error = job.optString("error", "");
                 postOnUi(() -> {
@@ -4291,8 +4298,10 @@ public class MainActivity extends Activity {
                         handler.postDelayed(() -> pollQqInstallJob(jobId), 1200L);
                         return;
                     }
-                    if ("success".equals(status)) {
+                    if ("success".equals(status) && "qq-protocol".equals(tool)) {
                         finishQqInstall(true, "");
+                    } else if ("success".equals(status)) {
+                        finishQqInstall(false, "安装任务已结束，但未确认 LinuxQQ 协议端安装结果");
                     } else {
                         String reason = error.isEmpty() ? "未知错误" : error;
                         if ("已取消".equals(reason)) {

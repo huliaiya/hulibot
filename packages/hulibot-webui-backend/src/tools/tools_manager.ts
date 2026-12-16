@@ -632,12 +632,17 @@ export async function getToolsStatus (): Promise<ToolStatus[]> {
   const state = loadState();
   const astrbotInstalled = existsSync(join(ASTRBOT_DIR, 'data', 'cmd_config.json')) && existsSync(astrbotBin());
   const trssInstalled = existsSync(join(TRSS_DIR, 'package.json')) && existsSync(join(NODE_DIR, 'bin', 'node'));
+  const [astrbotRunning, trssRunning, gsuidRunning] = await Promise.all([
+    portOpen(ASTRBOT_PORT),
+    portOpen(2536),
+    portOpen(GSCORE_PORT),
+  ]);
   return [
     {
       id: 'astrbot',
       name: 'AstrBot',
       installed: astrbotInstalled,
-      running: await portOpen(ASTRBOT_PORT),
+      running: astrbotRunning,
       port: ASTRBOT_PORT,
       version: state.astrbot ? '已初始化' : '',
       description: '大模型聊天机器人控制台，可直接在 WebUI 内打开并自动登录',
@@ -646,7 +651,7 @@ export async function getToolsStatus (): Promise<ToolStatus[]> {
       id: 'trss-yunzai',
       name: 'TRSS-Yunzai',
       installed: trssInstalled,
-      running: await portOpen(2536),
+      running: trssRunning,
       port: 2536,
       version: state['trss-yunzai'] ? '已安装' : '',
       description: 'Yunzai 机器人框架，内置便携 Node.js，安装依赖后即可启动',
@@ -655,7 +660,7 @@ export async function getToolsStatus (): Promise<ToolStatus[]> {
       id: 'gsuid-core',
       name: '早柚核心',
       installed: gsCoreInstalled(),
-      running: await portOpen(GSCORE_PORT),
+      running: gsuidRunning,
       port: GSCORE_PORT,
       version: state['gsuid-core'] ? '已安装' : '',
       description: '早柚核心（GsCore）跨平台机器人服务框架，内置 Web 控制台与插件生态',
