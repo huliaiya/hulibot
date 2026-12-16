@@ -28,6 +28,20 @@ docker buildx build \
   -o "type=tar,dest=$OUT_DIR/rootfs.tar" \
   .
 
+echo ">>> 生成轻量更新包 runtime.tgz（面板 Shell / 内置插件 / 启动脚本）..."
+RUNTIME_TMP="$(mktemp -d)"
+trap 'rm -rf "$RUNTIME_TMP"' EXIT
+# 只提取动态组件，应用更新时覆盖这些文件即可，无需重装整个运行环境。
+tar -xf "$OUT_DIR/rootfs.tar" -C "$RUNTIME_TMP" \
+  ./start.sh \
+  ./opt/hulibot/shell \
+  ./opt/hulibot/default-plugins \
+  ./opt/hulibot/loader.cjs \
+  ./usr/local/bin/provision-qq
+tar -C "$RUNTIME_TMP" -cf "$OUT_DIR/runtime.tar" .
+gzip -9 -f "$OUT_DIR/runtime.tar"
+mv "$OUT_DIR/runtime.tar.gz" "$OUT_DIR/runtime.tgz"
+
 echo ">>> 压缩 rootfs ..."
 # 注意：资源不能以 .gz 结尾。AAPT 会把以 .gz 结尾的 asset 自动解压并去掉后缀，
 # 导致 APK 内变成 assets/rootfs.tar（体积暴涨且与代码里的名字不一致）。
@@ -36,4 +50,4 @@ gzip -9 -f "$OUT_DIR/rootfs.tar"
 mv "$OUT_DIR/rootfs.tar.gz" "$OUT_DIR/rootfs.tgz"
 
 echo ">>> 完成: $OUT_DIR/rootfs.tgz"
-ls -lh "$OUT_DIR/rootfs.tgz"
+ls -lh "$OUT_DIR/rootfs.tgz" "$OUT_DIR/runtime.tgz"

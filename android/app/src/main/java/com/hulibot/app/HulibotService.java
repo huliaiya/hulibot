@@ -33,6 +33,11 @@ public class HulibotService extends Service {
     public static final String EXTRA_INSTALL_ONLY = "hulibot.install_only";
     private static final int NOTIFICATION_ID = 1001;
     private static final int WEBUI_PORT = 1314;
+    /**
+     * 基础 rootfs 版本（Debian 系统与内置二进制）。只有此值变化时才重解压完整 rootfs；
+     * 普通应用更新只做面板/插件等动态组件的快速覆盖，不重装整个运行环境。
+     */
+    private static final String ROOTFS_BASE_VERSION = "1";
     private static final long STABLE_RUN_MS = 60_000L;
     private static final long HEALTH_INTERVAL_MS = 60_000L;
     private static final long HEALTH_STARTUP_GRACE_MS = 15 * 60_000L;
@@ -147,28 +152,48 @@ public class HulibotService extends Service {
         try {
             File marker = new File(rootfs, ".installed");
             File versionFile = new File(rootfs, ".version");
-            String installedVersion = "";
-            if (versionFile.exists()) {
-                try {
-                    installedVersion = new String(java.nio.file.Files.readAllBytes(versionFile.toPath()),
-                            java.nio.charset.StandardCharsets.UTF_8).trim();
-                } catch (Exception ignored) {
-                }
-            }
+            File baseVersionFile = new File(rootfs, ".base-version");
+            String installedVersion = readTextFile(versionFile);
+            String installedBaseVersion = readTextFile(baseVersionFile);
             String expectedVersion = appVersionCode();
-            if (!marker.exists() || !expectedVersion.equals(installedVersion)) {
-                setStatus(this, marker.exists()
-                        ? "正在更新内置环境…"
-                        : "首次启动：正在解压内置环境（约 1-2 分钟）…");
+            String expectedBaseVersion = ROOTFS_BASE_VERSION;
+            String effectiveInstalledBase = installedBaseVersion.isEmpty()
+                    ? ROOTFS_BASE_VERSION : installedBaseVersion;
+
+            if (!marker.exists()) {
+                setStatus(this, "首次启动：正在解压内置环境（约 1-2 分钟）…");
                 RootfsInstaller.install(this, rootfs);
-                try {
-                    java.nio.file.Files.write(versionFile.toPath(),
-                            expectedVersion.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                } catch (Exception e) {
-                    RuntimeLog.append(this, "[service] 写入环境版本失败: " + e.getMessage());
-                }
+                writeTextFile(versionFile, expectedVersion);
+                writeTextFile(baseVersionFile, expectedBaseVersion);
                 RuntimeLog.append(this, "[service] 内置环境解压完成，版本 " + expectedVersion);
+            } else if (!expectedBaseVersion.equals(effectiveInstalledBase)) {
+                setStatus(this, "正在更新运行环境基础组件…");
+                RootfsInstaller.install(this, rootfs);
+                writeTextFile(versionFile, expectedVersion);
+                writeTextFile(baseVersionFile, expectedBaseVersion);
+                RuntimeLog.append(this, "[service] 运行环境基础组件更新完成，版本 " + expectedVersion);
+            } else if (!expectedVersion.equals(installedVersion)) {
+                setStatus(this, "正在快速更新面板与内置插件（无需重装运行环境）…");
+                boolean overlayUpdated = false;
+                try {
+                    RootfsInstaller.installOverlay(this, rootfs);
+                    overlayUpdated = true;
+                } catch (Throwable overlayError) {
+                    RuntimeLog.append(this, "[service] 快速更新组件失败，回退为完整解压："
+                            + overlayError.getMessage());
+                }
+                if (!overlayUpdated) {
+                    RootfsInstaller.install(this, rootfs);
+                }
+                writeTextFile(versionFile, expectedVersion);
+                writeTextFile(baseVersionFile, expectedBaseVersion);
+                RuntimeLog.append(this, overlayUpdated
+                        ? "[service] 面板与内置插件快速更新完成，版本 " + expectedVersion
+                        : "[service] 完整更新完成，版本 " + expectedVersion);
             } else {
+                if (installedBaseVersion.isEmpty()) {
+                    writeTextFile(baseVersionFile, expectedBaseVersion);
+                }
                 RuntimeLog.append(this, "[service] 检测到已安装的内置环境");
             }
         } catch (Throwable t) {
@@ -258,6 +283,27 @@ public class HulibotService extends Service {
                 updateNotification(status);
                 sleepBeforeRestart(delay);
             }
+        }
+    }
+
+    private static String readTextFile(File file) {
+        if (file == null || !file.exists()) {
+            return "";
+        }
+        try {
+            return new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void writeTextFile(File file, String value) {
+        try {
+            java.nio.file.Files.write(file.toPath(),
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            RuntimeLog.append(this, "[service] 写入 " + file.getName() + " 失败: " + e.getMessage());
         }
     }
 

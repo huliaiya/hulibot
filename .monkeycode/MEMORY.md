@@ -275,3 +275,12 @@ Entries discovered by the Agent during task execution should follow this format:
    - 云崽终端标签（ProotLauncher.startTrssShell）在 PTY 内先 `tail -n 80 -F logs/trss.log` 再 `exec /bin/bash -i`，同时显示后端启动的云崽日志并保留命令输入
    - 早柚核心终端标签为纯日志轮询模式（GET /Tools/GsCore/log?offset=），读取 /data/tools/gsuid-core/data/logs/service.log（启动命令重定向的 stdout/stderr）
    - 原生面板实例页的登录按钮打开内置 WebView 登录页：当前实例 `/webui/qq_login`，其它实例 `/webui/qq_login?instance=<name>`（前端自动走后端 /Instances/Proxy 代理），复用扫码/快速登录/密码登录完整流程
+
+[Project Knowledge Summary]
+- Date: 2026-12-16
+- Context: v1.0.43 应用更新与完整 rootfs 解压解耦（轻量 runtime 覆盖更新）
+- Category: Operations & Deployment
+- Instructions:
+   - APK 除 rootfs.tgz 外新增 assets/runtime.tgz（由 android/scripts/build-rootfs.sh 从 rootfs.tar 提取 start.sh、/opt/hulibot/shell、/opt/hulibot/default-plugins、loader.cjs、provision-qq 生成，不入库）
+   - HulibotService 首次安装或 ROOTFS_BASE_VERSION 变化时全量解压 rootfs；普通应用版本变化只调用 RootfsInstaller.installOverlay 覆盖运行时动态组件并更新 .version，不再重装 rootfs；overlay 失败自动回退全量解压
+   - 基础系统需要真正升级时提升 HulibotService.ROOTFS_BASE_VERSION（当前为 1），已记录在 rootfs/.base-version，旧安装缺省按 1 处理

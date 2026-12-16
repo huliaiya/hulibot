@@ -34,21 +34,38 @@ import java.util.Set;
 final class RootfsInstaller {
 
     private static final String[] ASSET_NAMES = {"rootfs.tgz", "rootfs.tar.gz", "rootfs.tar"};
+    private static final String[] OVERLAY_ASSET_NAMES = {"runtime.tgz"};
 
     private RootfsInstaller() {
     }
 
+    /** 首次安装或基础运行环境升级：完整解压 rootfs。 */
     static void install(Context context, File dest) throws IOException {
+        extract(context, dest, ASSET_NAMES, false, true);
+    }
+
+    /**
+     * 应用更新时的轻量更新：只覆盖面板 Shell、内置插件、启动脚本等动态组件，
+     * 不重装 Debian 基础系统与用户数据。
+     */
+    static void installOverlay(Context context, File dest) throws IOException {
+        extract(context, dest, OVERLAY_ASSET_NAMES, true, false);
+    }
+
+    private static void extract(Context context, File dest, String[] assetNames,
+                                boolean overlayOnly, boolean writeInstalledMarker) throws IOException {
         if (!dest.exists() && !dest.mkdirs()) {
             throw new IOException("无法创建 rootfs 目录: " + dest);
         }
         File destCanonical = dest.getCanonicalFile();
-        RuntimeLog.append(context, "[install] 开始解压内置环境到 " + dest.getAbsolutePath());
+        RuntimeLog.append(context, overlayOnly
+                ? "[install] 开始快速更新面板与内置组件"
+                : "[install] 开始解压内置环境到 " + dest.getAbsolutePath());
 
         String assetName = null;
         InputStream opened = null;
         IOException lastError = null;
-        for (String candidate : ASSET_NAMES) {
+        for (String candidate : assetNames) {
             try {
                 opened = context.getAssets().open(candidate);
                 assetName = candidate;
@@ -58,8 +75,8 @@ final class RootfsInstaller {
             }
         }
         if (opened == null) {
-            throw new IOException("找不到内置环境资源（已尝试 "
-                    + String.join(", ", ASSET_NAMES) + "）", lastError);
+            throw new IOException("找不到内置资源（已尝试 "
+                    + String.join(", ", assetNames) + "）", lastError);
         }
         RuntimeLog.append(context, "[install] 使用资源 " + assetName);
 
@@ -82,6 +99,9 @@ final class RootfsInstaller {
             byte[] buffer = new byte[64 * 1024];
             while ((entry = tar.getNextEntry()) != null) {
                 entryCount++;
+                if (overlayOnly && !isOverlayEntry(entry.getName())) {
+                    continue;
+                }
                 if (entryCount % 500 == 0) {
                     RuntimeLog.append(context, "[install] 解压中… 已处理 " + entryCount + " 个条目");
                 }
@@ -149,11 +169,36 @@ final class RootfsInstaller {
             }
         }
 
-        File marker = new File(dest, ".installed");
-        if (!marker.exists() && !marker.createNewFile()) {
-            throw new IOException("无法写入安装标记: " + marker);
+        if (writeInstalledMarker) {
+            File marker = new File(dest, ".installed");
+            if (!marker.exists() && !marker.createNewFile()) {
+                throw new IOException("无法写入安装标记: " + marker);
+            }
         }
-        RuntimeLog.append(context, "[install] 解压完成，共 " + entryCount + " 个条目");
+        RuntimeLog.append(context, overlayOnly
+                ? "[install] 面板与内置组件更新完成"
+                : "[install] 解压完成，共 " + entryCount + " 个条目");
+    }
+
+    /** 快速更新只覆盖动态组件，基础 Debian 系统与 kernel 等不动。 */
+    private static boolean isOverlayEntry(String name) {
+        if (name == null) {
+            return false;
+        }
+        String path = name.replace('\\', '/');
+        while (path.startsWith("./")) {
+            path = path.substring(2);
+        }
+        while (path.startsWith("/")) {
+            path = path.substring(1);
+        }
+        return path.equals("start.sh")
+                || path.equals("opt/hulibot/loader.cjs")
+                || path.equals("usr/local/bin/provision-qq")
+                || path.equals("opt/hulibot/shell")
+                || path.startsWith("opt/hulibot/shell/")
+                || path.equals("opt/hulibot/default-plugins")
+                || path.startsWith("opt/hulibot/default-plugins/");
     }
 
     private static File safeResolve(File root, String name, boolean followFinalLink) throws IOException {
