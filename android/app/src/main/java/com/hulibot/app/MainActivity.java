@@ -195,6 +195,7 @@ public class MainActivity extends Activity {
     private TextView astrbotStartButton;
     private TextView astrbotStopButton;
     private TextView astrbotInstallButton;
+    private TextView astrbotUninstallButton;
     private MiuiSwitch astrbotAutoStartSwitch;
     private final ExecutorService toolsExecutor = Executors.newSingleThreadExecutor();
     private volatile boolean toolsBusy;
@@ -207,6 +208,7 @@ public class MainActivity extends Activity {
     private TextView trssStartButton;
     private TextView trssStopButton;
     private TextView trssInstallButton;
+    private TextView trssUninstallButton;
     private boolean trssInstalled;
     private boolean trssRunning;
     private boolean trssAutoStart;
@@ -217,6 +219,7 @@ public class MainActivity extends Activity {
     private TextView gsuidStartButton;
     private TextView gsuidStopButton;
     private TextView gsuidInstallButton;
+    private TextView gsuidUninstallButton;
     private boolean gsuidInstalled;
     private boolean gsuidRunning;
     private boolean gsuidAutoStart;
@@ -1181,23 +1184,22 @@ public class MainActivity extends Activity {
         if (terminalMode == mode) {
             if (mode == TERM_MODE_ASTRBOT) {
                 ensureAstrbotLogPolling();
-            } else if (mode == TERM_MODE_GSUID) {
-                ensureGsCoreLogPolling();
-            } else if (mode == TERM_MODE_SHELL || mode == TERM_MODE_TRSS) {
+            } else {
                 ensureTerminalStarted();
             }
             return;
         }
-        // 交互终端（Shell/云崽）与日志标签（AstrBot/早柚核心）互斥：从交互模式切到任何其它
+        // 交互终端（Shell/云崽/早柚核心）与日志标签（AstrBot）互斥：从交互模式切到任何其它
         // 模式都要停掉 PTY 会话，避免进程泄漏和切回时输出堆积。
-        boolean wasInteractive = terminalMode == TERM_MODE_SHELL || terminalMode == TERM_MODE_TRSS;
+        boolean wasInteractive = terminalMode == TERM_MODE_SHELL
+                || terminalMode == TERM_MODE_TRSS || terminalMode == TERM_MODE_GSUID;
         if (wasInteractive) {
             stopTerminalSession();
         }
         terminalMode = mode;
         refreshTerminalTabs();
-        // AstrBot / 早柚核心是纯日志；Shell 与云崽是带日志的可输入交互终端。
-        boolean logMode = mode == TERM_MODE_ASTRBOT || mode == TERM_MODE_GSUID;
+        // 只有 AstrBot 是纯日志；Shell、云崽和早柚核心都是带日志的可输入交互终端。
+        boolean logMode = mode == TERM_MODE_ASTRBOT;
         if (terminalInputRow != null) {
             terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
         }
@@ -1206,6 +1208,8 @@ public class MainActivity extends Activity {
         }
         if (terminalInput != null && mode == TERM_MODE_TRSS) {
             terminalInput.setHint("输入云崽终端命令，如 node . 启动、node . stop 停止");
+        } else if (terminalInput != null && mode == TERM_MODE_GSUID) {
+            terminalInput.setHint("输入早柚核心终端命令，如 .venv/bin/python -m gsuid_core.core");
         } else if (terminalInput != null) {
             terminalInput.setHint("输入命令…");
         }
@@ -1220,10 +1224,11 @@ public class MainActivity extends Activity {
             ensureAstrbotLogPolling();
         } else if (mode == TERM_MODE_GSUID) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
-            if (terminalStatusView != null) terminalStatusView.setText("早柚核心日志");
+            if (terminalStatusView != null) terminalStatusView.setText("早柚核心终端 · 日志与命令");
             gsuidLastRenderedLen = -1;
-            renderGsCoreLog();
-            ensureGsCoreLogPolling();
+            terminalSanitizer.clear();
+            if (terminalOutputView != null) terminalOutputView.setText("早柚核心交互终端\n工作目录 /data/tools/gsuid-core。\n启动后会自动显示早柚核心日志，也可以直接输入命令。\n");
+            ensureTerminalStarted();
         } else if (mode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 日志与命令");
@@ -1350,10 +1355,6 @@ public class MainActivity extends Activity {
         gsuidLastRenderedLen = -1;
         if (terminalMode == TERM_MODE_ASTRBOT) {
             renderAstrbotLog();
-        } else if (terminalMode == TERM_MODE_TRSS) {
-            renderTrssLog();
-        } else if (terminalMode == TERM_MODE_GSUID) {
-            renderGsCoreLog();
         } else if (terminalOutputView != null) {
             terminalOutputView.setText(terminalSanitizer.snapshot());
         }
@@ -1722,14 +1723,6 @@ public class MainActivity extends Activity {
             ensureAstrbotLogPolling();
             return;
         }
-        if (terminalMode == TERM_MODE_GSUID) {
-            if (terminalPlaceholder != null) {
-                terminalPlaceholder.setVisibility(View.GONE);
-            }
-            renderGsCoreLog();
-            ensureGsCoreLogPolling();
-            return;
-        }
         File rootfs = new File(getFilesDir(), "rootfs");
         if (!new File(rootfs, "bin/bash").isFile()) {
             if (terminalPlaceholder != null) {
@@ -1759,16 +1752,23 @@ public class MainActivity extends Activity {
         }
         terminalStarting = true;
         final int mySeq = ++terminalStartSeq;
-        final boolean trssMode = terminalMode == TERM_MODE_TRSS;
+        final int modeAtStart = terminalMode;
+        final boolean trssMode = modeAtStart == TERM_MODE_TRSS;
+        final boolean gsuidMode = modeAtStart == TERM_MODE_GSUID;
         if (terminalStatusView != null) {
-            terminalStatusView.setText(trssMode ? "正在连接云崽终端…" : "正在连接本地终端…");
+            terminalStatusView.setText(trssMode ? "正在连接云崽终端…"
+                    : (gsuidMode ? "正在连接早柚核心终端…" : "正在连接本地终端…"));
         }
         new Thread(() -> {
             Process process = null;
             try {
-                process = trssMode
-                        ? ProotLauncher.startTrssShell(this, rootfs)
-                        : ProotLauncher.startShell(this, rootfs);
+                if (gsuidMode) {
+                    process = ProotLauncher.startGsCoreShell(this, rootfs);
+                } else if (trssMode) {
+                    process = ProotLauncher.startTrssShell(this, rootfs);
+                } else {
+                    process = ProotLauncher.startShell(this, rootfs);
+                }
                 try {
                     Thread.sleep(350L);
                 } catch (InterruptedException ignored) {
@@ -1863,7 +1863,7 @@ public class MainActivity extends Activity {
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
             if (destroyed || terminalOutputView == null
-                    || terminalMode == TERM_MODE_ASTRBOT || terminalMode == TERM_MODE_GSUID) {
+                    || terminalMode == TERM_MODE_ASTRBOT) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1918,15 +1918,6 @@ public class MainActivity extends Activity {
         if (terminalMode == TERM_MODE_ASTRBOT) {
             astrbotLogBuffer.setLength(0);
             astrbotLogOffset = 0;
-            if (terminalOutputView != null) {
-                terminalOutputView.setText("");
-            }
-            return;
-        }
-        if (terminalMode == TERM_MODE_GSUID) {
-            gsuidLogBuffer.setLength(0);
-            gsuidLogOffset = 0;
-            gsuidLastRenderedLen = -1;
             if (terminalOutputView != null) {
                 terminalOutputView.setText("");
             }
@@ -2748,14 +2739,22 @@ public class MainActivity extends Activity {
         astrbotStartButton = Miui.pillButton(this, "启动", true, view -> startAstrbot());
         LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        startParams.rightMargin = Miui.dp(this, 8);
+        startParams.rightMargin = Miui.dp(this, 5);
         astrbotButtons.addView(astrbotStartButton, startParams);
 
         astrbotStopButton = Miui.pillButton(this, "停止", false, view -> stopAstrbot());
         LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        stopParams.leftMargin = Miui.dp(this, 8);
+        stopParams.leftMargin = Miui.dp(this, 5);
+        stopParams.rightMargin = Miui.dp(this, 5);
         astrbotButtons.addView(astrbotStopButton, stopParams);
+
+        astrbotUninstallButton = Miui.pillButton(this, "卸载", false,
+                view -> confirmUninstallTool("astrbot", "AstrBot"));
+        LinearLayout.LayoutParams uninstallParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        uninstallParams.leftMargin = Miui.dp(this, 5);
+        astrbotButtons.addView(astrbotUninstallButton, uninstallParams);
 
         astrbotCard.addView(Miui.divider(this));
         astrbotAutoStartSwitch = addSwitchRow(astrbotCard, "随运行环境自动启动",
@@ -2810,14 +2809,22 @@ public class MainActivity extends Activity {
         trssStartButton = Miui.pillButton(this, "启动", true, view -> startTrss());
         LinearLayout.LayoutParams trssStartParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        trssStartParams.rightMargin = Miui.dp(this, 8);
+        trssStartParams.rightMargin = Miui.dp(this, 5);
         trssButtons.addView(trssStartButton, trssStartParams);
 
         trssStopButton = Miui.pillButton(this, "停止", false, view -> stopTrss());
         LinearLayout.LayoutParams trssStopParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        trssStopParams.leftMargin = Miui.dp(this, 8);
+        trssStopParams.leftMargin = Miui.dp(this, 5);
+        trssStopParams.rightMargin = Miui.dp(this, 5);
         trssButtons.addView(trssStopButton, trssStopParams);
+
+        trssUninstallButton = Miui.pillButton(this, "卸载", false,
+                view -> confirmUninstallTool("trss-yunzai", "云崽 TRSS-Yunzai"));
+        LinearLayout.LayoutParams trssUninstallParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        trssUninstallParams.leftMargin = Miui.dp(this, 5);
+        trssButtons.addView(trssUninstallButton, trssUninstallParams);
 
         trssCard.addView(Miui.divider(this));
         trssAutoStartSwitch = addSwitchRow(trssCard, "随运行环境自动启动",
@@ -2872,14 +2879,22 @@ public class MainActivity extends Activity {
         gsuidStartButton = Miui.pillButton(this, "启动", true, view -> startGsuid());
         LinearLayout.LayoutParams gsuidStartParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        gsuidStartParams.rightMargin = Miui.dp(this, 8);
+        gsuidStartParams.rightMargin = Miui.dp(this, 5);
         gsuidButtons.addView(gsuidStartButton, gsuidStartParams);
 
         gsuidStopButton = Miui.pillButton(this, "停止", false, view -> stopGsuid());
         LinearLayout.LayoutParams gsuidStopParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        gsuidStopParams.leftMargin = Miui.dp(this, 8);
+        gsuidStopParams.leftMargin = Miui.dp(this, 5);
+        gsuidStopParams.rightMargin = Miui.dp(this, 5);
         gsuidButtons.addView(gsuidStopButton, gsuidStopParams);
+
+        gsuidUninstallButton = Miui.pillButton(this, "卸载", false,
+                view -> confirmUninstallTool("gsuid-core", "早柚核心"));
+        LinearLayout.LayoutParams gsuidUninstallParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gsuidUninstallParams.leftMargin = Miui.dp(this, 5);
+        gsuidButtons.addView(gsuidUninstallButton, gsuidUninstallParams);
 
         gsuidCard.addView(Miui.divider(this));
         gsuidCard.addView(Miui.actionRow(this, android.R.drawable.ic_menu_info_details,
@@ -3323,6 +3338,7 @@ public class MainActivity extends Activity {
     private void updateAstrbotButtons() {
         boolean idle = !toolsBusy;
         setToolButtonState(astrbotInstallButton, idle);
+        setToolButtonState(astrbotUninstallButton, idle && astrbotInstalled);
         setToolButtonState(astrbotStartButton, idle && astrbotInstalled && !astrbotRunning);
         setToolButtonState(astrbotStopButton, idle && astrbotRunning);
         updateTrssButtons();
@@ -3346,6 +3362,7 @@ public class MainActivity extends Activity {
     private void updateTrssButtons() {
         boolean idle = !toolsBusy;
         setToolButtonState(trssInstallButton, idle);
+        setToolButtonState(trssUninstallButton, idle && trssInstalled);
         setToolButtonState(trssStartButton, idle && trssInstalled && !trssRunning);
         setToolButtonState(trssStopButton, idle && trssRunning);
         updateGsuidButtons();
@@ -3369,8 +3386,97 @@ public class MainActivity extends Activity {
     private void updateGsuidButtons() {
         boolean idle = !toolsBusy;
         setToolButtonState(gsuidInstallButton, idle);
+        setToolButtonState(gsuidUninstallButton, idle && gsuidInstalled);
         setToolButtonState(gsuidStartButton, idle && gsuidInstalled && !gsuidRunning);
         setToolButtonState(gsuidStopButton, idle && gsuidRunning);
+    }
+
+    private void confirmUninstallTool(String toolId, String label) {
+        boolean installed;
+        if ("astrbot".equals(toolId)) {
+            installed = astrbotInstalled;
+        } else if ("trss-yunzai".equals(toolId)) {
+            installed = trssInstalled;
+        } else {
+            installed = gsuidInstalled;
+        }
+        if (!installed) {
+            Toast.makeText(this, label + " 尚未安装", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("卸载 " + label)
+                .setMessage("确定卸载 " + label + "？\n\n将停止运行中的进程并删除该框架的程序与数据，"
+                        + "此操作无法恢复。")
+                .setPositiveButton("卸载", (dialog, which) -> uninstallTool(toolId, label))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void uninstallTool(String toolId, String label) {
+        if (toolsBusy) {
+            return;
+        }
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        toolsBusy = true;
+        updateAstrbotButtons();
+        setToolStatusText(toolId, "正在卸载…");
+        setToolLogText(toolId, "正在停止并删除 " + label + " 的程序与数据…");
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.postLong("/Tools/" + toolId + "/uninstall",
+                        resolveWebuiToken());
+                final String message = data.optString("message", label + " 已卸载");
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    lastToolsRefresh = 0;
+                    setToolStatusText(toolId, "已卸载");
+                    setToolLogText(toolId, "");
+                    if ("astrbot".equals(toolId)) {
+                        astrbotAutoStarted = false;
+                    } else if ("trss-yunzai".equals(toolId)) {
+                        trssAutoStarted = false;
+                    } else {
+                        gsuidAutoStarted = false;
+                    }
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    updateAstrbotButtons();
+                    refreshAstrbotStatus();
+                });
+            } catch (Exception e) {
+                postOnUi(() -> {
+                    toolsBusy = false;
+                    setToolStatusText(toolId, "卸载失败");
+                    setToolLogText(toolId, "卸载失败：" + shortMessage(e));
+                    Toast.makeText(this, label + " 卸载失败：" + shortMessage(e),
+                            Toast.LENGTH_LONG).show();
+                    updateAstrbotButtons();
+                });
+            }
+        });
+    }
+
+    private void setToolStatusText(String toolId, String text) {
+        if ("astrbot".equals(toolId) && astrbotStatusView != null) {
+            astrbotStatusView.setText(text);
+        } else if ("trss-yunzai".equals(toolId) && trssStatusView != null) {
+            trssStatusView.setText(text);
+        } else if ("gsuid-core".equals(toolId) && gsuidStatusView != null) {
+            gsuidStatusView.setText(text);
+        }
+    }
+
+    private void setToolLogText(String toolId, String text) {
+        if ("astrbot".equals(toolId)) {
+            showAstrbotLog(text);
+        } else if ("trss-yunzai".equals(toolId)) {
+            showTrssLog(text);
+        } else if ("gsuid-core".equals(toolId)) {
+            showGsuidLog(text);
+        }
     }
 
     private static void setToolButtonState(TextView button, boolean enabled) {

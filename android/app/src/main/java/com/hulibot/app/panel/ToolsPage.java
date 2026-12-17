@@ -111,8 +111,34 @@ public final class ToolsPage implements PanelPage {
                         "首次登录早柚核心 Web 控制台注册时使用",
                         v -> showGsCoreRegisterCode(host)));
             }
+            card.addView(PanelUi.divider(context));
+            card.addView(PanelUi.tapRow(context, "卸载 " + name,
+                    "停止并删除该框架的程序与数据，释放存储空间",
+                    v -> confirmUninstall(host, id, name)));
         }
         return card;
+    }
+
+    private void confirmUninstall(PanelHost host, String id, String name) {
+        Context context = host.context();
+        new AlertDialog.Builder(context)
+                .setTitle("卸载 " + name)
+                .setMessage("确定卸载 " + name + "？\n\n将停止运行中的进程并删除该框架的程序与数据，"
+                        + "此操作无法恢复。")
+                .setPositiveButton("卸载", (d, w) -> uninstall(host, id, name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void uninstall(PanelHost host, String id, String name) {
+        host.runInBackground(() -> PanelClient.uninstallTool(host.token(), id), result -> {
+            String message = result == null ? name + " 已卸载" : result.optString("message", name + " 已卸载");
+            host.toast(message);
+            host.reload();
+        }, error -> {
+            host.showError("卸载失败：" + error);
+            host.reload();
+        });
     }
 
     private void install(PanelHost host, String id, String name) {

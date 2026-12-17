@@ -120,6 +120,22 @@ const ToolsPage = () => {
     }
   };
 
+  const uninstall = async (tool: ToolStatus) => {
+    if (!window.confirm(`确定卸载 ${tool.name}？\n\n将停止运行中的进程并删除该框架的程序与数据，此操作无法恢复。`)) {
+      return;
+    }
+    setBusy(prev => ({ ...prev, [tool.id]: 'uninstall' }));
+    try {
+      const result = await ToolsManager.uninstall(tool.id);
+      toast.success(result.message);
+      setTimeout(() => load(true), 500);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(prev => ({ ...prev, [tool.id]: '' }));
+    }
+  };
+
   const openAstrBot = async () => {
     try {
       const result = await ToolsManager.openAstrBot();
@@ -227,6 +243,17 @@ const ToolsPage = () => {
                     onPress={() => stop(tool)}
                   >
                     停止
+                  </Button>
+                )}
+                {tool.installed && (
+                  <Button
+                    color='danger'
+                    variant='bordered'
+                    size='sm'
+                    isLoading={busy[tool.id] === 'uninstall'}
+                    onPress={() => uninstall(tool)}
+                  >
+                    卸载
                   </Button>
                 )}
                 {tool.id === 'astrbot' && tool.running && (

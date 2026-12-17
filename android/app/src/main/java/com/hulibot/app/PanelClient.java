@@ -833,6 +833,10 @@ public final class PanelClient {
         return ToolsClient.postLong("/Tools/" + encode(id) + "/stop", token);
     }
 
+    public static JSONObject uninstallTool(String token, String id) throws IOException {
+        return ToolsClient.postLong("/Tools/" + encode(id) + "/uninstall", token);
+    }
+
     /** 云崽（TRSS-Yunzai）运行日志增量。 */
     public static JSONObject trssLog(String token, long offset) throws IOException {
         return ToolsClient.get("/Tools/TRSS/log?offset=" + offset, token);

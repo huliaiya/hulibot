@@ -284,3 +284,13 @@ Entries discovered by the Agent during task execution should follow this format:
    - APK 除 rootfs.tgz 外新增 assets/runtime.tgz（由 android/scripts/build-rootfs.sh 从 rootfs.tar 提取 start.sh、/opt/hulibot/shell、/opt/hulibot/default-plugins、loader.cjs、provision-qq 生成，不入库）
    - HulibotService 首次安装或 ROOTFS_BASE_VERSION 变化时全量解压 rootfs；普通应用版本变化只调用 RootfsInstaller.installOverlay 覆盖运行时动态组件并更新 .version，不再重装 rootfs；overlay 失败自动回退全量解压
    - 基础系统需要真正升级时提升 HulibotService.ROOTFS_BASE_VERSION（当前为 1），已记录在 rootfs/.base-version，旧安装缺省按 1 处理
+
+[Project Knowledge Summary]
+- Date: 2026-12-17
+- Context: v1.0.44 新增框架卸载、修复早柚核心启动并将早柚终端改为可交互日志终端
+- Category: Architecture
+- Instructions:
+   - 内置工具新增 `POST /Tools/:id/uninstall`：先按 state.pid、/proc 中工作目录位于工具目录的进程及 cmdline 匹配终止进程，再删除工具目录并清空 `state.json` 对应项（AstrBot 额外删除 `~/.local/bin/astrbot` 与 `~/.local/share/uv/tools/astrbot`；TRSS 同时删除 `/data/tools/node`；早柚核心只删 `/data/tools/gsuid-core`，共享 uv 与 Python 保留）
+   - 早柚核心 Android/proot 兼容补丁由后端 `ensureGsCoreCompatibility` 在安装和启动前写入源码：`data_store.py` 的 `mkdir(parents=True)` 改为 `exist_ok=True`；`pool.py` 的模块级 `ProcessPoolExecutor` 构造失败时回退为 `None` 并让 `to_process` 使用线程池，避免 /dev/shm 信号量报 PermissionError 导致导入崩溃
+   - 早柚核心启动命令会预创建 data 下的资源目录、修正 `data/GsCore/global` 若存在但非目录的情况并 `chmod 1777 /dev/shm`；`ProotLauncher` 启动前在 rootfs 内补建 `dev/shm` 目录；`startTool` 通过 in-flight Map 防并发启动，并在拉起前按 cmdline 清理残留的 `gsuid_core.core` 进程
+   - 早柚核心终端改为与云崽一致的交互 PTY：`ProotLauncher.startGsCoreShell()` 在 `/data/tools/gsuid-core` 内先 `tail -n 80 -F data/logs/service.log` 再 `exec /bin/bash -i`；MainActivity 中 Shell/云崽/早柚都是可输入 PTY，只有 AstrBot 是纯日志标签

@@ -69,6 +69,18 @@ final class ProotLauncher {
         return startProcess(context, cmd);
     }
 
+    /**
+     * 在早柚核心目录启动带日志跟随的可交互 bash：直接显示 service.log，
+     * 同时保留 stdin，可在日志界面中继续输入命令。
+     */
+    static Process startGsCoreShell(Context context, File rootfs) throws IOException {
+        String command = "cd /data/tools/gsuid-core && mkdir -p data/logs && touch data/logs/service.log"
+                + " && (tail -n 80 -F --pid=$$ data/logs/service.log 2>/dev/null &) ; exec /bin/bash -i";
+        List<String> cmd = buildCommand(context, rootfs, "/data/tools/gsuid-core", "xterm-256color",
+                Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
+        return startProcess(context, cmd);
+    }
+
     /** 当伪终端不可用时的降级方案：直接使用管道连接 bash。 */
     static Process startShellFallback(Context context, File rootfs) throws IOException {
         List<String> cmd = buildCommand(context, rootfs, "/", "dumb",
@@ -112,6 +124,12 @@ final class ProotLauncher {
         File shm = new File(rootfs, "tmp");
         if (!shm.exists() && !shm.mkdirs()) {
             throw new IOException("无法创建 rootfs/tmp");
+        }
+        // 让 /dev/shm 绑定目标在 rootfs 中存在，避免部分 proot 版本把它解析到
+        // 宿主只读的 /dev/shm，导致 Python multiprocessing 创建信号量报 Permission denied。
+        File guestShm = new File(rootfs, "dev/shm");
+        if (!guestShm.isDirectory()) {
+            guestShm.mkdirs();
         }
 
         List<String> cmd = new ArrayList<>();

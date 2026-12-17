@@ -17,6 +17,7 @@ import {
   readTrssLog,
   startTool,
   stopTool,
+  uninstallTool,
   type ToolId,
 } from '../tools/tools_manager';
 
@@ -60,6 +61,16 @@ export const StopToolHandler: RequestHandler = async (req, res) => {
   if (!id) return sendError(res, '未知工具');
   try {
     return sendSuccess(res, await stopTool(id));
+  } catch (e) {
+    return sendError(res, (e as Error).message);
+  }
+};
+
+export const UninstallToolHandler: RequestHandler = async (req, res) => {
+  const id = parseToolId(req.params['id'] || '');
+  if (!id) return sendError(res, '未知工具');
+  try {
+    return sendSuccess(res, await uninstallTool(id));
   } catch (e) {
     return sendError(res, (e as Error).message);
   }

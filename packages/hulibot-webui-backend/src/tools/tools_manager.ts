@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { dirname, join } from 'node:path';
 
@@ -623,9 +623,166 @@ export async function loginAstrBot (): Promise<{ token: string; username: string
 }
 
 function gsCoreInstalled () {
-  return existsSync(join(GSCORE_DIR, 'pyproject.toml'))
-    && (existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python'))
-      || existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python3')));
+  return existsSync(join(GSCORE_DIR, 'pyproject.toml')) &&
+    (existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python')) ||
+      existsSync(join(GSCORE_DIR, '.venv', 'bin', 'python3')));
+}
+
+const TOOL_NAMES: Record<ToolId, string> = {
+  astrbot: 'AstrBot',
+  'trss-yunzai': 'TRSS-Yunzai',
+  'gsuid-core': '早柚核心',
+};
+
+function sleep (ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function pidAlive (pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 在当前进程可见的 /proc 中查找工作目录位于指定工具目录下的进程。 */
+function findProcessIdsUnder (dirs: string[], extraMatch?: (cmdline: string) => boolean): number[] {
+  const result: number[] = [];
+  let entries: string[] = [];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return result;
+  }
+  const self = process.pid;
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === self) continue;
+    let matched = false;
+    try {
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      for (const dir of dirs) {
+        if (cwd === dir || cwd.startsWith(dir + '/')) {
+          matched = true;
+          break;
+        }
+      }
+    } catch {
+      // 进程可能已经退出，继续尝试 cmdline 匹配。
+    }
+    if (!matched && extraMatch) {
+      try {
+        const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+        matched = extraMatch(cmdline);
+      } catch {
+        // 忽略权限或已退出进程。
+      }
+    }
+    if (matched) result.push(pid);
+  }
+  return result;
+}
+
+async function terminatePids (pids: number[]) {
+  if (pids.length === 0) return;
+  for (const pid of pids) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // 进程已经退出。
+      }
+    }
+  }
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    if (!pids.some(pidAlive)) return;
+    await sleep(100);
+  }
+  for (const pid of pids) {
+    if (!pidAlive(pid)) continue;
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // 进程已经退出。
+      }
+    }
+  }
+  await sleep(120);
+}
+
+async function stopToolProcesses (id: ToolId, dirs: string[], extraMatch?: (cmdline: string) => boolean) {
+  const state = loadState();
+  const pids = new Set<number>();
+  const stored = state[id]?.pid;
+  if (typeof stored === 'number' && stored > 0) {
+    pids.add(stored);
+  }
+  for (const pid of findProcessIdsUnder(dirs, extraMatch)) {
+    pids.add(pid);
+  }
+  if (state[id]?.pid !== undefined) {
+    state[id]!.pid = undefined;
+    saveState(state);
+  }
+  await terminatePids([...pids]);
+  return pids.size;
+}
+
+/**
+ * 早柚核心在 Android/proot 下的两个兼容性修正：
+ * 1. 目录检查与创建之间若发生并发或异常，旧的 mkdir(parents=True) 会抛 FileExistsError；
+ * 2. 部分 proot/Android 环境无法创建 POSIX 信号量，模块级 ProcessPoolExecutor 会直接
+ *    让整个核心在导入阶段崩溃。这里改为失败时回退到线程池。
+ */
+function ensureGsCoreCompatibility () {
+  const dataStoreFile = join(GSCORE_DIR, 'gsuid_core', 'data_store.py');
+  try {
+    if (existsSync(dataStoreFile)) {
+      const source = readFileSync(dataStoreFile, 'utf8');
+      const patched = source.replace(
+        'if not path.exists():\n        path.mkdir(parents=True)',
+        'if not path.exists():\n        path.mkdir(parents=True, exist_ok=True)'
+      );
+      if (patched !== source) {
+        writeFileSync(dataStoreFile, patched, 'utf8');
+      }
+    }
+  } catch {
+    // 源码不可写时忽略，继续尝试启动。
+  }
+
+  const poolFile = join(GSCORE_DIR, 'gsuid_core', 'pool.py');
+  try {
+    if (!existsSync(poolFile)) return;
+    let source = readFileSync(poolFile, 'utf8');
+    const oldInit = '_process_executor = ProcessPoolExecutor(initializer=_process_pool_initializer)';
+    if (source.includes(oldInit)) {
+      source = source.replace(oldInit, [
+        'try:',
+        '    _process_executor = ProcessPoolExecutor(initializer=_process_pool_initializer)',
+        'except Exception:',
+        '    # hulibot: Android/proot 下 /dev/shm 不可用时回退到线程池，避免启动崩溃',
+        '    _process_executor = None',
+      ].join('\n'));
+    }
+    const oldCall = 'return await loop.run_in_executor(\n            _process_executor, functools.partial(_process_worker, func_path, *args, **kwargs)\n        )';
+    if (source.includes(oldCall)) {
+      source = source.replace(oldCall,
+        'return await loop.run_in_executor(\n            _process_executor or _executor, functools.partial(_process_worker, func_path, *args, **kwargs)\n        )');
+    }
+    writeFileSync(poolFile, source, 'utf8');
+  } catch {
+    // 源码不可写时忽略，继续尝试启动。
+  }
 }
 
 export async function getToolsStatus (): Promise<ToolStatus[]> {
@@ -841,6 +998,7 @@ export async function installTool (id: ToolId) {
       'echo "[tools] 早柚核心安装完成"',
     ].join('\n'), {
       after: async () => {
+        ensureGsCoreCompatibility();
         const state = loadState();
         state['gsuid-core'] = { installedAt: Date.now() };
         saveState(state);
@@ -885,7 +1043,25 @@ async function spawnDetached (
   return child.pid ?? 0;
 }
 
+const startingTools = new Map<ToolId, ReturnType<typeof startToolOnce>>();
+
 export async function startTool (id: ToolId) {
+  const pending = startingTools.get(id);
+  if (pending) {
+    return pending;
+  }
+  const task = startToolOnce(id);
+  startingTools.set(id, task);
+  try {
+    return await task;
+  } finally {
+    if (startingTools.get(id) === task) {
+      startingTools.delete(id);
+    }
+  }
+}
+
+async function startToolOnce (id: ToolId) {
   const state = loadState();
   if (id === 'astrbot') {
     if (!existsSync(astrbotBin())) {
@@ -933,36 +1109,45 @@ export async function startTool (id: ToolId) {
     if (await portOpen(GSCORE_PORT)) {
       return { pid: state['gsuid-core']?.pid, message: '早柚核心已在运行' };
     }
+    // 清理上次残留的早柚核心进程，避免两个实例并发初始化数据目录。
+    await stopToolProcesses('gsuid-core', [],
+      cmdline => cmdline.includes('gsuid_core.core'));
+    ensureGsCoreCompatibility();
     const pid = await spawnDetached([
       `cd "${GSCORE_DIR}"`,
-      'mkdir -p data/logs',
-      'PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/bin/python3; PYTHONUNBUFFERED=1 nohup setsid "$PY" -m gsuid_core.core > data/logs/service.log 2>&1 &',
+      'mkdir -p data/logs data/GsCore data/GsCore/global data/IMAGE_TEMP data/DATA_CACHE_PATH data/data_cache/core_status data/GsCore_BACKUP_PATH data/logs/error_reports data/configs data/plugins_configs data/themes data/logs/configs',
+      'if [ -e data/GsCore/global ] && [ ! -d data/GsCore/global ]; then rm -f data/GsCore/global; mkdir -p data/GsCore/global; fi',
+      'chmod 1777 /dev/shm 2>/dev/null || true',
+      'PY=.venv/bin/python; [ -x "$PY" ] || PY=.venv/bin/python3; PYTHONUNBUFFERED=1 nohup setsid "$PY" -m gsuid_core.core > data/logs/service.log 2>&1 < /dev/null &',
     ].join('\n'), join(ROOT, 'gsuid-core.pid'));
-    state['gsuid-core'] = state['gsuid-core'] || { installedAt: Date.now() };
-    state['gsuid-core'].pid = pid;
-    saveState(state);
+    const latest = loadState();
+    latest['gsuid-core'] = latest['gsuid-core'] || { installedAt: Date.now() };
+    latest['gsuid-core']!.pid = pid;
+    saveState(latest);
     return { pid, message: '早柚核心启动中' };
   }
 
   throw new Error('未知工具');
 }
 
-export async function stopTool (id: ToolId) {
-  const state = loadState();
-  const entry = state[id];
-  if (entry?.pid) {
-    try {
-      process.kill(-entry.pid, 'SIGTERM');
-    } catch {
-      try {
-        process.kill(entry.pid, 'SIGTERM');
-      } catch {
-        // 进程已经退出时忽略。
-      }
-    }
-    entry.pid = undefined;
-    saveState(state);
+function toolDirs (id: ToolId): string[] {
+  if (id === 'astrbot') return [ASTRBOT_DIR];
+  if (id === 'trss-yunzai') return [TRSS_DIR, NODE_DIR];
+  return [GSCORE_DIR];
+}
+
+function toolProcessMatcher (id: ToolId): ((cmdline: string) => boolean) | undefined {
+  if (id === 'gsuid-core') {
+    return cmdline => cmdline.includes('gsuid_core.core');
   }
+  if (id === 'astrbot') {
+    return cmdline => cmdline.includes('astrbot') && !cmdline.includes('hulibot');
+  }
+  return cmdline => !cmdline.includes('hulibot.mjs') && (cmdline.includes('node') || cmdline.includes('trss-yunzai'));
+}
+
+export async function stopTool (id: ToolId) {
+  await stopToolProcesses(id, [], toolProcessMatcher(id));
   if (id === 'trss-yunzai' && existsSync(join(TRSS_DIR, 'package.json'))) {
     const child = spawn('bash', ['-lc', `cd "${TRSS_DIR}" && timeout 15 node . stop || true`], {
       env: {
@@ -975,6 +1160,38 @@ export async function stopTool (id: ToolId) {
     child.unref();
   }
   return { message: '已发送停止信号' };
+}
+
+export async function uninstallTool (id: ToolId) {
+  if (activeJob && activeJob.status === 'running' && activeJob.tool === id) {
+    throw new Error('该框架正在安装，请先取消或等待安装完成');
+  }
+  const dirs = toolDirs(id);
+  await stopToolProcesses(id, dirs, toolProcessMatcher(id));
+  const home = process.env['HOME'] || '/root';
+  const targets = [...dirs];
+  if (id === 'astrbot') {
+    targets.push(
+      join(home, '.local', 'bin', 'astrbot'),
+      join(home, '.local', 'share', 'uv', 'tools', 'astrbot')
+    );
+  }
+  for (const target of targets) {
+    try {
+      lstatSync(target);
+    } catch {
+      continue;
+    }
+    try {
+      rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (e) {
+      throw new Error(`删除 ${target} 失败：${(e as Error).message}`);
+    }
+  }
+  const state = loadState();
+  delete state[id];
+  saveState(state);
+  return { message: `${TOOL_NAMES[id]} 已卸载` };
 }
 
 /** 读取早柚核心配置里的 Web 控制台注册码（首次启动时生成）。 */

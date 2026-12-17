@@ -5,6 +5,7 @@ import {
   InstallToolHandler,
   StartToolHandler,
   StopToolHandler,
+  UninstallToolHandler,
   GetToolJobHandler,
   GetActiveToolJobHandler,
   CancelToolJobHandler,
@@ -34,5 +35,6 @@ router.get('/job/:jobId', GetToolJobHandler);
 router.post('/:id/install', InstallToolHandler);
 router.post('/:id/start', StartToolHandler);
 router.post('/:id/stop', StopToolHandler);
+router.post('/:id/uninstall', UninstallToolHandler);
 
 export { router as ToolsRouter };

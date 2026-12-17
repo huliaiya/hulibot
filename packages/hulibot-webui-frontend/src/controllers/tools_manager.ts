@@ -1,7 +1,7 @@
 import { serverRequest } from '@/utils/request';
 
 export interface ToolStatus {
-  id: 'astrbot' | 'trss-yunzai';
+  id: 'astrbot' | 'trss-yunzai' | 'gsuid-core';
   name: string;
   installed: boolean;
   running: boolean;
@@ -48,6 +48,11 @@ export default class ToolsManager {
 
   public static async stop (id: ToolStatus['id']) {
     const { data } = await serverRequest.post<ServerResponse<{ message: string; }>>(`/Tools/${id}/stop`);
+    return data.data;
+  }
+
+  public static async uninstall (id: ToolStatus['id']) {
+    const { data } = await serverRequest.post<ServerResponse<{ message: string; }>>(`/Tools/${id}/uninstall`);
     return data.data;
   }
 
