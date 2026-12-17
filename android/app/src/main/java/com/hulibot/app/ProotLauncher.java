@@ -57,26 +57,13 @@ final class ProotLauncher {
     }
 
     /**
-     * 在云崽目录启动一个可交互的 bash（带 PTY），同时后台跟随 logs/trss.log：
-     * 无论云崽是从设置页启动还是终端里输入 node . 启动，都能看到运行日志，
-     * 并保留输入命令的能力。
+     * 在云崽目录启动一个后台 bash（带 PTY），供终端页的命令输入使用。
+     * 日志由终端页轮询 logs/trss.log 展示，这里不再向 PTY 输出日志，避免出现
+     * 类似 SSH 的命令行提示符与日志混在一起。
      */
     static Process startTrssShell(Context context, File rootfs) throws IOException {
-        String command = "cd /data/tools/trss-yunzai && mkdir -p logs && touch logs/trss.log"
-                + " && (tail -n 80 -F --pid=$$ logs/trss.log 2>/dev/null &) ; exec /bin/bash -i";
-        List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "xterm-256color",
-                Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
-        return startProcess(context, cmd);
-    }
-
-    /**
-     * 在早柚核心目录启动带日志跟随的可交互 bash：直接显示 service.log，
-     * 同时保留 stdin，可在日志界面中继续输入命令。
-     */
-    static Process startGsCoreShell(Context context, File rootfs) throws IOException {
-        String command = "cd /data/tools/gsuid-core && mkdir -p data/logs && touch data/logs/service.log"
-                + " && (tail -n 80 -F --pid=$$ data/logs/service.log 2>/dev/null &) ; exec /bin/bash -i";
-        List<String> cmd = buildCommand(context, rootfs, "/data/tools/gsuid-core", "xterm-256color",
+        String command = "cd /data/tools/trss-yunzai && mkdir -p logs && exec /bin/bash -i";
+        List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "dumb",
                 Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
         return startProcess(context, cmd);
     }

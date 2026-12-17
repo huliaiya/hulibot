@@ -764,21 +764,25 @@ function ensureGsCoreCompatibility () {
   try {
     if (!existsSync(poolFile)) return;
     let source = readFileSync(poolFile, 'utf8');
-    const oldInit = '_process_executor = ProcessPoolExecutor(initializer=_process_pool_initializer)';
-    if (source.includes(oldInit)) {
-      source = source.replace(oldInit, [
-        'try:',
-        '    _process_executor = ProcessPoolExecutor(initializer=_process_pool_initializer)',
-        'except Exception:',
-        '    # hulibot: Android/proot 下 /dev/shm 不可用时回退到线程池，避免启动崩溃',
-        '    _process_executor = None',
-      ].join('\n'));
+    const canonical = [
+      '_executor = ThreadPoolExecutor(max_workers=10)',
+      'try:',
+      '    _process_executor = ProcessPoolExecutor(initializer=_process_pool_initializer)',
+      'except Exception:',
+      '    # hulibot: Android/proot 下 /dev/shm 不可用时回退到线程池，避免启动崩溃',
+      '    _process_executor = None',
+      '',
+      '',
+    ].join('\n');
+    // 整段替换为固定实现：重复执行补丁不会破坏缩进，也能修复旧版重复补丁写坏的 pool.py。
+    const section = /_executor = ThreadPoolExecutor\(max_workers=10\)[\s\S]*?(?=\ndef shutdown_pools\(\) -> None:)/;
+    if (section.test(source)) {
+      source = source.replace(section, canonical);
     }
-    const oldCall = 'return await loop.run_in_executor(\n            _process_executor, functools.partial(_process_worker, func_path, *args, **kwargs)\n        )';
-    if (source.includes(oldCall)) {
-      source = source.replace(oldCall,
-        'return await loop.run_in_executor(\n            _process_executor or _executor, functools.partial(_process_worker, func_path, *args, **kwargs)\n        )');
-    }
+    source = source.replace(
+      /return await loop\.run_in_executor\(\n\s*_process_executor(?: or _executor)?,/,
+      'return await loop.run_in_executor(\n            _process_executor or _executor,'
+    );
     writeFileSync(poolFile, source, 'utf8');
   } catch {
     // 源码不可写时忽略，继续尝试启动。

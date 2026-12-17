@@ -591,7 +591,9 @@ public class MainActivity extends Activity {
         }
         currentTab = index;
         if (index != 2) {
-            // 离开终端页后停止早柚核心日志轮询，避免后台持续请求。
+            // 离开终端页后停止日志轮询，避免后台持续请求。
+            stopAstrbotLogPolling();
+            stopTrssLogPolling();
             stopGsCoreLogPolling();
         }
         homePage.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
@@ -1184,32 +1186,33 @@ public class MainActivity extends Activity {
         if (terminalMode == mode) {
             if (mode == TERM_MODE_ASTRBOT) {
                 ensureAstrbotLogPolling();
+            } else if (mode == TERM_MODE_GSUID) {
+                ensureGsCoreLogPolling();
+            } else if (mode == TERM_MODE_TRSS) {
+                ensureTrssLogPolling();
+                ensureTerminalStarted();
             } else {
                 ensureTerminalStarted();
             }
             return;
         }
-        // 交互终端（Shell/云崽/早柚核心）与日志标签（AstrBot）互斥：从交互模式切到任何其它
-        // 模式都要停掉 PTY 会话，避免进程泄漏和切回时输出堆积。
-        boolean wasInteractive = terminalMode == TERM_MODE_SHELL
-                || terminalMode == TERM_MODE_TRSS || terminalMode == TERM_MODE_GSUID;
+        // Shell 与云崽带后台 PTY（云崽仅用于接收命令输入），AstrBot/早柚核心为纯日志。
+        boolean wasInteractive = terminalMode == TERM_MODE_SHELL || terminalMode == TERM_MODE_TRSS;
         if (wasInteractive) {
             stopTerminalSession();
         }
         terminalMode = mode;
         refreshTerminalTabs();
-        // 只有 AstrBot 是纯日志；Shell、云崽和早柚核心都是带日志的可输入交互终端。
-        boolean logMode = mode == TERM_MODE_ASTRBOT;
+        // AstrBot / 早柚核心只显示日志；云崽在日志下方保留命令输入框；Shell 保留完整终端工具。
+        boolean pureLogMode = mode == TERM_MODE_ASTRBOT || mode == TERM_MODE_GSUID;
         if (terminalInputRow != null) {
-            terminalInputRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
+            terminalInputRow.setVisibility(pureLogMode ? View.GONE : View.VISIBLE);
         }
         if (terminalQuickRow != null) {
-            terminalQuickRow.setVisibility(logMode ? View.GONE : View.VISIBLE);
+            terminalQuickRow.setVisibility(mode == TERM_MODE_SHELL ? View.VISIBLE : View.GONE);
         }
         if (terminalInput != null && mode == TERM_MODE_TRSS) {
-            terminalInput.setHint("输入云崽终端命令，如 node . 启动、node . stop 停止");
-        } else if (terminalInput != null && mode == TERM_MODE_GSUID) {
-            terminalInput.setHint("输入早柚核心终端命令，如 .venv/bin/python -m gsuid_core.core");
+            terminalInput.setHint("输入云崽命令，如 node . 启动、node . stop 停止");
         } else if (terminalInput != null) {
             terminalInput.setHint("输入命令…");
         }
@@ -1224,16 +1227,17 @@ public class MainActivity extends Activity {
             ensureAstrbotLogPolling();
         } else if (mode == TERM_MODE_GSUID) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
-            if (terminalStatusView != null) terminalStatusView.setText("早柚核心终端 · 日志与命令");
+            if (terminalStatusView != null) terminalStatusView.setText("早柚核心日志");
             gsuidLastRenderedLen = -1;
-            terminalSanitizer.clear();
-            if (terminalOutputView != null) terminalOutputView.setText("早柚核心交互终端\n工作目录 /data/tools/gsuid-core。\n启动后会自动显示早柚核心日志，也可以直接输入命令。\n");
-            ensureTerminalStarted();
+            renderGsCoreLog();
+            ensureGsCoreLogPolling();
         } else if (mode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 日志与命令");
             terminalSanitizer.clear();
-            if (terminalOutputView != null) terminalOutputView.setText("云崽交互终端\n工作目录 /data/tools/trss-yunzai。\n启动后会自动显示云崽日志，也可以直接输入命令（node . 启动、node . stop 停止）。\n");
+            trssLastRenderedLen = -1;
+            renderTrssLog();
+            ensureTrssLogPolling();
             ensureTerminalStarted();
         } else {
             if (terminalStatusView != null) terminalStatusView.setText("Debian · proot");
@@ -1355,6 +1359,10 @@ public class MainActivity extends Activity {
         gsuidLastRenderedLen = -1;
         if (terminalMode == TERM_MODE_ASTRBOT) {
             renderAstrbotLog();
+        } else if (terminalMode == TERM_MODE_TRSS) {
+            renderTrssLog();
+        } else if (terminalMode == TERM_MODE_GSUID) {
+            renderGsCoreLog();
         } else if (terminalOutputView != null) {
             terminalOutputView.setText(terminalSanitizer.snapshot());
         }
@@ -1586,6 +1594,7 @@ public class MainActivity extends Activity {
         String text = trssLogBuffer.length() == 0
                 ? "云崽日志\n安装或启动云崽（TRSS-Yunzai）后，运行日志会显示在这里。\n"
                 : trssLogBuffer.toString();
+        // 下方输入框用于在显示日志的同时发送 Yunzai 控制台命令，不显示 SSH 式提示符。
         if (text.length() == trssLastRenderedLen) {
             return;
         }
@@ -1723,6 +1732,14 @@ public class MainActivity extends Activity {
             ensureAstrbotLogPolling();
             return;
         }
+        if (terminalMode == TERM_MODE_GSUID) {
+            if (terminalPlaceholder != null) {
+                terminalPlaceholder.setVisibility(View.GONE);
+            }
+            renderGsCoreLog();
+            ensureGsCoreLogPolling();
+            return;
+        }
         File rootfs = new File(getFilesDir(), "rootfs");
         if (!new File(rootfs, "bin/bash").isFile()) {
             if (terminalPlaceholder != null) {
@@ -1735,6 +1752,10 @@ public class MainActivity extends Activity {
         }
         if (terminalPlaceholder != null) {
             terminalPlaceholder.setVisibility(View.GONE);
+        }
+        if (terminalMode == TERM_MODE_TRSS) {
+            renderTrssLog();
+            ensureTrssLogPolling();
         }
         ensureTerminalStarted();
     }
@@ -1754,21 +1775,15 @@ public class MainActivity extends Activity {
         final int mySeq = ++terminalStartSeq;
         final int modeAtStart = terminalMode;
         final boolean trssMode = modeAtStart == TERM_MODE_TRSS;
-        final boolean gsuidMode = modeAtStart == TERM_MODE_GSUID;
         if (terminalStatusView != null) {
-            terminalStatusView.setText(trssMode ? "正在连接云崽终端…"
-                    : (gsuidMode ? "正在连接早柚核心终端…" : "正在连接本地终端…"));
+            terminalStatusView.setText(trssMode ? "正在连接云崽命令通道…" : "正在连接本地终端…");
         }
         new Thread(() -> {
             Process process = null;
             try {
-                if (gsuidMode) {
-                    process = ProotLauncher.startGsCoreShell(this, rootfs);
-                } else if (trssMode) {
-                    process = ProotLauncher.startTrssShell(this, rootfs);
-                } else {
-                    process = ProotLauncher.startShell(this, rootfs);
-                }
+                process = trssMode
+                        ? ProotLauncher.startTrssShell(this, rootfs)
+                        : ProotLauncher.startShell(this, rootfs);
                 try {
                     Thread.sleep(350L);
                 } catch (InterruptedException ignored) {
@@ -1791,16 +1806,19 @@ public class MainActivity extends Activity {
                     terminalStdin = stdin;
                     terminalStarting = false;
                     if (terminalStatusView != null) {
-                        terminalStatusView.setText("已连接 · Debian rootfs");
+                        terminalStatusView.setText(trssMode
+                                ? "云崽终端 · 日志与命令" : "已连接 · Debian rootfs");
                     }
                     if (terminalPlaceholder != null) {
                         terminalPlaceholder.setVisibility(View.GONE);
                     }
-                    try {
-                        stdin.write("stty cols 100 rows 40 2>/dev/null\n"
-                                .getBytes(StandardCharsets.UTF_8));
-                        stdin.flush();
-                    } catch (Exception ignored) {
+                    if (!trssMode) {
+                        try {
+                            stdin.write("stty cols 100 rows 40 2>/dev/null\n"
+                                    .getBytes(StandardCharsets.UTF_8));
+                            stdin.flush();
+                        } catch (Exception ignored) {
+                        }
                     }
                 });
                 if (seq == mySeq) {
@@ -1836,8 +1854,12 @@ public class MainActivity extends Activity {
             char[] buffer = new char[4096];
             int count;
             while ((count = reader.read(buffer)) > 0) {
-                terminalSanitizer.append(new String(buffer, 0, count));
-                handler.post(this::requestTerminalFlush);
+                // 云崽终端的 PTY 只用于接收命令输入，显示内容走 trss.log 轮询，
+                // 避免 bash 提示符、命令回显和日志混在一起。
+                if (terminalMode != TERM_MODE_TRSS) {
+                    terminalSanitizer.append(new String(buffer, 0, count));
+                    handler.post(this::requestTerminalFlush);
+                }
             }
         } catch (Exception ignored) {
         }
@@ -1849,7 +1871,8 @@ public class MainActivity extends Activity {
                 terminalProcess = null;
                 terminalStdin = null;
                 if (terminalStatusView != null) {
-                    terminalStatusView.setText("终端已退出");
+                    terminalStatusView.setText(terminalMode == TERM_MODE_TRSS
+                            ? "云崽终端 · 日志与命令" : "终端已退出");
                 }
             }
         });
@@ -1863,7 +1886,9 @@ public class MainActivity extends Activity {
         handler.postDelayed(() -> {
             terminalFlushScheduled = false;
             if (destroyed || terminalOutputView == null
-                    || terminalMode == TERM_MODE_ASTRBOT) {
+                    || terminalMode == TERM_MODE_ASTRBOT
+                    || terminalMode == TERM_MODE_TRSS
+                    || terminalMode == TERM_MODE_GSUID) {
                 return;
             }
             boolean stickToBottom = true;
@@ -1891,13 +1916,30 @@ public class MainActivity extends Activity {
         }
         String trimmed = command.trim();
         if ("clear".equals(trimmed) || "cls".equals(trimmed)) {
-            terminalSanitizer.clear();
-            requestTerminalFlush();
+            if (terminalMode == TERM_MODE_TRSS) {
+                trssLogBuffer.setLength(0);
+                trssLogOffset = 0;
+                trssLastRenderedLen = -1;
+                if (terminalOutputView != null) {
+                    terminalOutputView.setText("");
+                }
+            } else {
+                terminalSanitizer.clear();
+                requestTerminalFlush();
+            }
         }
         try {
             terminalStdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
             terminalStdin.flush();
             terminalInput.setText("");
+            if (terminalMode == TERM_MODE_TRSS) {
+                if (trssLogBuffer.length() > 0
+                        && trssLogBuffer.charAt(trssLogBuffer.length() - 1) != '\n') {
+                    trssLogBuffer.append('\n');
+                }
+                trssLogBuffer.append("$ ").append(command).append('\n');
+                renderTrssLog();
+            }
         } catch (Exception e) {
             Toast.makeText(this, "写入终端失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
@@ -1918,6 +1960,25 @@ public class MainActivity extends Activity {
         if (terminalMode == TERM_MODE_ASTRBOT) {
             astrbotLogBuffer.setLength(0);
             astrbotLogOffset = 0;
+            astrbotLastRenderedLen = -1;
+            if (terminalOutputView != null) {
+                terminalOutputView.setText("");
+            }
+            return;
+        }
+        if (terminalMode == TERM_MODE_TRSS) {
+            trssLogBuffer.setLength(0);
+            trssLogOffset = 0;
+            trssLastRenderedLen = -1;
+            if (terminalOutputView != null) {
+                terminalOutputView.setText("");
+            }
+            return;
+        }
+        if (terminalMode == TERM_MODE_GSUID) {
+            gsuidLogBuffer.setLength(0);
+            gsuidLogOffset = 0;
+            gsuidLastRenderedLen = -1;
             if (terminalOutputView != null) {
                 terminalOutputView.setText("");
             }

@@ -294,3 +294,11 @@ Entries discovered by the Agent during task execution should follow this format:
    - 早柚核心 Android/proot 兼容补丁由后端 `ensureGsCoreCompatibility` 在安装和启动前写入源码：`data_store.py` 的 `mkdir(parents=True)` 改为 `exist_ok=True`；`pool.py` 的模块级 `ProcessPoolExecutor` 构造失败时回退为 `None` 并让 `to_process` 使用线程池，避免 /dev/shm 信号量报 PermissionError 导致导入崩溃
    - 早柚核心启动命令会预创建 data 下的资源目录、修正 `data/GsCore/global` 若存在但非目录的情况并 `chmod 1777 /dev/shm`；`ProotLauncher` 启动前在 rootfs 内补建 `dev/shm` 目录；`startTool` 通过 in-flight Map 防并发启动，并在拉起前按 cmdline 清理残留的 `gsuid_core.core` 进程
    - 早柚核心终端改为与云崽一致的交互 PTY：`ProotLauncher.startGsCoreShell()` 在 `/data/tools/gsuid-core` 内先 `tail -n 80 -F data/logs/service.log` 再 `exec /bin/bash -i`；MainActivity 中 Shell/云崽/早柚都是可输入 PTY，只有 AstrBot 是纯日志标签
+
+[Project Knowledge Summary]
+- Date: 2026-12-18
+- Context: v1.0.45 修复早柚核心启动与终端显示形式
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - v1.0.44 的 `ensureGsCoreCompatibility` 对 pool.py 的字符串补丁不幂等：第二次执行会把 try 块里的 `_process_executor` 行再次替换，造成缩进损坏、早柚核心导入即 SyntaxError；修复方式是整段正则替换 `_executor = ThreadPoolExecutor` 到 `def shutdown_pools` 为固定 try/except 块，并在启动时自动修复已被写坏的 pool.py
+  - 终端页最终交互形式：AstrBot 与早柚核心为纯日志轮询（隐藏输入框与快捷按钮）；云崽终端同样轮询 `logs/trss.log` 显示日志，但保留输入框发送命令到隐藏 PTY（不显示 bash 提示符与回显，`requestTerminalFlush` 跳过云崽模式），快捷按钮仅 Shell 模式显示
