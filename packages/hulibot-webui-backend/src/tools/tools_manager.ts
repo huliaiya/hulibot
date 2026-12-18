@@ -70,6 +70,30 @@ function ensureRoot () {
   }
 }
 
+const CHROMIUM_BIN = '/usr/bin/chromium';
+
+/**
+ * 让云崽在 arm64 容器里能找到系统 Chromium：
+ * 1) 补齐 default_config / config 里的 chromium_path 空值；
+ * 2) 启动时再通过 PUPPETEER_EXECUTABLE_PATH 兜底，兼容未生成 config 的首次启动。
+ */
+function ensureTrssBrowserConfig () {
+  if (!existsSync(CHROMIUM_BIN)) return;
+  for (const file of [
+    join(TRSS_DIR, 'config', 'default_config', 'bot.yaml'),
+    join(TRSS_DIR, 'config', 'config', 'bot.yaml'),
+  ]) {
+    try {
+      if (!existsSync(file)) continue;
+      const content = readFileSync(file, 'utf8');
+      if (!/^chromium_path:\s*$/m.test(content)) continue;
+      writeFileSync(file, content.replace(/^chromium_path:\s*$/m, `chromium_path: ${CHROMIUM_BIN}`), 'utf8');
+    } catch {
+      // 配置不可写时忽略，仍可通过环境变量指定浏览器路径。
+    }
+  }
+}
+
 function loadState (): StoredState {
   ensureRoot();
   try {
@@ -1098,11 +1122,14 @@ async function startToolOnce (id: ToolId) {
     if (await portOpen(2536)) {
       return { pid: state['trss-yunzai']?.pid, message: 'TRSS-Yunzai 已在运行' };
     }
+    ensureTrssBrowserConfig();
     const pid = await spawnDetached([
       `cd "${TRSS_DIR}"`,
       'mkdir -p logs',
       'nohup node . > logs/trss.log 2>&1 &',
-    ].join('\n'), join(ROOT, 'trss.pid'));
+    ].join('\n'), join(ROOT, 'trss.pid'), existsSync(CHROMIUM_BIN)
+      ? { PUPPETEER_EXECUTABLE_PATH: CHROMIUM_BIN }
+      : {});
     state['trss-yunzai'] = state['trss-yunzai'] || { installedAt: Date.now() };
     state['trss-yunzai'].pid = pid;
     saveState(state);

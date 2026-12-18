@@ -71,7 +71,8 @@ RUN apt-get update \
       ca-certificates curl jq xz-utils xauth xvfb procps dpkg \
       libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils \
       libatspi2.0-0 libuuid1 libsecret-1-0 libasound2 libgbm1 \
-      fontconfig fonts-dejavu-core redis-server git \
+      fontconfig fonts-dejavu-core fonts-wqy-zenhei fonts-noto-color-emoji \
+      chromium redis-server git \
  && rm -rf /var/lib/apt/lists/*
 
 # hulibot 产物（QQ 安装后再复制进 QQ 的 app 目录）

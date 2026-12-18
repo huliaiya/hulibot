@@ -37,7 +37,7 @@ public class HulibotService extends Service {
      * 基础 rootfs 版本（Debian 系统与内置二进制）。只有此值变化时才重解压完整 rootfs；
      * 普通应用更新只做面板/插件等动态组件的快速覆盖，不重装整个运行环境。
      */
-    private static final String ROOTFS_BASE_VERSION = "1";
+    private static final String ROOTFS_BASE_VERSION = "2";
     private static final long STABLE_RUN_MS = 60_000L;
     private static final long HEALTH_INTERVAL_MS = 60_000L;
     private static final long HEALTH_STARTUP_GRACE_MS = 15 * 60_000L;

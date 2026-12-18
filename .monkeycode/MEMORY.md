@@ -320,3 +320,12 @@ Entries discovered by the Agent during task execution should follow this format:
   - v1.0.45 起云崽终端隐藏 PTY 并丢弃其输出，导致输入命令看不到任何效果；v1.0.47 在 `ProotLauncher.TRSS_TERM_SETUP` 里关闭 PS1/PROMPT_COMMAND、`set +m`、`stty -echo`、`--noediting`，并把 bash stdout/stderr 追加到 `logs/trss.log`，由云崽日志轮询统一显示；`startTrssShellFallback` 同样固定在 `/data/tools/trss-yunzai` 并重定向日志
   - 云崽终端输入 `node .` / `node ./` / `node . daemon` / `node . stop` 时改走后端 `/Tools/trss-yunzai/start|stop`，使进程由后端托管、切换标签不会杀掉云崽；后端 startTool 启动前先检查 2536 端口避免重复启动
   - 终端未连接时输入的命令暂存到 `pendingTerminalCommand`，连接成功后自动补发；各日志标签清屏不再把 offset 重置为 0，避免旧日志重新读回
+
+[Project Knowledge Summary]
+- Date: 2026-12-18
+- Context: v1.0.48 修复云崽无法渲染/发送图片
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - 云崽（TRSS-Yunzai）依赖 puppeteer 渲染图片，其 `.puppeteerrc.cjs` 在 arm64 上直接 skipDownload，只查找系统 chromium/chromium-browser/google-chrome；rootfs 之前没有浏览器且安装时设置了 PUPPETEER_SKIP_DOWNLOAD=1，导致插件渲染图片失败
+  - v1.0.48 在 `android/rootfs/Dockerfile.android` 预装 `chromium`、`fonts-wqy-zenhei`、`fonts-noto-color-emoji`；因基础系统变化将 `HulibotService.ROOTFS_BASE_VERSION` 从 1 升到 2 触发全量 rootfs 更新
+  - 后端新增 `ensureTrssBrowserConfig()`：启动云崽前把 `config/default_config/bot.yaml` 与 `config/config/bot.yaml` 中空的 `chromium_path` 补为 `/usr/bin/chromium`，并通过 `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium` 环境变量兜底
