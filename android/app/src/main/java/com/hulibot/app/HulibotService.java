@@ -38,6 +38,8 @@ public class HulibotService extends Service {
      * 普通应用更新只做面板/插件等动态组件的快速覆盖，不重装整个运行环境。
      */
     private static final String ROOTFS_BASE_VERSION = "2";
+    /** v1.0.43 之前安装的 rootfs 没有 .base-version 标记，其基础版本按 1 处理。 */
+    private static final String LEGACY_ROOTFS_BASE_VERSION = "1";
     private static final long STABLE_RUN_MS = 60_000L;
     private static final long HEALTH_INTERVAL_MS = 60_000L;
     private static final long HEALTH_STARTUP_GRACE_MS = 15 * 60_000L;
@@ -158,7 +160,7 @@ public class HulibotService extends Service {
             String expectedVersion = appVersionCode();
             String expectedBaseVersion = ROOTFS_BASE_VERSION;
             String effectiveInstalledBase = installedBaseVersion.isEmpty()
-                    ? ROOTFS_BASE_VERSION : installedBaseVersion;
+                    ? LEGACY_ROOTFS_BASE_VERSION : installedBaseVersion;
 
             if (!marker.exists()) {
                 setStatus(this, "首次启动：正在解压内置环境（约 1-2 分钟）…");

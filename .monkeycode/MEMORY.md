@@ -329,3 +329,11 @@ Entries discovered by the Agent during task execution should follow this format:
   - 云崽（TRSS-Yunzai）依赖 puppeteer 渲染图片，其 `.puppeteerrc.cjs` 在 arm64 上直接 skipDownload，只查找系统 chromium/chromium-browser/google-chrome；rootfs 之前没有浏览器且安装时设置了 PUPPETEER_SKIP_DOWNLOAD=1，导致插件渲染图片失败
   - v1.0.48 在 `android/rootfs/Dockerfile.android` 预装 `chromium`、`fonts-wqy-zenhei`、`fonts-noto-color-emoji`；因基础系统变化将 `HulibotService.ROOTFS_BASE_VERSION` 从 1 升到 2 触发全量 rootfs 更新
   - 后端新增 `ensureTrssBrowserConfig()`：启动云崽前把 `config/default_config/bot.yaml` 与 `config/config/bot.yaml` 中空的 `chromium_path` 补为 `/usr/bin/chromium`，并通过 `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium` 环境变量兜底
+
+[Project Knowledge Summary]
+- Date: 2026-12-18
+- Context: v1.0.49 修复旧版本直接升级到 v1.0.48 时跳过全量 rootfs 更新
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - v1.0.43 之前的安装没有 `.base-version` 文件；v1.0.48 把 `ROOTFS_BASE_VERSION` 升到 2 后，原逻辑 `installedBaseVersion.isEmpty() ? ROOTFS_BASE_VERSION : installedBaseVersion` 会把缺失标记当作 2，从而跳过全量解压导致没有 Chromium
+  - v1.0.49 新增 `LEGACY_ROOTFS_BASE_VERSION = "1"`，缺失 `.base-version` 时按 1 处理，确保从任意旧版本直接覆盖安装都会触发完整 rootfs 解压（/data/tools 用户数据保留）
