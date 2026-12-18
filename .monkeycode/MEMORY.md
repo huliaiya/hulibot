@@ -311,3 +311,12 @@ Entries discovered by the Agent during task execution should follow this format:
   - 四个终端标签统一走 `MainActivity.renderTerminalLog(rawText)`：按 `terminalMode + ":" + terminalFg` 组成渲染键，同键时对 `Editable` 增量 append；日志窗口按 60000 字符尾部裁剪，裁剪发生时用新窗口前 64 字符在旧文本中定位重叠并 delete 前部后 append 增量，仅切换模式/配色/清屏/无法重叠时才全量 `setText(..., BufferType.EDITABLE)`
   - 吸底改用 `isTerminalAtBottom()`（24dp 阈值）加 `ViewTreeObserver.OnPreDrawListener` 的 `terminalStickPending`，在布局完成后 `scrollTo(0, terminalBottomMax())`，全部替换 `fullScroll(FOCUS_DOWN)`；用户上滑查看历史时不再强制回到底部，避免顶/底来回闪烁
   - 清屏/重连统一调用 `clearTerminalDisplay()` 重置渲染键、文本缓存与滚动位置；旧的 `astrbotLastRenderedLen`/`trssLastRenderedLen`/`gsuidLastRenderedLen` 字段已移除
+
+[Project Knowledge Summary]
+- Date: 2026-12-18
+- Context: v1.0.47 修复云崽终端命令无输出与终端其他体验问题
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - v1.0.45 起云崽终端隐藏 PTY 并丢弃其输出，导致输入命令看不到任何效果；v1.0.47 在 `ProotLauncher.TRSS_TERM_SETUP` 里关闭 PS1/PROMPT_COMMAND、`set +m`、`stty -echo`、`--noediting`，并把 bash stdout/stderr 追加到 `logs/trss.log`，由云崽日志轮询统一显示；`startTrssShellFallback` 同样固定在 `/data/tools/trss-yunzai` 并重定向日志
+  - 云崽终端输入 `node .` / `node ./` / `node . daemon` / `node . stop` 时改走后端 `/Tools/trss-yunzai/start|stop`，使进程由后端托管、切换标签不会杀掉云崽；后端 startTool 启动前先检查 2536 端口避免重复启动
+  - 终端未连接时输入的命令暂存到 `pendingTerminalCommand`，连接成功后自动补发；各日志标签清屏不再把 offset 重置为 0，避免旧日志重新读回

@@ -155,6 +155,7 @@ public class MainActivity extends Activity {
     private Process terminalProcess;
     private OutputStream terminalStdin;
     private Thread terminalReader;
+    private String pendingTerminalCommand;
     private final TerminalSanitizer terminalSanitizer = new TerminalSanitizer();
     private volatile boolean terminalFlushScheduled;
     private volatile boolean terminalStarting;
@@ -1899,7 +1900,9 @@ public class MainActivity extends Activity {
                 }
                 if (!process.isAlive()) {
                     process.destroy();
-                    process = ProotLauncher.startShellFallback(this, rootfs);
+                    process = trssMode
+                            ? ProotLauncher.startTrssShellFallback(this, rootfs)
+                            : ProotLauncher.startShellFallback(this, rootfs);
                 }
                 final Process active = process;
                 OutputStream stdin = active.getOutputStream();
@@ -1928,6 +1931,21 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {
                         }
                     }
+                    String pending = pendingTerminalCommand;
+                    pendingTerminalCommand = null;
+                    if (pending != null && !pending.isEmpty()) {
+                        try {
+                            if (trssMode) {
+                                appendTrssCommandEcho(pending);
+                            }
+                            stdin.write((pending + "\n").getBytes(StandardCharsets.UTF_8));
+                            stdin.flush();
+                            if (trssMode) {
+                                triggerTrssLogPoll();
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
                 });
                 if (seq == mySeq) {
                     terminalReader = new Thread(() -> drainTerminal(active), "hulibot-terminal");
@@ -1942,6 +1960,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     terminalStarting = false;
+                    pendingTerminalCommand = null;
                     if (terminalStatusView != null) {
                         terminalStatusView.setText("连接失败");
                     }
@@ -1980,7 +1999,7 @@ public class MainActivity extends Activity {
                 terminalStdin = null;
                 if (terminalStatusView != null) {
                     terminalStatusView.setText(terminalMode == TERM_MODE_TRSS
-                            ? "云崽终端 · 日志与命令" : "终端已退出");
+                            ? "云崽终端 · 已断开" : "终端已退出");
                 }
             }
         });
@@ -2004,41 +2023,111 @@ public class MainActivity extends Activity {
     }
 
     private void sendTerminalCommand() {
-        if (terminalStdin == null) {
-            Toast.makeText(this, "终端尚未连接", Toast.LENGTH_SHORT).show();
-            ensureTerminalStarted();
-            return;
-        }
         String command = terminalInput == null ? "" : terminalInput.getText().toString();
         if (command.isEmpty()) {
             return;
         }
         String trimmed = command.trim();
-        if ("clear".equals(trimmed) || "cls".equals(trimmed)) {
-            if (terminalMode == TERM_MODE_TRSS) {
+        if (terminalMode == TERM_MODE_TRSS) {
+            if ("clear".equals(trimmed) || "cls".equals(trimmed)) {
                 trssLogBuffer.setLength(0);
-                trssLogOffset = 0;
                 clearTerminalDisplay();
-            } else {
+                if (terminalInput != null) terminalInput.setText("");
+                return;
+            }
+            if (isTrssStartCommand(trimmed)) {
+                appendTrssCommandEcho(command);
+                if (terminalInput != null) terminalInput.setText("");
+                runTrssTerminalAction(true);
+                return;
+            }
+            if (isTrssStopCommand(trimmed)) {
+                appendTrssCommandEcho(command);
+                if (terminalInput != null) terminalInput.setText("");
+                runTrssTerminalAction(false);
+                return;
+            }
+        }
+        if (terminalStdin == null) {
+            pendingTerminalCommand = command;
+            Toast.makeText(this, "终端连接中，命令将在连接后执行", Toast.LENGTH_SHORT).show();
+            ensureTerminalStarted();
+            return;
+        }
+        if ("clear".equals(trimmed) || "cls".equals(trimmed)) {
+            if (terminalMode == TERM_MODE_SHELL) {
                 terminalSanitizer.clear();
                 requestTerminalFlush();
             }
         }
         try {
+            if (terminalMode == TERM_MODE_TRSS) {
+                appendTrssCommandEcho(command);
+            }
             terminalStdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
             terminalStdin.flush();
-            terminalInput.setText("");
+            if (terminalInput != null) terminalInput.setText("");
             if (terminalMode == TERM_MODE_TRSS) {
-                if (trssLogBuffer.length() > 0
-                        && trssLogBuffer.charAt(trssLogBuffer.length() - 1) != '\n') {
-                    trssLogBuffer.append('\n');
-                }
-                trssLogBuffer.append("$ ").append(command).append('\n');
-                renderTrssLog();
+                triggerTrssLogPoll();
             }
         } catch (Exception e) {
             Toast.makeText(this, "写入终端失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private boolean isTrssStartCommand(String command) {
+        return "node .".equals(command) || "node ./".equals(command)
+                || "node . daemon".equals(command);
+    }
+
+    private boolean isTrssStopCommand(String command) {
+        return "node . stop".equals(command);
+    }
+
+    private void appendTrssCommandEcho(String command) {
+        if (trssLogBuffer.length() > 0
+                && trssLogBuffer.charAt(trssLogBuffer.length() - 1) != '\n') {
+            trssLogBuffer.append('\n');
+        }
+        trssLogBuffer.append("$ ").append(command).append('\n');
+        renderTrssLog();
+    }
+
+    private void triggerTrssLogPoll() {
+        if (!trssLogPolling || destroyed) {
+            return;
+        }
+        handler.removeCallbacks(trssLogTick);
+        handler.post(trssLogTick);
+    }
+
+    private void runTrssTerminalAction(boolean start) {
+        if (!webLoaded) {
+            Toast.makeText(this, "运行环境尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String path = start ? "/Tools/trss-yunzai/start" : "/Tools/trss-yunzai/stop";
+        submitTools(() -> {
+            try {
+                JSONObject data = ToolsClient.post(path, resolveWebuiToken());
+                final String message = data.optString("message",
+                        start ? "已发送启动命令" : "云崽已停止");
+                postOnUi(() -> {
+                    lastToolsRefresh = 0;
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                    triggerTrssLogPoll();
+                    handler.postDelayed(this::refreshAstrbotStatus, 1200L);
+                });
+            } catch (Exception e) {
+                final String error = shortMessage(e);
+                postOnUi(() -> {
+                    Toast.makeText(this,
+                            (start ? "云崽启动失败：" : "云崽停止失败：") + error,
+                            Toast.LENGTH_LONG).show();
+                    triggerTrssLogPoll();
+                });
+            }
+        });
     }
 
     private void sendTerminalControl(char control) {
@@ -2055,19 +2144,16 @@ public class MainActivity extends Activity {
     private void clearTerminal() {
         if (terminalMode == TERM_MODE_ASTRBOT) {
             astrbotLogBuffer.setLength(0);
-            astrbotLogOffset = 0;
             clearTerminalDisplay();
             return;
         }
         if (terminalMode == TERM_MODE_TRSS) {
             trssLogBuffer.setLength(0);
-            trssLogOffset = 0;
             clearTerminalDisplay();
             return;
         }
         if (terminalMode == TERM_MODE_GSUID) {
             gsuidLogBuffer.setLength(0);
-            gsuidLogOffset = 0;
             clearTerminalDisplay();
             return;
         }
@@ -2085,6 +2171,7 @@ public class MainActivity extends Activity {
     private void stopTerminalSession() {
         terminalStartSeq++;
         terminalStarting = false;
+        pendingTerminalCommand = null;
         OutputStream stdin = terminalStdin;
         terminalStdin = null;
         if (stdin != null) {

@@ -56,15 +56,21 @@ final class ProotLauncher {
         return startProcess(context, cmd);
     }
 
+    private static final String TRSS_TERM_SETUP =
+            "cd /data/tools/trss-yunzai && mkdir -p logs && touch logs/trss.log"
+                    + " && printf 'PS1=\\nPROMPT_COMMAND=\\nset +m\\nstty -echo 2>/dev/null\\n'"
+                    + " > /tmp/trss-term.rc"
+                    + " && exec /bin/bash --noediting --noprofile --rcfile /tmp/trss-term.rc -i"
+                    + " >> logs/trss.log 2>&1";
+
     /**
      * 在云崽目录启动一个后台 bash（带 PTY），供终端页的命令输入使用。
-     * 日志由终端页轮询 logs/trss.log 展示，这里不再向 PTY 输出日志，避免出现
-     * 类似 SSH 的命令行提示符与日志混在一起。
+     * 关闭提示符与回显，并把命令输出追加到 logs/trss.log，由终端页日志轮询统一展示，
+     * 避免 bash 提示符、命令回显和日志混在一起。
      */
     static Process startTrssShell(Context context, File rootfs) throws IOException {
-        String command = "cd /data/tools/trss-yunzai && mkdir -p logs && exec /bin/bash -i";
         List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "dumb",
-                Arrays.asList("/usr/bin/script", "-qefc", command, "/dev/null"));
+                Arrays.asList("/usr/bin/script", "-qefc", TRSS_TERM_SETUP, "/dev/null"));
         return startProcess(context, cmd);
     }
 
@@ -72,6 +78,13 @@ final class ProotLauncher {
     static Process startShellFallback(Context context, File rootfs) throws IOException {
         List<String> cmd = buildCommand(context, rootfs, "/", "dumb",
                 Arrays.asList("/bin/bash", "-i"));
+        return startProcess(context, cmd);
+    }
+
+    /** 云崽命令通道降级方案：无 PTY 时仍固定在云崽目录执行并输出到日志。 */
+    static Process startTrssShellFallback(Context context, File rootfs) throws IOException {
+        List<String> cmd = buildCommand(context, rootfs, "/data/tools/trss-yunzai", "dumb",
+                Arrays.asList("/bin/sh", "-c", TRSS_TERM_SETUP));
         return startProcess(context, cmd);
     }
 

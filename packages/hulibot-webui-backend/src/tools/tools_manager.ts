@@ -1095,6 +1095,9 @@ async function startToolOnce (id: ToolId) {
     if (!existsSync(join(TRSS_DIR, 'package.json'))) {
       throw new Error('TRSS-Yunzai 尚未安装');
     }
+    if (await portOpen(2536)) {
+      return { pid: state['trss-yunzai']?.pid, message: 'TRSS-Yunzai 已在运行' };
+    }
     const pid = await spawnDetached([
       `cd "${TRSS_DIR}"`,
       'mkdir -p logs',
