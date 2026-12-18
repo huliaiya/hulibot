@@ -302,3 +302,12 @@ Entries discovered by the Agent during task execution should follow this format:
 - Instructions:
   - v1.0.44 的 `ensureGsCoreCompatibility` 对 pool.py 的字符串补丁不幂等：第二次执行会把 try 块里的 `_process_executor` 行再次替换，造成缩进损坏、早柚核心导入即 SyntaxError；修复方式是整段正则替换 `_executor = ThreadPoolExecutor` 到 `def shutdown_pools` 为固定 try/except 块，并在启动时自动修复已被写坏的 pool.py
   - 终端页最终交互形式：AstrBot 与早柚核心为纯日志轮询（隐藏输入框与快捷按钮）；云崽终端同样轮询 `logs/trss.log` 显示日志，但保留输入框发送命令到隐藏 PTY（不显示 bash 提示符与回显，`requestTerminalFlush` 跳过云崽模式），快捷按钮仅 Shell 模式显示
+
+[Project Knowledge Summary]
+- Date: 2026-12-18
+- Context: v1.0.46 修复终端日志量大时滚动在顶部与底部反复跳动
+- Category: Troubleshooting & Debugging
+- Instructions:
+  - 四个终端标签统一走 `MainActivity.renderTerminalLog(rawText)`：按 `terminalMode + ":" + terminalFg` 组成渲染键，同键时对 `Editable` 增量 append；日志窗口按 60000 字符尾部裁剪，裁剪发生时用新窗口前 64 字符在旧文本中定位重叠并 delete 前部后 append 增量，仅切换模式/配色/清屏/无法重叠时才全量 `setText(..., BufferType.EDITABLE)`
+  - 吸底改用 `isTerminalAtBottom()`（24dp 阈值）加 `ViewTreeObserver.OnPreDrawListener` 的 `terminalStickPending`，在布局完成后 `scrollTo(0, terminalBottomMax())`，全部替换 `fullScroll(FOCUS_DOWN)`；用户上滑查看历史时不再强制回到底部，避免顶/底来回闪烁
+  - 清屏/重连统一调用 `clearTerminalDisplay()` 重置渲染键、文本缓存与滚动位置；旧的 `astrbotLastRenderedLen`/`trssLastRenderedLen`/`gsuidLastRenderedLen` 字段已移除

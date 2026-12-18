@@ -21,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -29,6 +30,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
@@ -180,15 +182,17 @@ public class MainActivity extends Activity {
     private final StringBuilder trssLogBuffer = new StringBuilder();
     private volatile int trssLogOffset;
     private boolean trssLogPolling;
-    private int trssLastRenderedLen = -1;
     private final StringBuilder gsuidLogBuffer = new StringBuilder();
     private volatile int gsuidLogOffset;
     private boolean gsuidLogPolling;
-    private int gsuidLastRenderedLen = -1;
     private int terminalTheme;
     private int terminalBg = Miui.TERMINAL_BG;
     private int terminalFg = Miui.TERMINAL_TEXT;
-    private int astrbotLastRenderedLen = -1;
+    // 终端渲染状态：记录当前显示文本与渲染键（模式 + 配色），用于增量更新，
+    // 避免每次轮询都全量 setText 导致滚动位置在顶部和底部之间反复跳动。
+    private String terminalRenderedText = "";
+    private String terminalRenderedKey = "";
+    private boolean terminalStickPending;
 
     private TextView astrbotStatusView;
     private TextView astrbotLogView;
@@ -1045,6 +1049,19 @@ public class MainActivity extends Activity {
         terminalOutputView.setText("hulibot 本地终端\n命令直接运行在内置 Debian rootfs 中。\n");
         terminalScroll.addView(terminalOutputView, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        terminalOutputView.getViewTreeObserver().addOnPreDrawListener(
+                new ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        if (terminalStickPending) {
+                            terminalStickPending = false;
+                            if (terminalScroll != null) {
+                                terminalScroll.scrollTo(0, terminalBottomMax());
+                            }
+                        }
+                        return true;
+                    }
+                });
         column.addView(terminalScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -1222,27 +1239,24 @@ public class MainActivity extends Activity {
         if (mode == TERM_MODE_ASTRBOT) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("AstrBot 日志");
-            astrbotLastRenderedLen = -1;
             renderAstrbotLog();
             ensureAstrbotLogPolling();
         } else if (mode == TERM_MODE_GSUID) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("早柚核心日志");
-            gsuidLastRenderedLen = -1;
             renderGsCoreLog();
             ensureGsCoreLogPolling();
         } else if (mode == TERM_MODE_TRSS) {
             if (terminalPlaceholder != null) terminalPlaceholder.setVisibility(View.GONE);
             if (terminalStatusView != null) terminalStatusView.setText("云崽终端 · 日志与命令");
             terminalSanitizer.clear();
-            trssLastRenderedLen = -1;
             renderTrssLog();
             ensureTrssLogPolling();
             ensureTerminalStarted();
         } else {
             if (terminalStatusView != null) terminalStatusView.setText("Debian · proot");
             terminalSanitizer.clear();
-            if (terminalOutputView != null) terminalOutputView.setText(terminalSanitizer.snapshot());
+            renderTerminalLog(terminalSanitizer.snapshot());
             ensureTerminalStarted();
         }
     }
@@ -1253,7 +1267,6 @@ public class MainActivity extends Activity {
         astrbotLogOffset = 0;
         astrbotInstallJobId = jobId;
         astrbotJobFinished = false;
-        astrbotLastRenderedLen = -1;
         switchTerminalMode(TERM_MODE_ASTRBOT);
         renderAstrbotLog();
         nav.select(2, true);
@@ -1277,22 +1290,19 @@ public class MainActivity extends Activity {
         String text = astrbotLogBuffer.length() == 0
                 ? "AstrBot 日志\n安装或启动 AstrBot 后，运行日志会显示在这里。\n"
                 : astrbotLogBuffer.toString();
-        if (text.length() == astrbotLastRenderedLen) {
-            return;
-        }
-        astrbotLastRenderedLen = text.length();
-        terminalOutputView.setText(coloredLog(text));
-        if (terminalScroll != null) {
-            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
-        }
+        renderTerminalLog(text);
     }
 
-    private CharSequence coloredLog(String text) {
-        text = ANSI_PATTERN.matcher(text).replaceAll("");
+    private String plainLogWindow(String text) {
+        String plain = ANSI_PATTERN.matcher(text == null ? "" : text).replaceAll("");
         int max = 60000;
-        if (text.length() > max) {
-            text = text.substring(text.length() - max);
+        if (plain.length() > max) {
+            plain = plain.substring(plain.length() - max);
         }
+        return plain;
+    }
+
+    private CharSequence colorizePlainLog(String text) {
         SpannableString span = new SpannableString(text);
         int lineStart = 0;
         int length = text.length();
@@ -1335,6 +1345,121 @@ public class MainActivity extends Activity {
         return terminalFg;
     }
 
+    /**
+     * 统一渲染终端文本：同一模式且同配色下尽量增量追加，避免全量 setText
+     * 重置滚动位置。仅在用户此前停留在底部时才跟随到底部。
+     */
+    private void renderTerminalLog(String rawText) {
+        if (terminalOutputView == null) {
+            return;
+        }
+        String text = plainLogWindow(rawText);
+        String key = terminalMode + ":" + terminalFg;
+        boolean sameView = key.equals(terminalRenderedKey);
+        boolean atBottom = isTerminalAtBottom();
+        int savedScroll = terminalScroll != null ? terminalScroll.getScrollY() : 0;
+        if (sameView && text.equals(terminalRenderedText)) {
+            if (atBottom) stickTerminalToBottom();
+            return;
+        }
+        if (sameView && terminalOutputView.getText() instanceof Editable) {
+            Editable editable = (Editable) terminalOutputView.getText();
+            String oldText = terminalRenderedText;
+            int oldLen = oldText.length();
+            int sharedLen = -1;
+            if (oldLen == editable.length() && oldLen > 0 && text.startsWith(oldText)) {
+                sharedLen = oldLen;
+            } else if (oldLen == editable.length() && oldLen > 0 && !text.isEmpty()) {
+                int probeLen = Math.min(64, text.length());
+                int probeAt = oldText.indexOf(text.substring(0, probeLen));
+                if (probeAt > 0 && probeAt <= oldLen) {
+                    int candidate = oldLen - probeAt;
+                    if (candidate <= text.length()
+                            && oldText.regionMatches(probeAt, text, 0, candidate)) {
+                        sharedLen = candidate;
+                    }
+                }
+            }
+            if (sharedLen >= 0 && sharedLen <= oldLen && sharedLen <= text.length()) {
+                int deleteCount = oldLen - sharedLen;
+                if (deleteCount > 0) {
+                    editable.delete(0, deleteCount);
+                }
+                if (sharedLen < text.length()) {
+                    CharSequence styled = colorizePlainLog(text);
+                    editable.append(styled, sharedLen, text.length());
+                }
+                terminalRenderedText = text;
+                if (atBottom) {
+                    stickTerminalToBottom();
+                } else {
+                    restoreTerminalScroll(savedScroll);
+                }
+                return;
+            }
+        }
+        CharSequence styled = colorizePlainLog(text);
+        terminalOutputView.setText(styled, TextView.BufferType.EDITABLE);
+        terminalRenderedKey = key;
+        terminalRenderedText = text;
+        if (atBottom) {
+            stickTerminalToBottom();
+        } else {
+            restoreTerminalScroll(savedScroll);
+        }
+    }
+
+    private boolean isTerminalAtBottom() {
+        if (terminalScroll == null || terminalOutputView == null) {
+            return true;
+        }
+        return terminalScroll.getScrollY() >= terminalBottomMax() - Miui.dp(this, 24);
+    }
+
+    private int terminalBottomMax() {
+        if (terminalScroll == null || terminalOutputView == null) {
+            return 0;
+        }
+        return Math.max(0, terminalOutputView.getHeight() - terminalScroll.getHeight());
+    }
+
+    private void stickTerminalToBottom() {
+        if (terminalScroll == null) {
+            return;
+        }
+        terminalStickPending = true;
+        terminalScroll.post(() -> {
+            if (terminalStickPending && terminalScroll != null) {
+                terminalStickPending = false;
+                terminalScroll.scrollTo(0, terminalBottomMax());
+            }
+        });
+    }
+
+    private void restoreTerminalScroll(int scrollY) {
+        if (terminalScroll == null || scrollY <= 0) {
+            return;
+        }
+        terminalScroll.post(() -> {
+            if (terminalStickPending || terminalScroll == null) {
+                return;
+            }
+            terminalScroll.scrollTo(0, Math.min(scrollY, terminalBottomMax()));
+        });
+    }
+
+    private void clearTerminalDisplay() {
+        terminalRenderedText = "";
+        terminalRenderedKey = "";
+        terminalStickPending = false;
+        if (terminalOutputView != null) {
+            terminalOutputView.setText("", TextView.BufferType.EDITABLE);
+        }
+        if (terminalScroll != null) {
+            terminalScroll.scrollTo(0, 0);
+        }
+    }
+
     private void applyTerminalTheme(int theme) {
         if (theme < 0 || theme >= TERMINAL_THEME_BG.length) {
             theme = 0;
@@ -1354,9 +1479,6 @@ public class MainActivity extends Activity {
         if (terminalInput != null) {
             terminalInput.setTextColor(terminalFg);
         }
-        astrbotLastRenderedLen = -1;
-        trssLastRenderedLen = -1;
-        gsuidLastRenderedLen = -1;
         if (terminalMode == TERM_MODE_ASTRBOT) {
             renderAstrbotLog();
         } else if (terminalMode == TERM_MODE_TRSS) {
@@ -1364,7 +1486,7 @@ public class MainActivity extends Activity {
         } else if (terminalMode == TERM_MODE_GSUID) {
             renderGsCoreLog();
         } else if (terminalOutputView != null) {
-            terminalOutputView.setText(terminalSanitizer.snapshot());
+            renderTerminalLog(terminalSanitizer.snapshot());
         }
     }
 
@@ -1595,14 +1717,7 @@ public class MainActivity extends Activity {
                 ? "云崽日志\n安装或启动云崽（TRSS-Yunzai）后，运行日志会显示在这里。\n"
                 : trssLogBuffer.toString();
         // 下方输入框用于在显示日志的同时发送 Yunzai 控制台命令，不显示 SSH 式提示符。
-        if (text.length() == trssLastRenderedLen) {
-            return;
-        }
-        trssLastRenderedLen = text.length();
-        terminalOutputView.setText(coloredLog(text));
-        if (terminalScroll != null) {
-            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
-        }
+        renderTerminalLog(text);
     }
 
     private void ensureTrssLogPolling() {
@@ -1661,14 +1776,7 @@ public class MainActivity extends Activity {
         String text = gsuidLogBuffer.length() == 0
                 ? "早柚核心日志\n安装或启动早柚核心后，运行日志会显示在这里。\n"
                 : gsuidLogBuffer.toString();
-        if (text.length() == gsuidLastRenderedLen) {
-            return;
-        }
-        gsuidLastRenderedLen = text.length();
-        terminalOutputView.setText(coloredLog(text));
-        if (terminalScroll != null) {
-            terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
-        }
+        renderTerminalLog(text);
     }
 
     private void ensureGsCoreLogPolling() {
@@ -1891,16 +1999,7 @@ public class MainActivity extends Activity {
                     || terminalMode == TERM_MODE_GSUID) {
                 return;
             }
-            boolean stickToBottom = true;
-            if (terminalScroll != null) {
-                int max = Math.max(0,
-                        terminalOutputView.getHeight() - terminalScroll.getHeight());
-                stickToBottom = terminalScroll.getScrollY() >= max - Miui.dp(this, 24);
-            }
-            terminalOutputView.setText(terminalSanitizer.snapshot());
-            if (stickToBottom && terminalScroll != null) {
-                terminalScroll.post(() -> terminalScroll.fullScroll(View.FOCUS_DOWN));
-            }
+            renderTerminalLog(terminalSanitizer.snapshot());
         }, 70);
     }
 
@@ -1919,10 +2018,7 @@ public class MainActivity extends Activity {
             if (terminalMode == TERM_MODE_TRSS) {
                 trssLogBuffer.setLength(0);
                 trssLogOffset = 0;
-                trssLastRenderedLen = -1;
-                if (terminalOutputView != null) {
-                    terminalOutputView.setText("");
-                }
+                clearTerminalDisplay();
             } else {
                 terminalSanitizer.clear();
                 requestTerminalFlush();
@@ -1960,42 +2056,29 @@ public class MainActivity extends Activity {
         if (terminalMode == TERM_MODE_ASTRBOT) {
             astrbotLogBuffer.setLength(0);
             astrbotLogOffset = 0;
-            astrbotLastRenderedLen = -1;
-            if (terminalOutputView != null) {
-                terminalOutputView.setText("");
-            }
+            clearTerminalDisplay();
             return;
         }
         if (terminalMode == TERM_MODE_TRSS) {
             trssLogBuffer.setLength(0);
             trssLogOffset = 0;
-            trssLastRenderedLen = -1;
-            if (terminalOutputView != null) {
-                terminalOutputView.setText("");
-            }
+            clearTerminalDisplay();
             return;
         }
         if (terminalMode == TERM_MODE_GSUID) {
             gsuidLogBuffer.setLength(0);
             gsuidLogOffset = 0;
-            gsuidLastRenderedLen = -1;
-            if (terminalOutputView != null) {
-                terminalOutputView.setText("");
-            }
+            clearTerminalDisplay();
             return;
         }
         terminalSanitizer.clear();
-        if (terminalOutputView != null) {
-            terminalOutputView.setText("");
-        }
+        clearTerminalDisplay();
     }
 
     private void reconnectTerminal() {
         stopTerminalSession();
         terminalSanitizer.clear();
-        if (terminalOutputView != null) {
-            terminalOutputView.setText("");
-        }
+        clearTerminalDisplay();
         ensureTerminalStarted();
     }
 
